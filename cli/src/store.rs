@@ -1,4 +1,5 @@
 use binc::journal::Journal;
+use binc::network_protocol::RemotePath;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::{fs, io};
@@ -18,11 +19,19 @@ impl Store {
         self.root_dir.clone() + "/" + &path
     }
 
-    pub fn list_files(&self, path: String) -> io::Result<Vec<String>> {
+    pub fn list_files(&self, path: String) -> io::Result<Vec<RemotePath>> {
         let entries = fs::read_dir(self.translate_path(&path))?;
 
-        let filenames: Vec<String> = entries
-            .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
+        let filenames: Vec<RemotePath> = entries
+            .filter_map(|entry| {
+                entry.ok().and_then(|e| {
+                    let name = e.file_name().into_string().ok();
+                    match e.metadata().expect("must have metadata").is_dir() {
+                        true => Some(RemotePath::Directory(name.unwrap())),
+                        false => Some(RemotePath::File(e.path().to_str().unwrap().to_string())),
+                    }
+                })
+            })
             .collect();
 
         Ok(filenames)

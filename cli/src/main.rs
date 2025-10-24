@@ -5,7 +5,7 @@ use crate::store::Store;
 use binc::client::Client;
 use binc::document::Document;
 use binc::journal::Journal;
-use binc::network_protocol::{NetworkRequest, NetworkResponse};
+use binc::network_protocol::{NetworkRequest, NetworkResponse, RemotePath};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use clap::{Parser, Subcommand};
@@ -120,16 +120,7 @@ fn main() -> io::Result<()> {
         }
         Commands::List { path } => {
             println!("Listing directory {}", path);
-            let mut files = vec![];
-            let entries = std::fs::read_dir(path)?;
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
-                files.push(path.to_string_lossy().to_string());
-            }
-
-            list_files(files);
-
+            list_files(Store::new(path.as_str()).list_files("".to_string())?);
             Ok(())
         }
         Commands::Tree { path: store } => {
@@ -155,9 +146,12 @@ fn main() -> io::Result<()> {
     }
 }
 
-fn list_files(files: Vec<String>) {
-    for file in files {
-        println!("{}", file);
+fn list_files(files: Vec<RemotePath>) {
+    for f in files {
+        match f {
+            RemotePath::File(file) => println!("{}", file),
+            RemotePath::Directory(path) => println!("{}/", path),
+        }
     }
 }
 

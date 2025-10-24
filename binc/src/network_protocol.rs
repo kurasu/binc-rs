@@ -29,8 +29,14 @@ pub enum NetworkRequest {
     },
 }
 
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum RemotePath {
+    File(String),
+    Directory(String),
+}
+
 pub enum NetworkResponse {
-    ListFiles { files: Vec<String> },
+    ListFiles { files: Vec<RemotePath> },
     CreateFile { result: Result<(), String> },
     GetFileData { from: u64, to: u64, data: Vec<u8> },
     AppendFile { result: Result<(), String> },
@@ -133,7 +139,26 @@ impl NetworkResponse {
         let message_id = r.read_u8()?;
         match message_id {
             LIST_FILES => {
-                let files = r.read_string_array()?;
+                let length = r.read_length()? as usize;
+                let mut files = Vec::with_capacity(length);
+                for _ in 0..length {
+                    files.push(match r.read_u8() {
+                        Ok(0u8) => RemotePath::Directory(r.read_string()?),
+                        Ok(1u8) => RemotePath::File(r.read_string()?),
+                        Ok(a) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("Unknown RemotePath type: {}", a),
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Error reading RemotePath".to_string(),
+                            ));
+                        }
+                    });
+                }
                 Ok(NetworkResponse::ListFiles { files })
             }
             GET_FILE_DATA => {
@@ -176,7 +201,22 @@ impl NetworkResponse {
     pub fn write<T: WriteExt>(&self, w: &mut T) -> io::Result<()> {
         w.write_u8(self.message_id())?;
         match self {
-            NetworkResponse::ListFiles { files } => w.write_string_array(files),
+            NetworkResponse::ListFiles { files } => {
+                w.write_length(files.len())?;
+                for s in files {
+                    match s {
+                        RemotePath::Directory(path) => {
+                            w.write_u8(0)?;
+                            w.write_string(path)?;
+                        }
+                        RemotePath::File(path) => {
+                            w.write_u8(1)?;
+                            w.write_string(path)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
             NetworkResponse::GetFileData {
                 from: from_revision,
                 to: to_revision,

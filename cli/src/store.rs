@@ -26,9 +26,12 @@ impl Store {
             .filter_map(|entry| {
                 entry.ok().and_then(|e| {
                     let name = e.file_name().into_string().ok();
-                    match e.metadata().expect("must have metadata").is_dir() {
-                        true => Some(RemotePath::Directory(name.unwrap())),
-                        false => Some(RemotePath::File(e.path().to_str().unwrap().to_string())),
+                    if name.clone().unwrap().starts_with(".") {
+                        None
+                    } else if e.metadata().expect("must have metadata").is_dir() {
+                        Some(RemotePath::Directory(name.unwrap()))
+                    } else {
+                        Some(RemotePath::File(name.unwrap()))
                     }
                 })
             })

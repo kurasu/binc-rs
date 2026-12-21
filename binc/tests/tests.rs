@@ -1,136 +1,504 @@
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::fs::File;
-    use std::io::{Cursor, Read};
+use binc::document::Document;
+use binc::error::{Error, InvalidOperation, Problem};
+use binc::journal::Journal;
+use binc::node_id::NodeId;
+use binc::operation::{Operation, TransactionInfo};
+use binc::repair::repair;
 
-    use binc::journal::*;
+const ROOT: NodeId = NodeId::ROOT_NODE;
+const HEADER: &[u8] = b"binc\0\0\0\x01";
+const JAVA_V1: &[u8] = include_bytes!("../../conformance/vectors/v1/written-by-java.binc");
+const RUST_BEFORE_SP6: &[u8] = include_bytes!("files/rust-before-sp6.binc");
 
-    use binc::changes::Changes;
-    use binc::document::*;
-    use binc::node_id::{NodeId, NodeIdGenerator};
-    use binc::operation::Operation;
+fn save(doc: &Document) -> Vec<u8> {
+    let mut bytes = vec![];
+    doc.write(&mut bytes).unwrap();
+    bytes
+}
 
-    #[test]
-    fn test_create_example_document() {
-        let d = create_example_journal();
-        assert_eq!(d.operations.len(), 5);
-    }
+fn load(file: &[u8]) -> (Document, Option<Problem>) {
+    let loaded = Document::load(&mut &*file).unwrap();
+    (loaded.document, loaded.problem)
+}
 
-    fn create_example_journal() -> Journal {
-        let mut repo = Journal::new();
+/// The file header followed by some bytes in hex. Spaces are ignored.
+fn file(hex: &str) -> Vec<u8> {
+    [HEADER, &from_hex(hex)].concat()
+}
 
-        let mut generator = NodeIdGenerator::new();
-        let id = generator.next_id();
-        let id2 = generator.next_id();
+fn from_hex(hex: &str) -> Vec<u8> {
+    let digits: String = hex.split_whitespace().collect();
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect()
+}
 
-        let mut changes = Changes::new();
-        changes.add_node(id, NodeId::ROOT_NODE, 0);
-        changes.remove_node(id);
-        changes.add_node(id2, NodeId::ROOT_NODE, 0);
-        changes.set_string_s(id2, "name", "my value");
-
-        repo.add_operations(changes);
-        repo
-    }
-
-    #[test]
-    fn save_example_document() {
-        let repo = create_example_journal();
-        let mut buf = Vec::<u8>::new();
-        repo.write(&mut buf).unwrap();
-        let doc = Document::new(repo);
-        assert_eq!(doc.find_roots().len(), 1)
-    }
-
-    #[test]
-    fn save_and_load_example_document() {
-        let repo = create_example_journal();
-        let mut buf = Vec::<u8>::new();
-        repo.write(&mut buf).unwrap();
-        let mut r = Cursor::new(buf);
-        let repo2 = Journal::read(&mut r).unwrap();
-        assert_eq!(repo.operations.len(), repo2.operations.len());
-        let doc = Document::new(repo2);
-        assert_eq!(doc.find_roots().len(), 1)
-    }
-
-    fn reload(doc: &Document) -> Document {
-        let mut buf = Vec::<u8>::new();
-        doc.write(&mut buf).unwrap();
-        Document::read(&mut Cursor::new(buf)).unwrap()
-    }
-
-    fn document_with_root_children(count: usize) -> (Document, Vec<NodeId>) {
-        let mut doc = Document::default();
-        let ids: Vec<NodeId> = (0..count).map(|_| doc.next_id()).collect();
-        for (index, id) in ids.iter().enumerate() {
-            doc.add_and_apply(Operation::AddNode {
-                id: *id,
-                node_type: 0,
-                parent: NodeId::ROOT_NODE,
-                index_in_parent: index,
-            });
+/// Ids, types and names of all nodes, indented by depth
+fn tree(doc: &Document) -> Vec<String> {
+    fn add(doc: &Document, id: NodeId, depth: usize, out: &mut Vec<String>) {
+        for child in &doc.nodes.get(id).unwrap().children {
+            let node = doc.nodes.get(*child).unwrap();
+            let name = node.get_name().unwrap_or("-");
+            let type_name = doc.type_name(node.type_id);
+            out.push(format!("{:depth$}{child} {type_name} {name}", ""));
+            add(doc, *child, depth + 1, out);
         }
-        (doc, ids)
     }
+    let mut out = vec![];
+    add(doc, ROOT, 0, &mut out);
+    out
+}
 
-    #[test]
-    fn consecutive_moves_survive_save_and_reload() {
-        let (mut doc, ids) = document_with_root_children(4);
-        let move_to = |index| Operation::MoveNode {
-            id: ids[0],
-            new_parent: NodeId::ROOT_NODE,
-            index_in_new_parent: index,
-        };
-        doc.add_and_apply(move_to(3));
-        doc.add_and_apply(move_to(1));
+fn document_with_root_children(count: usize) -> (Document, Vec<NodeId>) {
+    let mut doc = Document::default();
+    let ids = doc
+        .transact(|tx| (0..count).map(|_| tx.add_node("", ROOT)).collect())
+        .unwrap();
+    (doc, ids)
+}
 
-        assert_eq!(doc.find_roots(), &vec![ids[1], ids[0], ids[2], ids[3]]);
-        assert_eq!(reload(&doc).find_roots(), doc.find_roots());
+// ---- Files
+
+/// A file with every v1 operation, written by the Java implementation. The tree is what Java prints.
+#[test]
+fn java_file_is_read_and_written_unchanged() {
+    let doc = Document::read(&mut &*JAVA_V1).unwrap();
+    assert_eq!(
+        tree(&doc),
+        [
+            "1 list Einkäufe 🛒",
+            " 4 None -",
+            " 2 task milk",
+            " 6 task -",
+            "3 task -"
+        ]
+    );
+    assert_eq!(
+        doc.string_attribute(NodeId::new(3), "note"),
+        Some("long ".repeat(60).as_str())
+    );
+    assert_eq!(save(&doc), JAVA_V1);
+}
+
+/// A file written by binc-rs before SP6: an XML import, with a node dragged to the end, a snapshot, and
+/// nodes added in the explorer
+#[test]
+fn file_from_before_sp6_is_repaired() {
+    let (_, problem) = load(RUST_BEFORE_SP6);
+    let reason = InvalidOperation::UndefinedTypeName;
+    assert_eq!(
+        problem,
+        Some(Problem::Invalid {
+            revision: 2,
+            reason
+        })
+    );
+
+    let repaired = repair(&mut &*RUST_BEFORE_SP6).unwrap();
+    assert_eq!(repaired.changes.len(), 5);
+    assert_eq!(
+        tree(&repaired.document),
+        [
+            "1 root -",
+            " 3 item -",
+            " 4 item -",
+            " 5 root -",
+            " 2 item -",
+            "6 None -",
+            " 7 item new"
+        ]
+    );
+    assert!(
+        repaired
+            .document
+            .journal
+            .operations()
+            .iter()
+            .any(|o| o.to_string() == "Transaction(0 operations by 'ann': 'first')")
+    );
+
+    // Nothing is left to repair
+    let file = save(&repaired.document);
+    assert!(Document::read(&mut file.as_slice()).is_ok());
+    let again = repair(&mut file.as_slice()).unwrap();
+    assert!(again.changes.is_empty());
+    assert_eq!(save(&again.document), file);
+}
+
+#[test]
+fn other_files_are_rejected() {
+    for file in [&b""[..], b"bin", b"binc\0\0", b"PNG.\0\0\0\x01"] {
+        assert!(matches!(Document::load(&mut &*file), Err(Error::NotBinc)));
     }
+    let version_2 = Document::load(&mut &b"binc\0\0\0\x02"[..]);
+    assert!(matches!(version_2, Err(Error::UnsupportedVersion(2))));
+}
 
-    #[test]
-    fn consecutive_set_name_is_coalesced() {
-        let (mut doc, ids) = document_with_root_children(1);
-        let before = doc.num_operations();
-        for name in ["a", "b"] {
-            doc.add_and_apply(Operation::SetName {
-                node: ids[0],
-                name: name.to_string(),
-            });
-        }
-
-        assert_eq!(doc.num_operations(), before + 1);
-        let reloaded = reload(&doc);
-        assert_eq!(reloaded.nodes.get(ids[0]).unwrap().get_name(), Some("b"));
+/// A huge node or type id must not use up the memory
+#[test]
+fn huge_ids_are_invalid() {
+    for hex in ["fe 08 fe 7fffffff 00 00 00", "fa 06 fe 7fffffff 00"] {
+        assert_eq!(load(&file(hex)).1, None);
     }
-
-    fn read_file(path: &str) -> Vec<u8> {
-        let mut file = File::open(path).unwrap();
-        let mut buf = Vec::<u8>::new();
-        file.read_to_end(&mut buf).unwrap();
-        buf
-    }
-
-    #[test]
-    #[ignore = "test_data/checklistfile.binc is not in the repository"]
-    fn load_existing_file() {
-        let path = "test_data/checklistfile.binc";
-        assert!(fs::metadata(path).is_ok());
-        let mut file = File::open(path).unwrap();
-        let repo = Journal::read(&mut file).unwrap();
-        assert!(
-            !repo.operations.is_empty(),
-            "Journal should have at least one change"
+    for hex in ["fe 08 fe 80000000 00 00 00", "fa 06 fe 80000000 00"] {
+        let problem = load(&file(hex)).1;
+        let reason = InvalidOperation::IdOutOfRange(1 << 31);
+        assert_eq!(
+            problem,
+            Some(Problem::Invalid {
+                revision: 1,
+                reason
+            })
         );
-        let doc = Document::new(repo);
-        assert_eq!(doc.node_count(), 8);
-        let mut copy: Vec<u8> = vec![];
-        doc.journal.write(&mut copy).unwrap();
-        let original = read_file(path);
-
-        assert_eq!(copy.len(), original.len(), "File size should be the same");
-        assert_eq!(copy, original, "File content should be the same");
     }
+}
+
+// ---- Test vectors in docs/spec-proposals
+
+#[test]
+fn sp1_and_sp4_vectors() {
+    let transaction = "5f 25 02 10 000102030405060708090a0b0c0d0e0f ff0000019b76daa800 \
+        03 616e6e 05 6669727374";
+    let bytes = file(&format!("{transaction} fe0401000000 f903010141"));
+
+    let mut doc = Document::default();
+    let info = TransactionInfo {
+        id: Some(uuid::Uuid::from_bytes(std::array::from_fn(|i| i as u8))),
+        time: 1767225600000,
+        author: "ann".to_string(),
+        message: "first".to_string(),
+    };
+    doc.transact_with(info, |tx| {
+        let node = tx.add_node("", ROOT)?;
+        tx.set_name(node, "A")
+    })
+    .unwrap();
+    assert_eq!(save(&doc), bytes);
+
+    let sp4 = include_str!("../../docs/spec-proposals/sp4-identity-and-hash.md");
+    for revision in 0..=3 {
+        let hash = doc.journal.hash_at(revision);
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(sp4.contains(&format!("| {revision} | `{hex}` |")), "{hex}");
+    }
+
+    // Without the last operation, the transaction is incomplete
+    let (doc, problem) = load(&bytes[..bytes.len() - 5]);
+    assert_eq!(problem, Some(Problem::Torn));
+    assert_eq!((doc.revision(), doc.node_count()), (0, 1));
+
+    let mut doc = Document::default();
+    doc.add_label(TransactionInfo {
+        author: "ann".to_string(),
+        message: "v1".to_string(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(save(&doc), file("5f0a 00 00 00 03616e6e 027631"));
+}
+
+#[test]
+fn sp3_vector() {
+    let mut r = &from_hex("fd 04 07 01 02 03 fd 01 08")[..];
+    for expected in ["RemoveNode(7)", "RemoveNode(8)"] {
+        assert_eq!(Operation::read(&mut r).unwrap().to_string(), expected);
+    }
+    assert!(r.is_empty());
+}
+
+#[test]
+fn sp6_vector() {
+    let doc = Document::read(
+        &mut file("fe0401000000 fe0402000001 fe0403000002 fe0404000003 fc03010002").as_slice(),
+    )
+    .unwrap();
+    assert_eq!(doc.find_roots(), &[2, 3, 1, 4].map(NodeId::new));
+}
+
+// ---- Reading
+
+/// Fields from a later version, and numbers that are longer than needed, are kept as they are
+#[test]
+fn bytes_are_kept_when_copying() {
+    let bytes = file("fe 06 01 00 00 00 aa bb  f9 07 fe 00000001 01 41");
+    let mut doc = Document::read(&mut bytes.as_slice()).unwrap();
+    assert_eq!(tree(&doc), ["1 None A"]);
+    assert_eq!(save(&doc), bytes);
+
+    doc.apply(Operation::RemoveNode { id: NodeId::new(1) })
+        .unwrap();
+    assert!(save(&doc).starts_with(&bytes));
+    doc.undo();
+    assert_eq!(save(&doc), bytes);
+
+    // The kept bytes are gone when another edit takes the place of the operation
+    doc.undo();
+    let node = NodeId::new(1);
+    doc.transact(|tx| tx.set_name(node, "B")).unwrap();
+    assert_eq!(tree(&load(&save(&doc)).0), ["1 None B"]);
+}
+
+#[test]
+fn invalid_operation_removes_its_transaction() {
+    // Add node 1, then a transaction that adds nodes 2 and 2
+    let bytes = file("fe0401000000  5f0502000000 00  fe0402000000 fe0402000000 fe0403000000");
+    let (doc, problem) = load(&bytes);
+    let reason = InvalidOperation::NodeExists(NodeId::new(2));
+    assert_eq!(
+        problem,
+        Some(Problem::Invalid {
+            revision: 4,
+            reason
+        })
+    );
+    assert_eq!(tree(&doc), ["1 None -"]);
+    assert!(Document::read(&mut bytes.as_slice()).is_err());
+}
+
+#[test]
+fn nested_transaction_is_invalid() {
+    let (doc, problem) = load(&file("5f050200000000 5f050000000000 fe0401000000"));
+    let reason = InvalidOperation::NestedTransaction;
+    assert_eq!(
+        problem,
+        Some(Problem::Invalid {
+            revision: 2,
+            reason
+        })
+    );
+    assert_eq!(doc.revision(), 0);
+}
+
+#[test]
+fn documents_with_unknown_edits_are_read_only() {
+    let add = |doc: &mut Document| doc.transact(|tx| tx.add_node("", ROOT));
+
+    // 0x9f is in the range for edits, 0xbf in the range for information
+    let (mut doc, problem) = load(&file("60 02 0102"));
+    assert_eq!(problem, None);
+    assert!(!doc.is_complete());
+    assert!(matches!(add(&mut doc), Err(Error::ReadOnly)));
+    assert_eq!(save(&doc), file("60 02 0102"));
+
+    let (mut doc, problem) = load(&file("40 02 0102"));
+    assert_eq!(problem, None);
+    assert!(add(&mut doc).is_ok());
+}
+
+#[test]
+fn checksum_detects_damage() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let name = Operation::SetName {
+        node: ids[0],
+        name: "abc".to_string(),
+    };
+    doc.apply(name).unwrap();
+    doc.add_checksum().unwrap();
+    let mut bytes = save(&doc);
+    assert_eq!(load(&bytes).1, None);
+
+    let position = bytes.windows(3).position(|w| w == b"abc").unwrap();
+    bytes[position] = b'x';
+    let problem = Problem::Checksum {
+        revision: doc.revision(),
+    };
+    assert_eq!(load(&bytes).1, Some(problem));
+    assert!(repair(&mut bytes.as_slice()).is_err());
+}
+
+// ---- Editing
+
+#[test]
+fn undo_and_redo_whole_transactions() {
+    let (mut doc, ids) = document_with_root_children(3);
+    doc.transact(|tx| {
+        tx.set_name(ids[0], "a")?;
+        tx.remove_node(ids[1])
+    })
+    .unwrap();
+    let after = tree(&doc);
+
+    doc.undo();
+    assert_eq!(doc.find_roots(), &ids);
+    assert!(doc.can_redo());
+    // What was undone is not saved
+    assert_eq!(load(&save(&doc)).0.find_roots(), &ids);
+
+    doc.redo();
+    assert_eq!(tree(&doc), after);
+    assert!(!doc.can_redo());
+
+    doc.undo();
+    doc.undo();
+    assert!(!doc.can_undo());
+    doc.undo();
+    assert_eq!(doc.revision(), 0);
+}
+
+#[test]
+fn failed_transaction_changes_nothing() {
+    let (mut doc, ids) = document_with_root_children(2);
+    let before = (tree(&doc), save(&doc));
+    let result = doc.transact(|tx| {
+        tx.set_type(ids[0], "note")?;
+        tx.remove_node(ids[1])?;
+        tx.set_name(ids[1], "gone")
+    });
+    let reason = InvalidOperation::NodeNotFound(ids[1]);
+    assert!(matches!(result, Err(Error::Invalid(r)) if r == reason));
+    assert_eq!((tree(&doc), save(&doc)), before);
+    assert_eq!(doc.nodes.type_names.len(), 0);
+}
+
+#[test]
+fn consecutive_moves_are_merged() {
+    let (mut doc, ids) = document_with_root_children(4);
+    let before = doc.num_operations();
+    for index in [3, 1] {
+        doc.transact(|tx| tx.move_node(ids[0], ROOT, index))
+            .unwrap();
+    }
+    assert_eq!(doc.num_operations(), before + 1);
+    assert_eq!(doc.find_roots(), &[ids[1], ids[0], ids[2], ids[3]]);
+    assert_eq!(load(&save(&doc)).0.find_roots(), doc.find_roots());
+}
+
+/// Merging would otherwise change a transaction after the fact
+#[test]
+fn edits_are_not_merged_into_a_transaction() {
+    let (mut doc, ids) = document_with_root_children(1);
+    doc.transact(|tx| {
+        tx.set_type(ids[0], "note")?;
+        tx.set_name(ids[0], "a")
+    })
+    .unwrap();
+    doc.transact(|tx| tx.set_name(ids[0], "b")).unwrap();
+    doc.undo();
+    assert_eq!(tree(&doc), ["1 note a"]);
+}
+
+/// Type id 0 is reserved for the undefined type, so it can't be given a name
+#[test]
+fn named_types_do_not_use_the_undefined_type() {
+    let (mut doc, ids) = document_with_root_children(2);
+    doc.transact(|tx| {
+        tx.set_type(ids[0], "note")?;
+        tx.set_type(ids[1], "note")
+    })
+    .unwrap();
+    assert_eq!(doc.nodes.type_names.get(1), Some("note"));
+    assert_eq!(tree(&doc), ["1 note -", "2 note -"]);
+}
+
+#[test]
+fn append_is_all_or_nothing() {
+    let (mut doc, _) = document_with_root_children(1);
+    let before = save(&doc);
+    // The second operation adds a node that exists
+    assert!(
+        doc.append_operations(&from_hex("fe0402000000 fe0401000000"))
+            .is_err()
+    );
+    assert!(
+        doc.append_operations(&from_hex("fe0402000000 fe04"))
+            .is_err()
+    );
+    assert_eq!(save(&doc), before);
+
+    doc.append_operations(&from_hex("fe0402000000")).unwrap();
+    assert_eq!(doc.find_roots(), &[2, 1].map(NodeId::new));
+}
+
+#[test]
+fn document_id() {
+    let (mut doc, _) = document_with_root_children(1);
+    assert_eq!(doc.id(), None);
+    let id = doc.get_or_assign_id().unwrap();
+    assert_eq!(doc.get_or_assign_id().unwrap(), id);
+    assert_eq!(load(&save(&doc)).0.id(), Some(id));
+    assert_ne!(doc.assign_new_id().unwrap(), id);
+}
+
+#[test]
+fn journal_needs_whole_transactions() {
+    let info = TransactionInfo::default();
+    let operations = vec![Operation::Transaction { count: 1, info }];
+    assert!(Journal::from_operations(operations).is_err());
+}
+
+/// An edit after a sync is a new operation, and undo of a synced edit is one as well
+#[test]
+fn edits_and_undo_after_sync() {
+    let mut doc = Document::default();
+    let node = doc
+        .transact(|tx| tx.add_node("", NodeId::ROOT_NODE))
+        .unwrap();
+    let rename = |doc: &mut Document, name: &str| doc.transact(|tx| tx.set_name(node, name));
+    let name = |doc: &Document| doc.nodes.get(node).unwrap().name.clone();
+    rename(&mut doc, "a").unwrap();
+    doc.mark_synced();
+    assert!(!doc.can_undo());
+
+    let start = doc.num_operations();
+    rename(&mut doc, "b").unwrap();
+    rename(&mut doc, "bc").unwrap();
+    assert_eq!(doc.num_operations(), start + 1);
+    doc.mark_synced();
+    rename(&mut doc, "bcd").unwrap();
+    assert_eq!(doc.num_operations(), start + 2);
+
+    doc.undo();
+    assert_eq!(name(&doc).as_deref(), Some("bc"));
+    doc.undo();
+    assert_eq!(name(&doc).as_deref(), Some("a"));
+    assert!(!doc.can_undo());
+    assert_eq!(doc.num_operations(), start + 4);
+    doc.redo();
+    assert_eq!(name(&doc).as_deref(), Some("bc"));
+    rename(&mut doc, "x").unwrap();
+    assert!(!doc.can_redo());
+    doc.undo();
+    assert_eq!(name(&doc).as_deref(), Some("bc"));
+}
+
+/// Undo of a new attribute rebuilds the node, but must keep what others did in the meantime
+#[test]
+fn undo_keeps_changes_of_others() {
+    let mut doc = Document::default();
+    let (parent, child) = doc
+        .transact(|tx| {
+            let parent = tx.add_node("list", NodeId::ROOT_NODE)?;
+            Ok((parent, tx.add_node("item", parent)?))
+        })
+        .unwrap();
+    doc.mark_synced();
+    doc.transact(|tx| tx.set_string(parent, "note", "mine"))
+        .unwrap();
+
+    let mut theirs = vec![];
+    let name = "theirs".to_string();
+    Operation::SetName { node: child, name }
+        .write(&mut theirs)
+        .unwrap();
+    doc.append_operations(&theirs).unwrap();
+
+    doc.undo();
+    assert_eq!(doc.string_attribute(parent, "note"), None);
+    assert_eq!(doc.nodes.get(parent).unwrap().children, [child]);
+    let name = doc.nodes.get(child).unwrap().get_name();
+    assert_eq!(name, Some("theirs"));
+    doc.redo();
+    assert_eq!(doc.string_attribute(parent, "note"), Some("mine"));
+
+    // Undo skips an edit of a node that someone else removed
+    let mut theirs = vec![];
+    Operation::RemoveNode { id: parent }
+        .write(&mut theirs)
+        .unwrap();
+    doc.append_operations(&theirs).unwrap();
+    let length = doc.num_operations();
+    doc.undo();
+    assert_eq!(doc.num_operations(), length);
+    assert!(!doc.can_undo());
 }

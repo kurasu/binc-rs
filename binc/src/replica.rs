@@ -1,0 +1,431 @@
+//! A copy of a document that is on a server, together with the changes that the server doesn't have yet.
+
+use crate::alias::{AliasMap, Aliases, defined_name};
+use crate::document::Document;
+use crate::error::{Error, InvalidOperation};
+use crate::journal::Hash;
+use crate::node_store::{FIRST_ALIAS, NodeStore};
+use crate::operation::{Operation, TransactionInfo};
+use crate::place::{Place, has_place, set_index};
+use crate::reverse::Step;
+use crate::transaction::Transaction;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, VecDeque};
+use uuid::Uuid;
+
+/// A transaction that the server has not confirmed yet
+#[derive(Debug, Clone)]
+pub struct Draft {
+    /// Always has an id, by which the client recognises the transaction when it comes back
+    pub info: TransactionInfo,
+    /// The edits, with aliases for new things
+    pub operations: Vec<Operation>,
+    /// Where the nodes go that are added or moved, in order
+    pub places: Vec<Place>,
+}
+
+impl Draft {
+    fn is(&self, id: Option<Uuid>) -> bool {
+        id.is_some() && self.info.id == id
+    }
+
+    /// Whether an operation that the server doesn't know has an alias, which the server would not replace
+    pub fn has_unknown_alias(&self, is_known: impl Fn(u64) -> bool) -> bool {
+        let has_alias = |operation: &Operation| {
+            let mut found = false;
+            let mut operation = operation.clone();
+            operation.for_each_id(|_, _, id| found |= *id >= FIRST_ALIAS);
+            found
+        };
+        let mut operations = self.operations.iter();
+        operations.any(|o| !is_known(o.operation_id()) && has_alias(o))
+    }
+
+    /// As it is sent to the server, together with the places
+    pub fn encode(&self) -> Vec<u8> {
+        let info = self.info.clone();
+        let count = self.operations.len();
+        let header = Operation::Transaction { count, info };
+        let operations = std::iter::once(&header).chain(&self.operations);
+        operations.flat_map(Operation::encode).collect()
+    }
+}
+
+/// The confirmed document, a queue of drafts, and the result of both.
+///
+/// Edits are visible at once. The server decides the order of all changes, so the drafts are applied again
+/// on top of whatever it sends. One that doesn't fit any more is left out of the view, but stays in the
+/// queue: only the server decides whether it is rejected.
+pub struct Replica {
+    confirmed: Document,
+    hash: Hash,
+    /// The view: the confirmed nodes with the drafts applied
+    nodes: NodeStore,
+    drafts: VecDeque<Draft>,
+    /// Whether operations have been received that are not in the view yet
+    is_stale: bool,
+    /// The number of drafts that may have been sent, so they can't be changed any more
+    sent: usize,
+    /// Whether the next edit may be merged into the last draft
+    can_merge: bool,
+    /// The real ids of confirmed aliases
+    aliases: AliasMap,
+    session: Uuid,
+    counter: u64,
+    /// How to undo each transaction, or `None` if that isn't possible
+    undo: Vec<(Uuid, Option<Vec<Step>>)>,
+    redo: Vec<Vec<Step>>,
+}
+
+impl Replica {
+    /// An empty copy. The session has to be unique, because the ids of transactions are made from it.
+    pub fn new(session: Uuid) -> Replica {
+        let confirmed = Document::default();
+        let mut replica = Replica {
+            hash: confirmed.hash(),
+            nodes: NodeStore::new(),
+            confirmed,
+            drafts: VecDeque::new(),
+            is_stale: false,
+            sent: 0,
+            can_merge: false,
+            aliases: AliasMap::default(),
+            session,
+            counter: 0,
+            undo: vec![],
+            redo: vec![],
+        };
+        replica.nodes.aliases = Some(Aliases::default());
+        replica
+    }
+
+    /// What the user sees. `NodeStore::get` also takes an alias, but use `NodeStore::resolve` before
+    /// comparing ids.
+    pub fn nodes(&self) -> &NodeStore {
+        &self.nodes
+    }
+
+    /// The document as it is on the server, as far as this copy knows
+    pub fn confirmed(&self) -> &Document {
+        &self.confirmed
+    }
+
+    pub fn revision(&self) -> usize {
+        self.confirmed.num_operations()
+    }
+
+    /// The hash of the confirmed document
+    pub fn hash(&self) -> Hash {
+        self.hash
+    }
+
+    /// The transactions that the server has not confirmed, in order
+    pub fn drafts(&self) -> impl ExactSizeIterator<Item = &Draft> {
+        self.drafts.iter()
+    }
+
+    pub fn transact<R>(
+        &mut self,
+        edit: impl FnOnce(&mut Transaction) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        self.transact_with(TransactionInfo::default(), edit)
+    }
+
+    /// Make some edits as one transaction. If the function returns an error, nothing is changed. The id in
+    /// `info` is replaced.
+    pub fn transact_with<R>(
+        &mut self,
+        info: TransactionInfo,
+        edit: impl FnOnce(&mut Transaction) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        if !self.nodes.is_complete() {
+            return Err(Error::ReadOnly);
+        }
+        let backup = self.is_stale.then(|| self.nodes.clone());
+        let mut transaction = Transaction::new(&mut self.nodes, true);
+        let result = edit(&mut transaction);
+        let places = transaction.take_places();
+        let (operations, reverse) = transaction.into_parts();
+        if result.is_err() {
+            if !operations.is_empty() {
+                self.restore(backup);
+            }
+            return result;
+        }
+
+        let (operations, places) = self.resolve_confirmed(operations, places);
+        let is_plain = info == TransactionInfo::default();
+        if operations.is_empty() && is_plain {
+            return result;
+        }
+        self.redo.clear();
+        let is_mergeable = is_plain && operations.len() == 1;
+        if is_mergeable
+            && self.can_merge
+            && self.drafts.len() > self.sent
+            && let Some(last) = self.drafts.back_mut()
+            && operations[0].can_replace(&last.operations[0])
+        {
+            // Typing a name is one edit per key. Undo goes back to before the first one.
+            last.operations = operations;
+            last.places = places;
+        } else {
+            let id = self.add_draft(info, operations, places);
+            self.undo.push((id, reverse));
+            self.can_merge = is_mergeable;
+        }
+        result
+    }
+
+    /// While a lot is being received, the view doesn't know yet which aliases have been confirmed
+    fn resolve_confirmed(
+        &self,
+        mut operations: Vec<Operation>,
+        mut places: Vec<Place>,
+    ) -> (Vec<Operation>, Vec<Place>) {
+        for operation in &mut operations {
+            self.aliases.resolve_all(operation);
+        }
+        for place in &mut places {
+            *place = self.aliases.resolve_place(*place);
+        }
+        (operations, places)
+    }
+
+    /// Give up the edits that were just made. Usually that is computing the view again, but not when it would
+    /// show a document that is only partly received.
+    fn restore(&mut self, backup: Option<NodeStore>) {
+        match backup {
+            Some(nodes) => self.nodes = nodes,
+            None => self.update_view(),
+        }
+    }
+
+    fn add_draft(
+        &mut self,
+        info: TransactionInfo,
+        operations: Vec<Operation>,
+        places: Vec<Place>,
+    ) -> Uuid {
+        let hash = Sha256::new()
+            .chain_update(self.session)
+            .chain_update(self.counter.to_be_bytes())
+            .finalize();
+        self.counter += 1;
+        let id = Uuid::from_slice(&hash[..16]).expect("16 bytes");
+        let info = TransactionInfo {
+            id: Some(id),
+            ..info
+        };
+        self.drafts.push_back(Draft {
+            info,
+            operations,
+            places,
+        });
+        id
+    }
+
+    /// Tell that the first drafts are about to be sent
+    pub fn mark_sent(&mut self, count: usize) {
+        self.sent = self.sent.max(count).min(self.drafts.len());
+    }
+
+    /// Add operations from the server, which must be complete transactions. Returns how many of the drafts
+    /// they confirm. Call `update_view` afterwards.
+    pub fn receive(&mut self, operations: &[u8]) -> Result<usize, Error> {
+        let start = self.revision();
+        self.is_stale = true;
+        self.confirmed.append_operations(operations)?;
+        let journal = &self.confirmed.journal;
+        self.hash = journal.continue_hash(self.hash, start..journal.len());
+
+        let mut count = 0;
+        for range in journal.transactions_from(start) {
+            let operations = &journal.operations()[range];
+            if let Some(Operation::Transaction { info, .. }) = operations.first()
+                && self.drafts.front().is_some_and(|d| d.is(info.id))
+                && let Some(draft) = self.drafts.pop_front()
+            {
+                self.aliases.learn(&draft.operations, &operations[1..]);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.sent = self.sent.saturating_sub(count);
+            for draft in &mut self.drafts {
+                for operation in &mut draft.operations {
+                    self.aliases.resolve_all(operation);
+                }
+                for place in &mut draft.places {
+                    *place = self.aliases.resolve_place(*place);
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    /// Drop the first draft, because the server has rejected it. None of the drafts after it can have been
+    /// accepted. Call `update_view` afterwards.
+    pub fn reject_first(&mut self) -> Option<Draft> {
+        let draft = self.drafts.pop_front()?;
+        self.sent = self.sent.saturating_sub(1);
+        self.undo.retain(|(id, _)| !draft.is(Some(*id)));
+
+        let names = shared_names(&draft.operations, self.drafts.iter());
+        if let Some(next) = self.drafts.front_mut() {
+            next.operations.splice(0..0, names);
+        }
+        // The first operation may be one of those now, so it can't be compared
+        self.can_merge = false;
+        Some(draft)
+    }
+
+    /// Forget the confirmed document, to get it again from the start. The drafts are kept, and so is the
+    /// view until it is updated.
+    pub fn restart(&mut self) {
+        self.confirmed = Document::default();
+        self.hash = self.confirmed.hash();
+        self.is_stale = true;
+    }
+
+    /// Compute what the user sees. The time this takes depends on the size of the document, so when a lot
+    /// is received at once, it is enough to call this at the end.
+    pub fn update_view(&mut self) {
+        self.is_stale = false;
+        let next = self.nodes.aliases.take().unwrap_or_default().next;
+        let mut skip = BTreeSet::new();
+        'again: loop {
+            let mut nodes = self.confirmed.nodes.clone();
+            nodes.aliases = Some(Aliases {
+                map: self.aliases.clone(),
+                next,
+            });
+            // Do the same as `reject_first` with the drafts that will be rejected
+            let mut names = vec![];
+            for (i, draft) in self.drafts.iter().enumerate() {
+                let mut operations = std::mem::take(&mut names);
+                operations.extend(draft.operations.iter().cloned());
+                if skip.contains(&i) {
+                    names = shared_names(&operations, self.drafts.iter().skip(i + 1));
+                    // Those from an earlier draft are only renamed here. When this draft is rejected, they
+                    // have an id, so they are not shared names any more.
+                    names.retain(|operation| {
+                        defined_name(operation).is_some_and(|(kind, alias, _)| {
+                            !nodes.has_name(kind, nodes.resolve_id(kind, alias))
+                        })
+                    });
+                    continue;
+                }
+                let mut places = draft.places.iter().copied();
+                for operation in operations {
+                    let place = has_place(&operation).then(|| places.next()).flatten();
+                    if apply_draft(operation, place, &mut nodes).is_err() {
+                        // Parts of it have been applied, so start again without it
+                        skip.insert(i);
+                        continue 'again;
+                    }
+                }
+            }
+            self.nodes = nodes;
+            return;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.nodes.is_complete() && self.undo.iter().any(|(_, steps)| steps.is_some())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.nodes.is_complete() && !self.redo.is_empty()
+    }
+
+    /// Undo the last transaction that was made here and can be undone, by making a new one
+    pub fn undo(&mut self) {
+        while self.can_undo()
+            && let Some((_, steps)) = self.undo.pop()
+        {
+            if let Some((_, reverse)) = steps.and_then(|s| self.apply_steps(s)) {
+                self.redo.extend(reverse);
+                break;
+            }
+        }
+    }
+
+    pub fn redo(&mut self) {
+        while self.can_redo()
+            && let Some(steps) = self.redo.pop()
+        {
+            if let Some(entry) = self.apply_steps(steps) {
+                self.undo.push(entry);
+                break;
+            }
+        }
+    }
+
+    /// Returns the new transaction and how to reverse it, or `None` if there is nothing left to do, or if
+    /// others made it impossible
+    fn apply_steps(&mut self, steps: Vec<Step>) -> Option<(Uuid, Option<Vec<Step>>)> {
+        let backup = self.is_stale.then(|| self.nodes.clone());
+        let mut transaction = Transaction::new(&mut self.nodes, true);
+        let result = steps
+            .into_iter()
+            .try_for_each(|step| transaction.apply_step(step));
+        let places = transaction.take_places();
+        let (operations, reverse) = transaction.into_parts();
+        if result.is_err() {
+            self.restore(backup);
+            return None;
+        }
+        if operations.is_empty() {
+            return None;
+        }
+        self.can_merge = false;
+        let (operations, places) = self.resolve_confirmed(operations, places);
+        let id = self.add_draft(TransactionInfo::default(), operations, places);
+        Some((id, reverse))
+    }
+}
+
+/// The names that a draft defines and that later drafts use. Those should not be rejected only because this
+/// one is, so the next one defines the names instead.
+fn shared_names<'a>(draft: &[Operation], later: impl Iterator<Item = &'a Draft>) -> Vec<Operation> {
+    let mut used = BTreeSet::new();
+    for operation in later.flat_map(|d| &d.operations) {
+        operation
+            .clone()
+            .for_each_id(|kind, _, id| _ = used.insert((kind, *id)));
+    }
+    // Only the first definition of each alias. Later ones rename it, and may be the reason for rejecting.
+    let mut is_shared = |operation: &Operation| match defined_name(operation) {
+        Some((kind, id, _)) => id >= FIRST_ALIAS && used.remove(&(kind, id)),
+        None => false,
+    };
+    draft.iter().filter(|o| is_shared(o)).cloned().collect()
+}
+
+/// Apply an operation in the same way as the server will, except that new things keep their aliases
+fn apply_draft(
+    mut operation: Operation,
+    place: Option<Place>,
+    nodes: &mut NodeStore,
+) -> Result<(), InvalidOperation> {
+    nodes.resolve_operation(&mut operation);
+    if let Some((kind, alias, name)) = defined_name(&operation)
+        && alias >= FIRST_ALIAS
+        && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
+        && existing != alias
+        && !nodes.has_name(kind, alias)
+        && let Some(aliases) = &mut nodes.aliases
+    {
+        // Someone else has defined the same name, so the server will use that id
+        aliases.map.insert(kind, alias, existing);
+        nodes.resolve_operation(&mut operation);
+    }
+    nodes.check_aliases(&operation)?;
+    let place = place.map(|p| match p {
+        Place::After(id) => Place::After(nodes.resolve(id)),
+        place => place,
+    });
+    set_index(&mut operation, place, nodes);
+    operation.apply(nodes)
+}

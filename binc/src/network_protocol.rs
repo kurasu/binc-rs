@@ -317,11 +317,7 @@ impl Display for NetworkResponse {
 impl NetworkResponse {
     pub fn as_journal(&self) -> io::Result<Journal> {
         match self {
-            NetworkResponse::GetFileData { data, .. } => {
-                let mut repo = Journal::new();
-                repo.append(&mut data.as_slice())?;
-                Ok(repo)
-            }
+            NetworkResponse::GetFileData { data, .. } => Ok(Journal::parse_operations(data)?),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Not a GetFileData response",

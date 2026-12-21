@@ -1,4 +1,5 @@
-use binc::journal::Journal;
+use binc::document::Document;
+use binc::error::Problem;
 use binc::network_protocol::RemotePath;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -44,28 +45,40 @@ impl Store {
         let path = self.translate_path(&path);
 
         match OpenOptions::new().create_new(true).write(true).open(path) {
-            Ok(mut f) => Journal::new().write(&mut f),
+            Ok(mut f) => {
+                let mut document = Document::default();
+                document.get_or_assign_id()?;
+                document.write(&mut f)
+            }
             Err(e) => Err(e),
         }
     }
 
-    pub fn get_file_data(&self, from: u64, path: String) -> io::Result<(u64, u64, Vec<u8>)> {
-        let repo = Journal::read(&mut fs::File::open(self.translate_path(&path))?)?;
-        let to = repo.operations.len() as u64;
+    /// Open a document. An incomplete change at the end of the file is left out, but any other problem
+    /// is an error.
+    fn open(&self, path: &str) -> io::Result<(Document, Option<Problem>)> {
+        let loaded = Document::load(&mut fs::File::open(path)?)?;
+        match loaded.problem {
+            None | Some(Problem::Torn) => Ok((loaded.document, loaded.problem)),
+            Some(problem) => Err(binc::error::Error::from(problem).into()),
+        }
+    }
 
-        if from > to {
+    pub fn get_file_data(&self, from: u64, path: String) -> io::Result<(u64, u64, Vec<u8>)> {
+        let (document, _) = self.open(&self.translate_path(&path))?;
+        let to = document.num_operations() as u64;
+
+        if from > to || !document.journal.is_boundary(from as usize) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Revision out of range",
             ));
         }
 
-        let mut data = vec![0; 0];
-
-        for change in &repo.operations[from as usize..] {
-            change.write(&mut data)?;
-        }
-
+        let mut data = vec![];
+        document
+            .journal
+            .write_operations(from as usize..to as usize, &mut data)?;
         Ok((from, to, data))
     }
 
@@ -76,25 +89,92 @@ impl Store {
         path: &str,
         data: Vec<u8>,
     ) -> io::Result<()> {
+        let invalid = |message: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         if from >= to {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("No changes to append. {}..{}", from, to),
-            ));
+            return invalid(&format!("No changes to append. {}..{}", from, to));
         }
 
         let fs_path = self.translate_path(path);
-        let repo = Journal::read(&mut fs::File::open(fs_path.clone())?)?;
-        if repo.operations.len() as u64 != from {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Revision mismatch",
-            ));
+        let (mut document, problem) = self.open(&fs_path)?;
+        if document.num_operations() as u64 != from {
+            return invalid("Revision mismatch");
+        }
+
+        // Only store operations that are valid. Unknown ones can't be checked, and are stored as they are.
+        let length = document.journal.file_length() as u64;
+        document.append_operations(&data)?;
+        if document.num_operations() as u64 != to {
+            return invalid("Wrong number of operations");
         }
 
         let mut file = OpenOptions::new().append(true).open(fs_path)?;
-        file.write_all(&data)?;
+        if problem.is_some() {
+            file.set_len(length)?;
+        }
+        file.write_all(&data)
+    }
+}
 
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use binc::node_id::NodeId;
+    use binc::operation::Operation;
+
+    fn add_node(id: usize, index_in_parent: usize) -> Vec<u8> {
+        let mut data = vec![];
+        Operation::AddNode {
+            id: NodeId::new(id),
+            node_type: 0,
+            parent: NodeId::ROOT_NODE,
+            index_in_parent,
+        }
+        .write(&mut data)
+        .unwrap();
+        data
+    }
+
+    #[test]
+    fn append_only_stores_valid_operations() {
+        let dir = std::env::temp_dir().join(format!("binc-store-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.to_str().unwrap());
+        store.create_file("a.binc".to_string()).unwrap();
+        let size = |store: &Store| {
+            let (_, to, data) = store.get_file_data(0, "a.binc".to_string()).unwrap();
+            (to, data.len())
+        };
+        let (start, length) = size(&store);
+
+        // An invalid index, the wrong count, and the wrong start
+        for (from, to, data) in [
+            (start, start + 1, add_node(1, 5)),
+            (start, start + 2, add_node(1, 0)),
+            (start + 1, start + 2, add_node(1, 0)),
+        ] {
+            assert!(store.append_file(from, to, "a.binc", data).is_err());
+        }
+        assert_eq!(size(&store), (start, length));
+
+        // An operation that the server doesn't know (id 0x9f) is stored unchanged
+        let unknown = [0x60, 2, 0xaa, 0xbb];
+        store
+            .append_file(start, start + 1, "a.binc", unknown.to_vec())
+            .unwrap();
+        let (_, _, data) = store.get_file_data(start, "a.binc".to_string()).unwrap();
+        assert_eq!(data, unknown);
+        let (start, length) = size(&store);
+
+        // An incomplete operation is removed before more is added
+        let path = dir.join("a.binc");
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&[0xfe, 4, 1]).unwrap();
+        let node = add_node(1, 0);
+        store
+            .append_file(start, start + 1, "a.binc", node.clone())
+            .unwrap();
+        assert_eq!(size(&store), (start + 1, length + node.len()));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

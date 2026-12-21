@@ -1,36 +1,35 @@
-use std::cmp::max;
+use std::collections::BTreeMap;
 
-#[derive(Default)]
+/// Names of types, attributes or tags. Two ids never have the same name.
+#[derive(Debug, Default, Clone)]
 pub struct NameDictionary {
-    pub names: Vec<Option<String>>,
+    // A map, since an id comes from the file and may be large
+    names: BTreeMap<usize, String>,
 }
 
 impl NameDictionary {
-    pub(crate) fn get_or_create_index(&self, name: &str) -> (usize, bool) {
-        match self.get_index(name) {
-            Some(index) => (index, true),
-            None => {
-                let next_id = max(self.names.len(), 1);
-                (next_id, false)
-            }
-        }
-    }
-}
-
-impl NameDictionary {
-    pub fn insert(&mut self, index: usize, name: &str) {
-        if index >= self.names.len() {
-            self.names.resize(index + 1, None);
-        }
-        self.names[index] = Some(name.to_string());
+    pub(crate) fn insert(&mut self, id: usize, name: &str) {
+        self.names.insert(id, name.to_string());
     }
 
-    pub fn get(&self, index: usize) -> Option<&str> {
-        self.names.get(index).and_then(|x| x.as_deref())
+    pub fn get(&self, id: usize) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
     }
 
     pub fn get_index(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|x| x.as_deref() == Some(name))
+        self.iter().find(|(_, n)| *n == name).map(|(id, _)| id)
+    }
+
+    /// Ids and names, ordered by id
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.names.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
+    /// The id after the highest one in use
+    pub(crate) fn next_id(&self, first: usize) -> usize {
+        self.names
+            .last_key_value()
+            .map_or(first, |(id, _)| (id + 1).max(first))
     }
 
     pub fn len(&self) -> usize {

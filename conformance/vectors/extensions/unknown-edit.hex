@@ -1,0 +1,6 @@
+# An unknown operation may have changed the document, so the result is incomplete
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+60 04 de ad be ef  # unknown operation 159
+f9 03 01 01 61  # name node 1 "a"

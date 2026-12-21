@@ -61,8 +61,9 @@ impl ExplorerApp {
                 on_action(GuiAction::SelectNextInTree);
             }
 
-            if !app.ui.is_editing && app.ui.selected_node.exists() {
-                let node = app.ui.selected_node;
+            if !app.ui.is_editing
+                && let Some(node) = app.ui.selected_node
+            {
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
                     if app.is_node_expanded(node) {
                         on_action(GuiAction::SetNodeExpanded {
@@ -201,8 +202,7 @@ impl eframe::App for ExplorerApp {
                         .show(ui, |ui| {
                             self.history.create_history(
                                 ui,
-                                &self.application.document.journal,
-                                self.application.document.undo_revision,
+                                &self.application.document,
                                 &mut on_action,
                             );
                         });

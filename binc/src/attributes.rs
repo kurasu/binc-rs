@@ -17,6 +17,25 @@ pub enum AttributeValue {
     F64(f64),
 }
 
+macro_rules! from_value {
+    ($($type:ty => $variant:ident),*) => {
+        $(impl From<$type> for AttributeValue {
+            fn from(value: $type) -> Self {
+                AttributeValue::$variant(value)
+            }
+        })*
+    };
+}
+
+from_value!(String => String, bool => Bool, uuid::Uuid => Uuid, u8 => U8, u16 => U16, u32 => U32,
+    u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, f32 => F32, f64 => F64);
+
+impl From<&str> for AttributeValue {
+    fn from(value: &str) -> Self {
+        AttributeValue::String(value.to_string())
+    }
+}
+
 type I24 = [u8; 3];
 type U24 = [u8; 3];
 

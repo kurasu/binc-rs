@@ -1,0 +1,3 @@
+attribute 1 "a"
+node 0
+ node 1 name "two"

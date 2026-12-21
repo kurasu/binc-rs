@@ -1,14 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 #![allow(rustdoc::missing_crate_level_docs)]
 
-use binc::builder::NodeBuilder;
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use bincgui::app::{Application, GuiAction, create_toolbar};
 use eframe::egui::{ComboBox, Ui};
 use eframe::{App, CreationContext, Storage, egui};
-use std::fs::File;
+use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     env_logger::init();
@@ -32,11 +31,9 @@ impl NotesApp {
     fn new_or_from_storage(cc: &CreationContext) -> Box<dyn App> {
         if let Some(storage) = cc.storage
             && let Some(path) = storage.get_string("document_path")
-            && let Ok(mut file) = File::open(&path)
-            && let Ok(doc) = Document::read(&mut file)
         {
             let mut app = NotesApp::new();
-            app.application.set_document(doc);
+            app.application.open_path(PathBuf::from(path));
             return Box::new(app);
         }
         Box::new(NotesApp::new())
@@ -44,10 +41,15 @@ impl NotesApp {
 
     fn new() -> Self {
         let mut d = Document::default();
-        let l1 = d.add_node("list", NodeId::ROOT_NODE);
-        d.set_node_name(l1, "My List");
-        let t1 = d.add_node("task", l1);
-        d.set_node_name(t1, "start");
+        let l1 = d
+            .transact(|tx| {
+                let list = tx.add_node("list", NodeId::ROOT_NODE)?;
+                tx.set_name(list, "My List")?;
+                let task = tx.add_node("task", list)?;
+                tx.set_name(task, "start")?;
+                Ok(list)
+            })
+            .expect("the example is valid");
 
         let mut app = Self {
             application: Application::new_with_document(d),
@@ -90,13 +92,8 @@ impl NotesApp {
     }
 
     fn get_lists(&self) -> Vec<NodeId> {
-        let list_type = self
-            .application
-            .document
-            .nodes
-            .type_names
-            .get_index("list")
-            .expect("type list not present");
+        // None if no list was ever added, and then nothing matches
+        let list_type = self.application.document.nodes.type_names.get_index("list");
 
         let mut lists = self
             .application
@@ -105,8 +102,10 @@ impl NotesApp {
             .children
             .clone();
 
-        lists
-            .retain(|id| self.application.get(*id).expect("Must exist").type_id == Some(list_type));
+        lists.retain(|id| {
+            let type_id = self.application.get(*id).expect("Must exist").type_id;
+            type_id.is_some() && type_id == list_type
+        });
         lists
     }
 

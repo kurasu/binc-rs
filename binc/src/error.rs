@@ -1,0 +1,140 @@
+use crate::node_id::NodeId;
+use std::fmt::{Display, Formatter};
+use std::io;
+
+/// The reason why an operation can't be applied to a document. See SP6 in `docs/spec-proposals`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidOperation {
+    /// The operation refers to a node that doesn't exist
+    NodeNotFound(NodeId),
+    /// The node can't be added, because the id is in use
+    NodeExists(NodeId),
+    /// The root can't be added, moved or removed
+    RootNode,
+    /// A node can't be moved into itself or one of its descendants
+    MoveIntoItself(NodeId),
+    /// The index is larger than the number of children
+    IndexOutOfRange { index: usize, count: usize },
+    /// Ids from 2^31 are aliases, which are not allowed in a document
+    IdOutOfRange(usize),
+    /// Type 0 is the undefined type and can't have a name
+    UndefinedTypeName,
+    /// Another id in the same dictionary has this name
+    DuplicateName { name: String, id: usize },
+    /// A transaction can't contain another transaction
+    NestedTransaction,
+    /// This kind of operation can't be added by an application
+    NotAnEdit,
+    /// The content of the operation can't be decoded
+    Malformed(String),
+}
+
+impl Display for InvalidOperation {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        use InvalidOperation::*;
+        match self {
+            NodeNotFound(id) => write!(f, "node {id} doesn't exist"),
+            NodeExists(id) => write!(f, "node {id} already exists"),
+            RootNode => write!(f, "the root can't be added, moved or removed"),
+            MoveIntoItself(id) => write!(f, "node {id} can't be moved into itself"),
+            IndexOutOfRange { index, count } => {
+                write!(f, "index {index} is out of range, with {count} children")
+            }
+            IdOutOfRange(id) => write!(f, "id {id} is too large"),
+            UndefinedTypeName => write!(f, "type 0 is undefined and can't have a name"),
+            DuplicateName { name, id } => write!(f, "the name '{name}' is already used by id {id}"),
+            NestedTransaction => write!(f, "a transaction can't contain another transaction"),
+            NotAnEdit => write!(f, "this operation can't be added as an edit"),
+            Malformed(reason) => write!(f, "malformed data: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidOperation {}
+
+/// Something that is wrong with a file. The document up to that point can still be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The file ends in the middle of an operation or a transaction, which was not completely
+    /// written. It is safe to continue without it.
+    Torn,
+    /// The operation that would lead to `revision` is invalid. Everything from the start of its
+    /// transaction has been left out.
+    Invalid {
+        revision: usize,
+        reason: InvalidOperation,
+    },
+    /// The checksum at `revision` doesn't match the operations before it. Nothing is left out.
+    Checksum { revision: usize },
+}
+
+impl Display for Problem {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Problem::Torn => write!(f, "the last change was not completely written"),
+            Problem::Invalid { revision, reason } => {
+                write!(f, "operation {revision} is invalid: {reason}")
+            }
+            Problem::Checksum { revision } => write!(
+                f,
+                "the checksum at operation {revision} is wrong, so the data before it is damaged"
+            ),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    NotBinc,
+    UnsupportedVersion(u32),
+    Damaged(Problem),
+    Invalid(InvalidOperation),
+    /// The document has operations that this version doesn't know, so it can't be edited safely
+    ReadOnly,
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "{e}"),
+            Error::NotBinc => write!(f, "not a binc file"),
+            Error::UnsupportedVersion(v) => write!(f, "unsupported binc version {v}"),
+            Error::Damaged(problem) => write!(f, "{problem}"),
+            Error::Invalid(reason) => write!(f, "invalid operation: {reason}"),
+            Error::ReadOnly => write!(
+                f,
+                "the document was edited with a newer version and is read-only here"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+impl From<InvalidOperation> for Error {
+    fn from(reason: InvalidOperation) -> Self {
+        Error::Invalid(reason)
+    }
+}
+
+impl From<Problem> for Error {
+    fn from(problem: Problem) -> Self {
+        Error::Damaged(problem)
+    }
+}
+
+impl From<Error> for io::Error {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Io(e) => e,
+            e => io::Error::new(io::ErrorKind::InvalidData, e),
+        }
+    }
+}

@@ -1,6 +1,7 @@
-use binc::changes::Changes;
-use binc::journal::Journal;
-use binc::node_id::{NodeId, NodeIdGenerator};
+use binc::document::Document;
+use binc::error::Error;
+use binc::node_id::NodeId;
+use binc::transaction::Transaction;
 use std::io;
 use std::io::Read;
 use xml::EventReader;
@@ -13,13 +14,13 @@ pub enum Importer {
 }
 
 pub trait Import {
-    fn import<R: Read>(&self, reader: &mut R) -> io::Result<Journal>;
+    fn import<R: Read>(&self, reader: &mut R) -> Result<Document, Error>;
     fn get_name(&self) -> &str;
     fn file_extensions(&self) -> Vec<&str>;
 }
 
 impl Import for Importer {
-    fn import<R: Read>(&self, reader: &mut R) -> io::Result<Journal> {
+    fn import<R: Read>(&self, reader: &mut R) -> Result<Document, Error> {
         match self {
             Importer::Xml => import_xml(reader),
         }
@@ -38,71 +39,44 @@ impl Import for Importer {
     }
 }
 
-fn import_xml<R: Read>(reader: &mut R) -> io::Result<Journal> {
-    let parser = EventReader::new(reader);
-    let mut changes = Changes::new();
-    let mut parent_id_stack = Vec::<NodeId>::new();
-    let mut count_stack = Vec::<usize>::new();
-    count_stack.push(0);
-    parent_id_stack.push(NodeId::ROOT_NODE);
-    let mut id_provider = NodeIdGenerator::new();
+fn import_xml<R: Read>(reader: &mut R) -> Result<Document, Error> {
+    let mut document = Document::default();
+    document.transact(|tx| import_events(tx, EventReader::new(reader)))?;
+    Ok(document)
+}
 
-    for e in parser {
-        match e {
-            Ok(XmlEvent::StartElement {
-                name,
-                attributes,
-                namespace: _,
-            }) => {
-                let current_id = id_provider.next_id();
-                let parent_id = parent_id_stack
-                    .last()
-                    .expect("StartElement/EndElement mismatch");
-                let index_in_parent = count_stack.pop().expect("Count stack is empty");
-                count_stack.push(index_in_parent + 1);
-                changes.add_node(current_id, *parent_id, index_in_parent);
-                changes.set_type_s(current_id, name.local_name.as_str());
+fn import_events<R: Read>(tx: &mut Transaction, parser: EventReader<R>) -> Result<(), Error> {
+    let mut parents = vec![NodeId::ROOT_NODE];
 
+    for event in parser {
+        let event = event.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let parent = *parents.last().expect("StartElement/EndElement mismatch");
+        match event {
+            XmlEvent::StartElement {
+                name, attributes, ..
+            } => {
+                let node = tx.add_node(&name.local_name, parent)?;
                 for attr in attributes {
-                    changes.set_string_s(
-                        current_id,
-                        attr.name.local_name.as_str(),
-                        attr.value.as_str(),
-                    );
+                    tx.set_string(node, &attr.name.local_name, &attr.value)?;
                 }
-                parent_id_stack.push(current_id);
-                count_stack.push(0);
+                parents.push(node);
             }
-            Ok(XmlEvent::Characters(text)) => {
-                let parent_id = parent_id_stack
-                    .last()
-                    .expect("StartElement/EndElement mismatch");
-                let index_in_parent = count_stack.pop().expect("Count stack is empty");
-                count_stack.push(index_in_parent + 1);
-                let current_id = id_provider.next_id();
-                changes.add_node(current_id, *parent_id, index_in_parent);
-
-                changes.set_string_s(*parent_id, "text", text.as_str());
+            XmlEvent::Characters(text) => {
+                tx.add_node("", parent)?;
+                tx.set_string(parent, "text", &text)?;
             }
-            Ok(XmlEvent::EndElement { name: _ }) => {
-                parent_id_stack.pop();
-                count_stack.pop();
-            }
-            Err(e) => {
-                eprintln!("Error: {e}");
-                break;
+            XmlEvent::EndElement { .. } => {
+                parents.pop();
             }
             _ => {}
         }
     }
-
-    Ok(Journal::from(changes))
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binc::document::Document;
     use std::io::{BufReader, Cursor};
 
     #[test]
@@ -115,10 +89,27 @@ mod tests {
         let cursor = Cursor::new(xml_data);
         let mut reader = BufReader::new(cursor);
 
-        let result = import_xml(&mut reader);
-        assert!(result.is_ok());
+        let document = import_xml(&mut reader).unwrap();
+        let root = document.find_roots()[0];
+        let node = document.nodes.get(root).unwrap();
+        assert_eq!(document.type_name(node.type_id), "root");
+        assert_eq!(
+            document.string_attribute(node.children[0], "attr"),
+            Some("value")
+        );
+        assert_eq!(
+            document.string_attribute(node.children[0], "text"),
+            Some("Text")
+        );
 
-        let _document = Document::new(result.unwrap());
-        // Add more assertions to verify the contents of the journal
+        // The import can be saved and opened again
+        let mut file = vec![];
+        document.write(&mut file).unwrap();
+        assert!(Document::read(&mut file.as_slice()).is_ok());
+    }
+
+    #[test]
+    fn broken_xml_is_an_error() {
+        assert!(import_xml(&mut "<a><b></a>".as_bytes()).is_err());
     }
 }

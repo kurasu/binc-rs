@@ -1,0 +1,57 @@
+# Spec proposals, round 1
+
+**All accepted by the spec owner on 2026-12-21,** with the recommendations as written. They are not in the
+published specification yet; the spec owner updates that.
+Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPECIFICATION.md) at
+`82c3cae`, and checked against the Java implementation and binc-rs.
+
+## Decisions
+
+| # | Proposal | Question | Decision | New bytes in files? |
+|---|---|---|---|---|
+| 1 | [SP6](sp6-apply-semantics.md) Apply semantics | Is a `Move Node` index counted before or after the node is removed? | After removal, as in Java | No |
+| 2 | [SP6](sp6-apply-semantics.md) | Is an invalid operation an error, or silently adjusted? | Error | No |
+| 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations | No |
+| 4 | [SP1](sp1-transactions.md) Transactions | How are operations grouped? | A header operation before the group | Yes, optional |
+| 5 | [SP5](sp5-id-allocation.md) Id allocation | How do several clients create nodes without colliding? | The server assigns the ids; files stay contiguous | No |
+| 6 | [SP4](sp4-identity-and-hash.md) Identity and hash | How is a document identified, and drift detected? | A root attribute, and a SHA-256 chain | Yes, optional |
+| 7 | [SP3](sp3-operation-size.md) Operation size | What if the size of a *known* operation doesn't match its fields? | Later fields: skip them, keep them when copying | No |
+| 8 | [Live sync protocol](live-sync-protocol.md) | Is the outline the right shape to write out in full? | Yes; the full text is now a draft to decide on | No |
+
+SP2 (operations missing for undo) and SP7 (document types) belong to a later round.
+
+Still open: the [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
+
+## What changed from the roadmap
+
+Checking the ideas against the published spec and the Java code changed three of them:
+
+- **Id leases are dropped.** The spec says node ids shouldn't be sparse, so that a reader can use a flat
+  vector. Leases would have broken that. SP5 now needs no format change at all.
+- **Transactions use a header, not a wrapper.** A v1 reader skips a wrapper it doesn't know, together
+  with the edits inside it. It can skip a header and still read every edit.
+- **Indexes are not clamped in files.** Both implementations fail on an index out of range, so a
+  clamped file could not be read by today's readers. The server corrects the index before storing it.
+
+## Evidence
+
+The combination of SP1, SP4, SP5 and SP6 with the protocol's submit and reconnect rules was tried in a
+throwaway Python prototype of about 200 lines. It ran 400 random sessions with 5 clients, conflicting
+edits and lost replies. Every run ended with all clients equal to the server, contiguous node ids, no
+transaction applied twice, and a file that a v1 reader (one that skips the new header) reads as the
+same tree. It did not cover real networking, crashes, or reordered messages; that is phase 4. The byte
+examples in SP1 and SP4 come from it, and are part of the [conformance suite](../../conformance/README.md).
+
+## Corrections to the current spec text
+
+Small things noticed on the way, for whenever the text is next edited:
+
+- Varint decoding table: `253` reads bytes 1–3, `254` bytes 1–4 and `255` bytes 1–8. The table counts
+  one byte too many in each case.
+- The encoding table's condition `< 205` is right, but its second row then subtracts 204, so the
+  largest one-byte value and the offset are easy to confuse. An example (`205` is `cd 01`) would help.
+- Byte order of the file version and of multi-byte varints (big-endian) is not stated.
+- `Set Bool` doesn't say which byte means true. Suggested: write 1, read any non-zero value as true.
+- `Add Node` gained a type field in v1 without a version change, so files written before that (such as
+  `test-file.binc` in the Java repository) can no longer be read. After v1 leaves draft, a change like
+  that should be a new operation or a new version.

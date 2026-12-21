@@ -1,0 +1,8 @@
+# Characters that are escaped in the text dump, and some that are not
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f9 34 01 32 71 75 6f 74 65 20 22 20 62 61 63 6b 73 6c 61 73 68 20 5c 20 74 61 62 20 09 20 6e 65  # name node 1 "quote " backslash \\ tab \t newline \n nul \x00 delete \x7f"
+77 6c 69 6e 65 20 0a 20 6e 75 6c 20 00 20 64 65 6c 65 74 65 20 7f
+f8 0a 01 08 61 20 22 6e 61 6d 65 22  # name attribute 1 "a "name""
+f6 12 01 01 0f 0d 0a 20 1f 20 c2 80 20 e2 80 a8 20 65 6e 64  # set attribute 1 of node 1 to "\r\n \x1f \x80 \u2028 end"

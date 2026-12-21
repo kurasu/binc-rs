@@ -46,19 +46,17 @@ impl Columns {
     }
 
     fn get_columns_to_show(app: &Application) -> Vec<NodeId> {
-        let mut node_id = app.ui.selected_node;
-
-        if node_id == NodeId::NO_NODE {
+        if app.ui.selected_node.is_none() {
             return vec![NodeId::ROOT_NODE];
         }
 
+        let mut next = app.ui.selected_node;
         let mut columns = vec![];
-        while node_id != NodeId::NO_NODE {
-            let node = app.get(node_id).expect("Node must exists");
+        while let Some(node) = next.and_then(|id| app.get(id)) {
             if !node.children.is_empty() || !columns.is_empty() {
-                columns.push(node_id);
+                columns.push(node.id);
             }
-            node_id = node.parent;
+            next = node.parent;
         }
         columns.reverse();
         columns
@@ -97,7 +95,7 @@ impl Columns {
                     .body(|mut body| {
                         for child_id in children {
                             body.row(22.0, |mut row| {
-                                row.set_selected(app.ui.selected_node == *child_id);
+                                row.set_selected(app.ui.selected_node == Some(*child_id));
                                 row.col(|ui| {
                                     ui.set_width(ui.available_width());
                                     self.create_node_header(ui, app, *child_id, index, on_action);
@@ -166,7 +164,7 @@ impl Columns {
                         }
                     }*/
 
-                    let selected = app.ui.selected_node == node_id;
+                    let selected = app.ui.selected_node == Some(node_id);
 
                     if selected && app.ui.is_editing {
                         let mut node_name = node.name.clone().unwrap_or_default();
@@ -240,7 +238,6 @@ impl Columns {
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<R> {
         let node_id = node.id;
-        let parent_id = node.parent;
         let id = Id::new(node_id);
         let is_self_being_dragged = ui.ctx().is_being_dragged(id);
 
@@ -274,8 +271,7 @@ impl Columns {
                 let allowed = match hovered_payload.as_ref() {
                     DragDropPayload::WithNode(hovered_node_id) => {
                         // Don't allow dropping onto self or children of self:
-                        *hovered_node_id != node_id
-                            && !self.is_ancestor(app, node_id, *hovered_node_id)
+                        !app.document.nodes.is_in_subtree(node_id, *hovered_node_id)
                     }
                 };
 
@@ -287,18 +283,22 @@ impl Columns {
                     visuals.error_fg_color
                 };
                 let stroke = egui::Stroke::new(1.0_f32, color);
-                let (target, insert_idx) = if pointer.y < y1 {
+                let (target, insert_idx) = if let Some(parent_id) = node.parent
+                    && pointer.y < y1
+                {
                     // Above us
                     ui.painter().hline(rect.x_range(), rect.top(), stroke);
                     (parent_id, index_in_parent)
-                } else if pointer.y < y2 {
-                    // On us
-                    ui.painter().rect_stroke(rect, 2, stroke, Inside);
-                    (node_id, node.children.len())
-                } else {
+                } else if let Some(parent_id) = node.parent
+                    && pointer.y >= y2
+                {
                     // Below us
                     ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
                     (parent_id, index_in_parent + 1)
+                } else {
+                    // On us. The root has nothing above or below it.
+                    ui.painter().rect_stroke(rect, 2, stroke, Inside);
+                    (node_id, node.children.len())
                 };
 
                 if allowed
@@ -327,19 +327,6 @@ impl Columns {
 
             InnerResponse::new(inner, dnd_response | response)
         }
-    }
-
-    fn is_ancestor(&self, app: &Application, node_id: NodeId, assumed_ancestor: NodeId) -> bool {
-        let node = app.document.nodes.get(node_id).expect("");
-
-        if node.parent == assumed_ancestor {
-            return true;
-        }
-        if node.parent == NodeId::NO_NODE {
-            return false;
-        }
-
-        self.is_ancestor(app, node.parent, assumed_ancestor)
     }
 
     fn get_label(&self, node: &Node, index_in_parent: usize) -> String {

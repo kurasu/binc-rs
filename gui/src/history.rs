@@ -1,5 +1,5 @@
 use crate::app::GuiAction;
-use binc::journal::Journal;
+use binc::document::Document;
 use eframe::egui::Ui;
 
 pub struct History {
@@ -22,29 +22,20 @@ impl History {
     pub fn create_history(
         &self,
         ui: &mut Ui,
-        journal: &Journal,
-        undo_revision: Option<usize>,
+        document: &Document,
         _on_action: &mut impl FnMut(GuiAction),
     ) {
-        let to = undo_revision.unwrap_or(journal.operations.len());
+        let (done, undone) = document.journal.operations().split_at(document.revision());
 
-        if undo_revision.is_some() {
-            journal.operations[to..]
-                .iter()
-                .rev()
-                .take(30)
-                .for_each(|change| {
-                    ui.weak(change.to_string());
-                });
+        if !undone.is_empty() {
+            undone.iter().rev().take(30).for_each(|change| {
+                ui.weak(change.to_string());
+            });
             ui.separator();
         }
 
-        journal.operations[..to]
-            .iter()
-            .rev()
-            .take(100)
-            .for_each(|change| {
-                ui.label(change.to_string());
-            });
+        done.iter().rev().take(100).for_each(|change| {
+            ui.label(change.to_string());
+        });
     }
 }

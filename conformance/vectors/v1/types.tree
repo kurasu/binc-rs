@@ -1,0 +1,7 @@
+type 1 "list"
+type 2 "task"
+node 0
+ node 1 type 1
+  node 2 type 2
+  node 3
+  node 4 type 2

@@ -1,10 +1,13 @@
+use crate::alias::IdKind;
 use crate::attributes::{AttributeValue, attribute_type};
+use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::readwrite::{ReadExt, WriteExt};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
 use std::io::{Read, Write};
+use uuid::Uuid;
 
 pub(crate) struct OperationIds;
 
@@ -24,8 +27,8 @@ impl OperationIds {
     // work in progress
     pub const DEFINE_TAG_NAME: u64 = 0x14;
 
+    /// Written by earlier versions. Replaced by a transaction without operations.
     pub const SNAPSHOT: u64 = 0x10;
-    pub const CHECKSUM: u64 = 0x11;
 
     pub const ADD_TAG: u64 = 0x18;
     pub const REMOVE_TAG: u64 = 0x19;
@@ -67,6 +70,26 @@ impl OperationIds {
     pub const SET_FLOAT16_ARRAY: u64 = 0x6D;
     pub const SET_FLOAT32_ARRAY: u64 = 0x6E;
     pub const SET_FLOAT64_ARRAY: u64 = 0x6F;
+
+    // Informational (SP8)
+    pub const TRANSACTION: u64 = 160;
+    pub const CHECKSUM: u64 = 161;
+}
+
+/// A reader may ignore an unknown operation with one of these ids: it doesn't change the document (SP8)
+pub(crate) fn is_informational(operation_id: u64) -> bool {
+    (160..=191).contains(&operation_id)
+}
+
+/// Who made a change, when, and why (SP1)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransactionInfo {
+    /// Lets a client recognise its own change after a lost connection
+    pub id: Option<Uuid>,
+    /// Milliseconds since 1970-01-01 UTC, or 0 if unknown
+    pub time: u64,
+    pub author: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +102,8 @@ pub enum Operation {
         index_in_parent: usize,
     },
 
-    /// Move a node to a new parent
+    /// Move a node to a new parent. The index is the position of the node after the move, so it is
+    /// counted without the node itself when the parent stays the same.
     MoveNode {
         id: NodeId,
         new_parent: NodeId,
@@ -117,11 +141,15 @@ pub enum Operation {
     /// Remove a tag from a node
     RemoveTag { node: NodeId, tag: usize },
 
-    /// Add a named snapshot of the document
-    Snapshot { author: String, message: String },
+    /// The start of a transaction, which consists of the next `count` operations (SP1). Without
+    /// operations, it labels the current state.
+    Transaction { count: usize, info: TransactionInfo },
 
-    /// Add a checksum to the document up until this point. This can be used to verify the document is not corrupted
-    Checksum { data: Vec<u8> },
+    /// The hash of everything before this operation (SP4). Used to detect a damaged document.
+    Checksum { hash: [u8; 32] },
+
+    /// A label written by earlier versions. New documents use `Transaction` instead.
+    Snapshot { author: String, message: String },
 
     /// Add a comment to a node
     AddComment {
@@ -146,102 +174,176 @@ fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
 }
 
 impl Operation {
-    // This is an id used to locate checksums in the file. In case of corruption this can be used to
-    // locate which ranges of the file are corrupted and automatically repair them using other sources.
-    pub const HASH_ID: u32 = u32::from_be_bytes(*b"h@sH");
-
-    pub(crate) fn apply(&self, nodes: &mut NodeStore) {
+    /// Apply the operation if it is valid, and otherwise leave the nodes as they were
+    pub(crate) fn apply(&self, nodes: &mut NodeStore) -> Result<(), InvalidOperation> {
         match self {
             Operation::AddNode {
                 id,
                 node_type,
                 parent,
                 index_in_parent,
-            } => {
-                nodes.add(*id, *node_type, *parent, *index_in_parent);
-            }
-            Operation::RemoveNode { id } => {
-                nodes.delete_recursive(*id);
-            }
+            } => nodes.add(*id, *node_type, *parent, *index_in_parent)?,
+            Operation::RemoveNode { id } => nodes.remove(*id)?,
             Operation::MoveNode {
                 id,
                 new_parent,
                 index_in_new_parent,
-            } => {
-                nodes.move_node(*id, *new_parent, *index_in_new_parent);
+            } => nodes.move_node(*id, *new_parent, *index_in_new_parent)?,
+            Operation::SetType { node, type_id } => {
+                nodes.check_id(*type_id)?;
+                nodes.node_mut(*node)?.set_type(*type_id);
             }
-            Operation::SetType { node, type_id: id } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.set_type(*id);
-            }
-            Operation::SetName { node, name } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.set_name(name);
-            }
-            Operation::DefineTypeName { id, name } => {
-                nodes.define_type_name(*id, name);
-            }
+            Operation::SetName { node, name } => nodes.node_mut(*node)?.set_name(name),
+            Operation::DefineTypeName { id, name } => nodes.define_name(IdKind::Type, *id, name)?,
             Operation::DefineAttributeName { id, name } => {
-                nodes.define_attribute_name(*id, name);
+                nodes.define_name(IdKind::Attribute, *id, name)?;
             }
-            Operation::DefineTagName { id, name } => {
-                nodes.define_tag_name(*id, name);
-            }
+            Operation::DefineTagName { id, name } => nodes.define_name(IdKind::Tag, *id, name)?,
             Operation::SetTag { node, tag } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.set_tag(*tag);
+                nodes.check_id(*tag)?;
+                nodes.node_mut(*node)?.set_tag(*tag);
             }
             Operation::RemoveTag { node, tag } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.clear_tag(*tag);
-            }
-            Operation::Snapshot {
-                author: _,
-                message: _,
-            } => {
-                // no-op
-            }
-            Operation::Checksum { data: _ } => {
-                // no-op
+                nodes.check_id(*tag)?;
+                nodes.node_mut(*node)?.clear_tag(*tag);
             }
             Operation::SetAttribute {
                 node,
                 attribute,
                 value,
             } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.set_attribute(*attribute, value.clone());
+                nodes.check_id(*attribute)?;
+                nodes
+                    .node_mut(*node)?
+                    .set_attribute(*attribute, value.clone());
             }
             Operation::AddComment {
                 node,
                 comment,
                 author,
                 response_to,
-            } => {
-                let x = nodes.get_mut(*node).expect("Node not found");
-                x.add_comment(comment, author, *response_to);
+            } => nodes
+                .node_mut(*node)?
+                .add_comment(comment, author, *response_to),
+            Operation::Transaction { .. }
+            | Operation::Checksum { .. }
+            | Operation::Snapshot { .. } => {}
+            Operation::UnknownOperation { operation, .. } => {
+                if !is_informational(*operation) {
+                    nodes.set_incomplete();
+                }
             }
-            Operation::UnknownOperation {
-                operation: _,
-                data: _,
+        }
+        Ok(())
+    }
+
+    /// Call a function for every id, with its kind, and whether it is that of something new. An id that is
+    /// new comes last.
+    pub(crate) fn for_each_id(&mut self, mut f: impl FnMut(IdKind, bool, &mut usize)) {
+        match self {
+            Operation::AddNode {
+                id,
+                node_type,
+                parent,
+                ..
             } => {
-                // Do nothing
+                f(IdKind::Type, false, node_type);
+                f(IdKind::Node, false, &mut parent.id);
+                f(IdKind::Node, true, &mut id.id);
             }
+            Operation::MoveNode { id, new_parent, .. } => {
+                f(IdKind::Node, false, &mut id.id);
+                f(IdKind::Node, false, &mut new_parent.id);
+            }
+            Operation::RemoveNode { id } => f(IdKind::Node, false, &mut id.id),
+            Operation::SetType { node, type_id } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Type, false, type_id);
+            }
+            Operation::SetName { node, .. } | Operation::AddComment { node, .. } => {
+                f(IdKind::Node, false, &mut node.id);
+            }
+            Operation::SetAttribute {
+                node, attribute, ..
+            } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Attribute, false, attribute);
+            }
+            Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Tag, false, tag);
+            }
+            Operation::DefineTypeName { id, .. } => f(IdKind::Type, true, id),
+            Operation::DefineAttributeName { id, .. } => f(IdKind::Attribute, true, id),
+            Operation::DefineTagName { id, .. } => f(IdKind::Tag, true, id),
+            Operation::Transaction { .. }
+            | Operation::Checksum { .. }
+            | Operation::Snapshot { .. }
+            | Operation::UnknownOperation { .. } => {}
         }
     }
 
-    pub(crate) fn read<T: Read>(r: &mut T) -> io::Result<Operation> {
-        let operation = r.read_length_flipped()? as u64;
-        let size = r.read_length()?;
-        let content = r.read_vec(size)?;
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![];
+        self.write(&mut bytes)
+            .expect("writing to memory can't fail");
+        bytes
+    }
+
+    /// Whether this is an edit that an application can make
+    pub(crate) fn is_edit(&self) -> bool {
+        !matches!(
+            self,
+            Operation::Transaction { .. }
+                | Operation::Checksum { .. }
+                | Operation::Snapshot { .. }
+                | Operation::UnknownOperation { .. }
+        )
+    }
+
+    pub fn read<T: Read>(r: &mut T) -> io::Result<Operation> {
+        let (operation, content) = Self::read_frame(r)?;
         Self::read_content(operation, content)
+    }
+
+    /// Read the id and the content of an operation, without parsing the content
+    pub(crate) fn read_frame<T: Read>(r: &mut T) -> io::Result<(u64, Vec<u8>)> {
+        let operation = r.read_varint_flipped()?;
+        let size = r.read_length()?;
+        Ok((operation, r.read_vec(size)?))
     }
 
     /// Parse the content of an operation. Fields can't extend past the declared size of the
     /// operation. Bytes after the known fields are ignored, so that a later version of the format
     /// can add fields to an existing operation.
-    fn read_content(operation: u64, content: Vec<u8>) -> io::Result<Operation> {
+    pub(crate) fn read_content(operation: u64, content: Vec<u8>) -> io::Result<Operation> {
+        Self::read_fields(operation, &mut content.as_slice())
+    }
+
+    /// The ids of all operations that this version knows
+    pub fn known_ids() -> impl Iterator<Item = u64> {
+        // Every known one has at least one field
+        let is_known = |id: &u64| Self::read_content(*id, vec![]).is_err();
+        (0..256).filter(is_known)
+    }
+
+    /// Encode an operation that replaces another one of the same kind, and keep the fields that a later
+    /// version may have added to the original
+    pub(crate) fn encode_like(&self, mut original: &[u8]) -> io::Result<Vec<u8>> {
+        let (id, content) = Self::read_frame(&mut original)?;
         let r = &mut content.as_slice();
+        Self::read_fields(id, r)?;
+        let mut new_content = vec![];
+        self.write_content(&mut new_content)?;
+        new_content.extend_from_slice(r);
+        let mut bytes = vec![];
+        bytes.write_varint_flipped(id)?;
+        bytes.write_bytes(&new_content)?;
+        Ok(bytes)
+    }
+
+    /// Leaves the bytes after the known fields
+    fn read_fields(operation: u64, r: &mut &[u8]) -> io::Result<Operation> {
         match operation {
             OperationIds::ADD_NODE => {
                 let id = r.read_id()?;
@@ -274,16 +376,34 @@ impl Operation {
                 let message = r.read_string()?;
                 Ok(Operation::Snapshot { author, message })
             }
+            OperationIds::TRANSACTION => {
+                let count = r.read_length()?;
+                let id = match r.read_bytes()?.as_slice() {
+                    [] => None,
+                    bytes => Some(Uuid::from_slice(bytes).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Expected 0 or 16 bytes, got {}", bytes.len()),
+                        )
+                    })?),
+                };
+                let time = r.read_varint()?;
+                let author = r.read_string()?;
+                let message = r.read_string()?;
+                Ok(Operation::Transaction {
+                    count,
+                    info: TransactionInfo {
+                        id,
+                        time,
+                        author,
+                        message,
+                    },
+                })
+            }
             OperationIds::CHECKSUM => {
-                let hash = r.read_u32()?;
-                if hash != Operation::HASH_ID {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("Invalid hash id {}", hash),
-                    ));
-                }
-                let data = r.read_bytes()?;
-                Ok(Operation::Checksum { data })
+                let mut hash = [0; 32];
+                r.read_exact(&mut hash)?;
+                Ok(Operation::Checksum { hash })
             }
             OperationIds::SET_STRING => {
                 let node = r.read_id()?;
@@ -484,7 +604,7 @@ impl Operation {
             }
             _ => Ok(Operation::UnknownOperation {
                 operation,
-                data: content,
+                data: std::mem::take(r).to_vec(),
             }),
         }
     }
@@ -494,7 +614,7 @@ impl Operation {
         self.write_content(&mut temp)?;
 
         // header (id+size)
-        w.write_length_flipped(self.operation_id() as usize)?; // Flipped for better resiliency
+        w.write_varint_flipped(self.operation_id())?; // Flipped for better resiliency
         w.write_length(temp.len())?;
 
         // content
@@ -528,10 +648,14 @@ impl Operation {
                 w.write_string(author)?;
                 w.write_string(message)
             }
-            Operation::Checksum { data } => {
-                w.write_u32(Operation::HASH_ID)?;
-                w.write_bytes(data)
+            Operation::Transaction { count, info } => {
+                w.write_length(*count)?;
+                w.write_bytes(info.id.as_ref().map_or(&[], |id| id.as_bytes()))?;
+                w.write_varint(info.time)?;
+                w.write_string(&info.author)?;
+                w.write_string(&info.message)
             }
+            Operation::Checksum { hash } => w.write_all(hash),
             Operation::SetName { node, name: label } => {
                 w.write_id(node)?;
                 w.write_string(label)
@@ -618,7 +742,8 @@ impl Operation {
                 author: _,
                 message: _,
             } => OperationIds::SNAPSHOT,
-            Operation::Checksum { data: _ } => OperationIds::CHECKSUM,
+            Operation::Transaction { .. } => OperationIds::TRANSACTION,
+            Operation::Checksum { .. } => OperationIds::CHECKSUM,
             Operation::SetName { node: _, name: _ } => OperationIds::SET_NAME,
             Operation::SetType {
                 node: _,
@@ -662,75 +787,55 @@ impl Operation {
         }
     }
 
-    pub fn can_replace_last(&self, previous_operation: Option<&Operation>) -> bool {
-        if let Some(prev) = previous_operation {
-            match (self, prev) {
-                (
-                    Operation::SetName { node: node1, .. },
-                    Operation::SetName { node: node2, .. },
-                ) => node1 == node2,
-
-                // MoveNode is deliberately not coalesced: within the same parent the target
-                // index is interpreted relative to the node's current position, so replaying
-                // only the last move from the original position can land somewhere else.
-
-                // SetType: last type wins for the same node
-                (
-                    Operation::SetType { node: node1, .. },
-                    Operation::SetType { node: node2, .. },
-                ) => node1 == node2,
-
-                // DefineTypeName: last name wins for the same type id
-                (
-                    Operation::DefineTypeName { id: id1, .. },
-                    Operation::DefineTypeName { id: id2, .. },
-                ) => id1 == id2,
-
-                // DefineAttributeName: last name wins for the same attribute id
-                (
-                    Operation::DefineAttributeName { id: id1, .. },
-                    Operation::DefineAttributeName { id: id2, .. },
-                ) => id1 == id2,
-
-                // SetBool: last value wins for the same node/attribute
-                (
-                    Operation::SetAttribute {
-                        node: node1,
-                        attribute: attr1,
-                        value: AttributeValue::Bool(_),
-                        ..
-                    },
-                    Operation::SetAttribute {
-                        node: node2,
-                        attribute: attr2,
-                        value: AttributeValue::Bool(_),
-                        ..
-                    },
-                ) => node1 == node2 && attr1 == attr2,
-
-                // SetAttribute: last value wins for the same node/attribute
-                (
-                    Operation::SetAttribute {
-                        node: node1,
-                        attribute: attr1,
-                        ..
-                    },
-                    Operation::SetAttribute {
-                        node: node2,
-                        attribute: attr2,
-                        ..
-                    },
-                ) => node1 == node2 && attr1 == attr2,
-
-                // DefineTagName: last name wins for the same tag id
-                (
-                    Operation::DefineTagName { id: id1, .. },
-                    Operation::DefineTagName { id: id2, .. },
-                ) => id1 == id2,
-                _ => false,
+    /// Whether the previous operation has no effect once this one has been applied
+    pub(crate) fn can_replace(&self, previous: &Operation) -> bool {
+        match (self, previous) {
+            (Operation::SetName { node: node1, .. }, Operation::SetName { node: node2, .. }) => {
+                node1 == node2
             }
-        } else {
-            false
+
+            // MoveNode: last move wins for the same node, since the index is the final position
+            (Operation::MoveNode { id: id1, .. }, Operation::MoveNode { id: id2, .. }) => {
+                id1 == id2
+            }
+
+            // SetType: last type wins for the same node
+            (Operation::SetType { node: node1, .. }, Operation::SetType { node: node2, .. }) => {
+                node1 == node2
+            }
+
+            // DefineTypeName: last name wins for the same type id
+            (
+                Operation::DefineTypeName { id: id1, .. },
+                Operation::DefineTypeName { id: id2, .. },
+            ) => id1 == id2,
+
+            // DefineAttributeName: last name wins for the same attribute id
+            (
+                Operation::DefineAttributeName { id: id1, .. },
+                Operation::DefineAttributeName { id: id2, .. },
+            ) => id1 == id2,
+
+            // SetAttribute: last value wins for the same node/attribute
+            (
+                Operation::SetAttribute {
+                    node: node1,
+                    attribute: attr1,
+                    ..
+                },
+                Operation::SetAttribute {
+                    node: node2,
+                    attribute: attr2,
+                    ..
+                },
+            ) => node1 == node2 && attr1 == attr2,
+
+            // DefineTagName: last name wins for the same tag id
+            (
+                Operation::DefineTagName { id: id1, .. },
+                Operation::DefineTagName { id: id2, .. },
+            ) => id1 == id2,
+            _ => false,
         }
     }
 }
@@ -761,7 +866,19 @@ impl Display for Operation {
             Operation::Snapshot { author, message } => {
                 write!(f, "Snapshot by '{}': '{}'", author, message)
             }
-            Operation::Checksum { data } => write!(f, "Checksum({} bytes)", data.len()),
+            Operation::Transaction { count, info } => {
+                write!(f, "Transaction({} operations", count)?;
+                if !info.author.is_empty() {
+                    write!(f, " by '{}'", info.author)?;
+                }
+                if !info.message.is_empty() {
+                    write!(f, ": '{}'", info.message)?;
+                }
+                write!(f, ")")
+            }
+            Operation::Checksum { hash } => {
+                write!(f, "Checksum({:02x}{:02x}…)", hash[0], hash[1])
+            }
             Operation::SetType { node, type_id } => write!(f, "SetType({}, {})", node, type_id),
             Operation::SetName { node, name: label } => {
                 write!(f, "SetLabel({}, '{}')", node, label)

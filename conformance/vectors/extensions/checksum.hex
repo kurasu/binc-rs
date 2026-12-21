@@ -1,0 +1,10 @@
+# The checksum is the hash of everything before it
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+5f 05 02 00 00 00 00  # transaction of 2 operations
+f9 03 01 01 61  # name node 1 "a"
+f7 03 01 01 01  # set attribute 1 of node 1 to the bool 01
+5e 20 4e fb f6 88 42 79 18 58 b3 41 59 07 98 25 08 e7 01 18 73 78 cb 8d 17 f2 70 6d c8 af ed 7f  # checksum
+85 0c
+fd 01 01  # remove node 1

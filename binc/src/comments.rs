@@ -1,4 +1,4 @@
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Comments {
     pub comments: Vec<Comment>,
 }
@@ -14,7 +14,7 @@ impl Comments {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Comment {
     pub author: String,
     pub text: String,

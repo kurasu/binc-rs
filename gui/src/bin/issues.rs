@@ -1,11 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 #![allow(rustdoc::missing_crate_level_docs)]
 
-use binc::document::Document;
 use binc::node_id::NodeId;
 use bincgui::app::{Application, create_toolbar};
 use eframe::{App, CreationContext, Storage, egui};
-use std::fs::File;
+use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     env_logger::init();
@@ -31,11 +30,9 @@ impl IssuesApp {
     fn new_or_from_storage(cc: &CreationContext) -> Box<dyn App> {
         if let Some(storage) = cc.storage
             && let Some(path) = storage.get_string("document_path")
-            && let Ok(mut file) = File::open(&path)
-            && let Ok(doc) = Document::read(&mut file)
         {
             let mut app = IssuesApp::new();
-            app.application.set_document(doc);
+            app.application.open_path(PathBuf::from(path));
             return Box::new(app);
         }
         Box::new(IssuesApp::new())
@@ -75,9 +72,10 @@ impl IssuesApp {
                     .attribute_names
                     .get_index("summary");
 
-                for node in self.application.document.nodes.nodes().iter().rev() {
+                for node in self.application.document.nodes.nodes().rev() {
                     if Some(issue_id) == node.type_id
-                        && let Some(summary) = node.get_string_attribute(summary_id.unwrap())
+                        && let Some(summary) =
+                            summary_id.and_then(|id| node.get_string_attribute(id))
                     {
                         let mut found = true;
                         let t = terms.clone();

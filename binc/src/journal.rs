@@ -1,72 +1,300 @@
-use crate::changes::Changes;
+use crate::error::{Error, InvalidOperation, Problem};
 use crate::operation::Operation;
 use crate::readwrite::{ReadExt, WriteExt};
-use io::Write;
-use std::io;
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::ops::Range;
 
-#[derive(Default)]
+pub type Hash = [u8; 32];
+
+/// A list of operations, grouped into complete transactions.
+///
+/// Revision N is the state after the first N operations. The journal doesn't know whether the operations
+/// are valid; that takes a `Document`.
+#[derive(Default, Clone)]
 pub struct Journal {
-    pub operations: Vec<Operation>,
+    operations: Vec<Operation>,
+    /// The original bytes of operations that would be written differently: with fields from a later
+    /// version, or a longer encoding of a number. The hash depends on them.
+    raw: BTreeMap<usize, Vec<u8>>,
+    /// The index of the first operation of each transaction
+    starts: Vec<usize>,
 }
 
-impl From<Changes> for Journal {
-    fn from(changes: Changes) -> Journal {
-        let mut r = Self::new();
-        r.operations = changes.operations;
-        r
+/// What could be read from a sequence of operations
+pub(crate) struct Parsed {
+    pub journal: Journal,
+    /// The number of bytes used by the journal
+    length: usize,
+    pub problem: Option<Problem>,
+    /// The operations of the last transaction, if it is not complete. They are not in the journal.
+    pub incomplete: Vec<Operation>,
+}
+
+fn parse(bytes: &[u8]) -> Parsed {
+    let mut journal = Journal::new();
+    let mut problem = None;
+    let mut position = 0;
+    // The position of the last transaction, and how many of its operations are missing
+    let mut transaction = 0;
+    let mut missing = 0;
+
+    while position < bytes.len() {
+        let mut r = &bytes[position..];
+        let Ok((id, content)) = Operation::read_frame(&mut r) else {
+            problem = Some(Problem::Torn);
+            break;
+        };
+        let end = bytes.len() - r.len();
+
+        let operation = match Operation::read_content(id, content) {
+            Ok(Operation::Transaction { .. }) if missing > 0 => {
+                Err(InvalidOperation::NestedTransaction)
+            }
+            Ok(operation) => Ok(operation),
+            Err(e) => Err(InvalidOperation::Malformed(e.to_string())),
+        };
+        let operation = match operation {
+            Ok(operation) => operation,
+            Err(reason) => {
+                let revision = journal.len() + 1;
+                problem = Some(Problem::Invalid { revision, reason });
+                break;
+            }
+        };
+
+        if missing > 0 {
+            missing -= 1;
+        } else {
+            transaction = position;
+            journal.starts.push(journal.len());
+            if let Operation::Transaction { count, .. } = operation {
+                missing = count;
+            }
+        }
+        let original = &bytes[position..end];
+        if operation.encode() != original {
+            journal.raw.insert(journal.len(), original.to_vec());
+        }
+        journal.operations.push(operation);
+        position = end;
+    }
+
+    let mut incomplete = vec![];
+    if missing > 0 {
+        let start = journal.previous_boundary(journal.len());
+        incomplete = journal.operations[start..].to_vec();
+        journal.truncate(start);
+        position = transaction;
+        problem.get_or_insert(Problem::Torn);
+    }
+    Parsed {
+        journal,
+        length: position,
+        problem,
+        incomplete,
     }
 }
 
 impl Journal {
     pub const CONTAINER_ID: u32 = u32::from_be_bytes(*b"binc");
     pub const CONTAINER_VERSION: u32 = 1;
+    pub const HEADER_LENGTH: usize = 8;
 
     pub fn new() -> Journal {
         Journal::default()
     }
 
-    pub fn add_operation(&mut self, change: Operation) {
-        self.operations.push(change);
+    /// Fails if a transaction is not complete, or contains another one
+    pub fn from_operations(operations: Vec<Operation>) -> Result<Journal, Error> {
+        let bytes: Vec<u8> = operations.iter().flat_map(Operation::encode).collect();
+        Self::parse_operations(&bytes)
     }
 
-    pub fn add_operations(&mut self, changes: Changes) {
-        for c in changes.operations {
-            self.add_operation(c);
+    /// Read operations without a file header. Fails if there is any problem.
+    pub fn parse_operations(bytes: &[u8]) -> Result<Journal, Error> {
+        let parsed = parse(bytes);
+        match parsed.problem {
+            None => Ok(parsed.journal),
+            Some(problem) => Err(problem.into()),
         }
+    }
+
+    /// Read as many complete transactions as possible. Only fails if the file can't be read at all, or
+    /// isn't a binc file. The operations are not validated; see `Document::load` for that.
+    pub fn load<T: Read>(r: &mut T) -> Result<(Journal, Option<Problem>), Error> {
+        let parsed = Self::parse_file(r)?;
+        Ok((parsed.journal, parsed.problem))
+    }
+
+    pub(crate) fn parse_file<T: Read>(r: &mut T) -> Result<Parsed, Error> {
+        let mut bytes = vec![];
+        r.read_to_end(&mut bytes)?;
+        let mut header = bytes.as_slice();
+        if header.read_u32().ok() != Some(Self::CONTAINER_ID) {
+            return Err(Error::NotBinc);
+        }
+        let version = header.read_u32().map_err(|_| Error::NotBinc)?;
+        if version != Self::CONTAINER_VERSION {
+            return Err(Error::UnsupportedVersion(version));
+        }
+
+        let parsed = parse(&bytes[Self::HEADER_LENGTH..]);
+        debug_assert_eq!(
+            parsed.length + Self::HEADER_LENGTH,
+            parsed.journal.file_length()
+        );
+        Ok(parsed)
+    }
+
+    pub fn operations(&self) -> &[Operation] {
+        &self.operations
+    }
+
+    pub fn len(&self) -> usize {
+        self.operations.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.operations.is_empty()
+    }
+
+    /// The operations of each transaction, as ranges that include the transaction operation
+    pub fn transactions(&self) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        self.transactions_from(0)
+    }
+
+    /// Like `transactions`, but starts at a revision
+    pub fn transactions_from(
+        &self,
+        revision: usize,
+    ) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        let first = self.starts.partition_point(|start| *start < revision);
+        (first..self.starts.len()).map(|i| {
+            let end = self.starts.get(i + 1).copied().unwrap_or(self.len());
+            self.starts[i]..end
+        })
+    }
+
+    /// Whether a revision is between two transactions
+    pub fn is_boundary(&self, revision: usize) -> bool {
+        revision == self.len() || self.starts.binary_search(&revision).is_ok()
+    }
+
+    /// The last boundary before a revision, or 0
+    pub fn previous_boundary(&self, revision: usize) -> usize {
+        let i = self.starts.partition_point(|start| *start < revision);
+        if i == 0 { 0 } else { self.starts[i - 1] }
+    }
+
+    /// The first boundary after a revision, or the last revision
+    pub fn next_boundary(&self, revision: usize) -> usize {
+        let i = self.starts.partition_point(|start| *start <= revision);
+        self.starts.get(i).copied().unwrap_or(self.len())
+    }
+
+    /// The operation exactly as it is stored
+    pub(crate) fn encoded(&self, index: usize) -> Vec<u8> {
+        match self.raw.get(&index) {
+            Some(bytes) => bytes.clone(),
+            None => self.operations[index].encode(),
+        }
+    }
+
+    /// Write some operations without a file header
+    pub fn write_operations<T: Write>(&self, range: Range<usize>, w: &mut T) -> io::Result<()> {
+        for index in range {
+            w.write_all(&self.encoded(index))?;
+        }
+        Ok(())
+    }
+
+    /// Write a file with the first operations
+    pub fn write_until<T: Write>(&self, revision: usize, w: &mut T) -> io::Result<()> {
+        w.write_u32(Self::CONTAINER_ID)?;
+        w.write_u32(Self::CONTAINER_VERSION)?;
+        self.write_operations(0..revision, w)
     }
 
     pub fn write<T: Write>(&self, w: &mut T) -> io::Result<()> {
-        w.write_u32(Journal::CONTAINER_ID)?;
-        w.write_u32(Journal::CONTAINER_VERSION)?;
-
-        for change in &self.operations {
-            change.write(w)?
-        }
-        Ok(())
+        self.write_until(self.len(), w)
     }
 
-    pub fn read<T: Read>(r: &mut T) -> io::Result<Journal> {
-        let mut repo = Journal::new();
-        let container_id = r.read_u32()?;
-        let container_version = r.read_u32()?;
-
-        if container_id != Journal::CONTAINER_ID || container_version != Journal::CONTAINER_VERSION
-        {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
-
-        while let Ok(change) = Operation::read(r) {
-            repo.add_operation(change);
-        }
-
-        Ok(repo)
+    /// The size of the file in bytes
+    pub fn file_length(&self) -> usize {
+        let operations = 0..self.len();
+        Self::HEADER_LENGTH + operations.map(|i| self.encoded(i).len()).sum::<usize>()
     }
 
-    pub fn append<T: Read>(&mut self, mut r: &mut T) -> io::Result<()> {
-        while let Ok(operation) = Operation::read(&mut r) {
-            self.add_operation(operation);
+    /// The hash at a revision, which covers everything before it (SP4)
+    pub fn hash_at(&self, revision: usize) -> Hash {
+        self.continue_hash(Self::first_hash(), 0..revision)
+    }
+
+    /// The hash after some operations, from the hash before them
+    pub fn continue_hash(&self, hash: Hash, range: Range<usize>) -> Hash {
+        range.fold(hash, |hash, i| Self::next_hash(hash, &self.encoded(i)))
+    }
+
+    fn first_hash() -> Hash {
+        let mut header = vec![];
+        Journal::new()
+            .write(&mut header)
+            .expect("writing to memory can't fail");
+        Sha256::digest(&header).into()
+    }
+
+    fn next_hash(hash: Hash, operation: &[u8]) -> Hash {
+        Sha256::new()
+            .chain_update(hash)
+            .chain_update(operation)
+            .finalize()
+            .into()
+    }
+
+    /// The revision of the first checksum that doesn't match
+    pub(crate) fn find_wrong_checksum(&self) -> Option<usize> {
+        let is_checksum = |o: &Operation| matches!(o, Operation::Checksum { .. });
+        let last = self.operations.iter().rposition(is_checksum)?;
+        let mut actual = Self::first_hash();
+        for (index, operation) in self.operations[..=last].iter().enumerate() {
+            if let Operation::Checksum { hash } = operation
+                && *hash != actual
+            {
+                return Some(index + 1);
+            }
+            actual = Self::next_hash(actual, &self.encoded(index));
         }
-        Ok(())
+        None
+    }
+
+    /// The last operation, if it is a transaction of its own
+    pub(crate) fn last_single_operation(&self) -> Option<&Operation> {
+        let last = self.operations.last()?;
+        (self.starts.last() == Some(&(self.len() - 1))).then_some(last)
+    }
+
+    /// Remove operations from the end. The revision must be a boundary.
+    pub(crate) fn truncate(&mut self, revision: usize) {
+        debug_assert!(self.is_boundary(revision));
+        self.operations.truncate(revision);
+        self.raw.split_off(&revision);
+        let count = self.starts.partition_point(|start| *start < revision);
+        self.starts.truncate(count);
+    }
+
+    pub(crate) fn append(&mut self, other: Journal) {
+        let offset = self.len();
+        self.operations.extend(other.operations);
+        self.starts.extend(other.starts.iter().map(|i| i + offset));
+        self.raw
+            .extend(other.raw.into_iter().map(|(i, bytes)| (i + offset, bytes)));
+    }
+
+    /// Replace an operation with another edit, or a transaction with one of the same length
+    pub(crate) fn replace(&mut self, index: usize, operation: Operation) {
+        self.raw.remove(&index);
+        self.operations[index] = operation;
     }
 }

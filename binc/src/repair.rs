@@ -1,0 +1,137 @@
+//! Earlier versions of binc-rs wrote files that are invalid under the rules in SP6. This rewrites them.
+
+use crate::document::Document;
+use crate::error::{Error, Problem};
+use crate::journal::Journal;
+use crate::name_dictionary::NameDictionary;
+use crate::node_store::NodeStore;
+use crate::operation::{Operation, TransactionInfo};
+use std::io::Read;
+
+pub struct Repaired {
+    pub document: Document,
+    /// Descriptions of what was changed. Empty if the file had no problems.
+    pub changes: Vec<String>,
+}
+
+/// Read a file from an earlier version, and rewrite the operations that are no longer valid:
+/// - A name for type 0, which is the undefined type. The name moves to a new type, together with the nodes
+///   that were set to it.
+/// - A move within a parent to one past the last position. It becomes a move to the end.
+/// - A name that another id already has. It gets a number at the end.
+/// - Snapshots, which become labels.
+///
+/// Fails if the file has any other problem, except for an incomplete last change.
+pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
+    let (mut journal, problem) = Journal::load(r)?;
+    let mut changes = vec![];
+    match problem {
+        None => {}
+        Some(Problem::Torn) => changes.push("Removed an incomplete change at the end".to_string()),
+        Some(problem) => return Err(problem.into()),
+    }
+    // Don't hide damage by writing new checksums
+    if let Some(revision) = journal.find_wrong_checksum() {
+        return Err(Problem::Checksum { revision }.into());
+    }
+
+    let mut nodes = NodeStore::new();
+    let new_type = highest_type(&journal).saturating_add(1);
+    let mut type_0_has_name = false;
+    let mut is_changed = false;
+
+    for index in 0..journal.len() {
+        let mut fixed = journal.operations()[index].clone();
+        let mut change = None;
+        match &mut fixed {
+            Operation::DefineTypeName { id, name } => {
+                if *id == 0 {
+                    *id = new_type;
+                    type_0_has_name = true;
+                    change = Some(format!("moved the type '{name}' from id 0 to {new_type}"));
+                }
+                change = make_unique(&nodes.type_names, *id, name).or(change);
+            }
+            // Before type 0 had a name, this set the type to undefined
+            Operation::SetType { type_id, .. } if *type_id == 0 && type_0_has_name => {
+                *type_id = new_type;
+                change = Some(format!("changed the type from 0 to {new_type}"));
+            }
+            Operation::DefineAttributeName { id, name } => {
+                change = make_unique(&nodes.attribute_names, *id, name);
+            }
+            Operation::DefineTagName { id, name } => {
+                change = make_unique(&nodes.tag_names, *id, name);
+            }
+            Operation::MoveNode {
+                id,
+                new_parent,
+                index_in_new_parent,
+            } => {
+                let siblings = nodes.get(*new_parent).map(|parent| &parent.children);
+                if let Some(siblings) = siblings
+                    && siblings.contains(id)
+                    && *index_in_new_parent == siblings.len()
+                {
+                    *index_in_new_parent -= 1;
+                    change = Some(format!("moved node {id} to the end"));
+                }
+            }
+            Operation::Snapshot { author, message } => {
+                // Only outside of a transaction, since the label is a transaction too
+                if journal.is_boundary(index) && journal.is_boundary(index + 1) {
+                    let info = TransactionInfo {
+                        author: author.clone(),
+                        message: message.clone(),
+                        ..Default::default()
+                    };
+                    fixed = Operation::Transaction { count: 0, info };
+                    change = Some("replaced a snapshot with a label".to_string());
+                }
+            }
+            Operation::Checksum { hash } if is_changed => *hash = journal.hash_at(index),
+            _ => {}
+        }
+
+        let revision = index + 1;
+        fixed
+            .apply(&mut nodes)
+            .map_err(|reason| Problem::Invalid { revision, reason })?;
+        let is_checksum = matches!(fixed, Operation::Checksum { .. });
+        if change.is_some() || (is_checksum && is_changed) {
+            journal.replace(index, fixed);
+        }
+        if let Some(change) = change {
+            changes.push(format!("Operation {revision}: {change}"));
+            is_changed = true;
+        }
+    }
+
+    Ok(Repaired {
+        document: Document::new(journal)?,
+        changes,
+    })
+}
+
+fn highest_type(journal: &Journal) -> usize {
+    let types = journal.operations().iter().map(|o| match o {
+        Operation::AddNode { node_type, .. } => *node_type,
+        Operation::SetType { type_id, .. } => *type_id,
+        Operation::DefineTypeName { id, .. } => *id,
+        _ => 0,
+    });
+    types.max().unwrap_or(0)
+}
+
+fn make_unique(names: &NameDictionary, id: usize, name: &mut String) -> Option<String> {
+    let is_taken = |name: &str| names.get_index(name).is_some_and(|other| other != id);
+    if !is_taken(name) {
+        return None;
+    }
+    let mut number = 2;
+    while is_taken(&format!("{name} ({number})")) {
+        number += 1;
+    }
+    let old = std::mem::replace(name, format!("{name} ({number})"));
+    Some(format!("renamed the second '{old}' to '{name}'"))
+}

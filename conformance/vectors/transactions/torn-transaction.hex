@@ -1,0 +1,7 @@
+# The last transaction has 2 of 3 operations, so all of it is ignored
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+5f 05 03 00 00 00 00  # transaction of 3 operations
+fe 04 02 00 00 00  # add node 2 to node 0 at index 0
+f9 06 02 04 67 6f 6e 65  # name node 2 "gone"

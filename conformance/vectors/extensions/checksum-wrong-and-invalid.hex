@@ -1,0 +1,9 @@
+# A wrong checksum, and after it an invalid move. The checksum is the problem that is reported, but the
+# move is left out as a whole: node 2 stays where it is.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+fe 04 02 00 01 00  # add node 2 to node 1 at index 0
+5e 20 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # checksum
+fc 03 02 00 05  # move node 2 to node 0 at index 5
+f9 03 01 01 61  # name node 1 "a"

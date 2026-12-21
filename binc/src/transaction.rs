@@ -1,0 +1,268 @@
+use crate::alias::{IdKind, defined_name};
+use crate::attributes::AttributeValue;
+use crate::error::{Error, InvalidOperation};
+use crate::node_id::NodeId;
+use crate::node_store::NodeStore;
+use crate::operation::Operation;
+use crate::place::{Place, place_of, set_index};
+use crate::reverse::{Step, changed_node, reverse, unset_attribute};
+use std::collections::BTreeSet;
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Edits that are made together. Created by `Document::transact`.
+///
+/// Every edit is applied right away, so later edits in the transaction can build on it. Types, attributes
+/// and tags are given by name, and are defined when they are first used.
+pub struct Transaction<'a> {
+    nodes: &'a mut NodeStore,
+    pub(crate) operations: Vec<Operation>,
+    /// The places of nodes that are added or moved. Only recorded in a `Replica`.
+    places: Vec<Place>,
+    recording: Option<Recording>,
+}
+
+/// How to reverse a transaction
+struct Recording {
+    /// The steps that reverse each edit, in the order of the edits. `None` if an edit can't be reversed.
+    steps: Option<Vec<Vec<Step>>>,
+    /// The nodes that were added. Reversing that is enough, whatever else was done with them.
+    added: BTreeSet<NodeId>,
+}
+
+impl<'a> Transaction<'a> {
+    /// With `record`, `into_parts` also returns how to reverse the transaction
+    pub(crate) fn new(nodes: &'a mut NodeStore, record: bool) -> Self {
+        Transaction {
+            nodes,
+            operations: vec![],
+            places: vec![],
+            recording: record.then(|| Recording {
+                steps: Some(vec![]),
+                added: BTreeSet::new(),
+            }),
+        }
+    }
+
+    /// The places of nodes that were added or moved
+    pub(crate) fn take_places(&mut self) -> Vec<Place> {
+        std::mem::take(&mut self.places)
+    }
+
+    /// The operations, and the steps that reverse them. There are no steps if there is nothing to
+    /// reverse, or if that is not possible.
+    pub(crate) fn into_parts(self) -> (Vec<Operation>, Option<Vec<Step>>) {
+        let steps = self.recording.and_then(|r| r.steps);
+        let steps = steps.map(|s| s.into_iter().rev().flatten().collect::<Vec<_>>());
+        (self.operations, steps.filter(|s| !s.is_empty()))
+    }
+
+    fn record(&mut self, reverse: impl FnOnce(&NodeStore) -> Option<Vec<Step>>) {
+        if let Some(recording) = &mut self.recording
+            && let Some(steps) = &mut recording.steps
+        {
+            match reverse(self.nodes) {
+                Some(reverse) => steps.push(reverse),
+                None => recording.steps = None,
+            }
+        }
+    }
+
+    /// Make a step of undoing or redoing. Others may have added or removed siblings since it was
+    /// planned, so an index that is too large means the end.
+    pub(crate) fn apply_step(&mut self, step: Step) -> Result<()> {
+        match step {
+            Step::Apply(mut operation) => {
+                self.nodes.resolve_operation(&mut operation);
+                set_index(&mut operation, None, self.nodes);
+                // The old name may have been given to another id since, which keeps it
+                if let Some((kind, id, name)) = defined_name(&operation) {
+                    let user = self.nodes.names(kind).and_then(|n| n.get_index(name));
+                    if user.is_some_and(|user| user != id) {
+                        return Ok(());
+                    }
+                }
+                self.apply(operation)
+            }
+            Step::UnsetAttribute { node, attribute } => {
+                let node = self.nodes.resolve(node);
+                let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
+                let content = self.nodes.get(node);
+                let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+                let Some(value) = content.get_attribute(attribute).cloned() else {
+                    return Ok(());
+                };
+                let operations = unset_attribute(self.nodes, node, attribute)
+                    .ok_or(InvalidOperation::RootNode)?;
+                self.record(|_| {
+                    Some(vec![Step::Apply(Operation::SetAttribute {
+                        node,
+                        attribute,
+                        value,
+                    })])
+                });
+                for operation in operations {
+                    self.apply_checked(operation)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The nodes, including the edits made so far
+    pub fn nodes(&self) -> &NodeStore {
+        self.nodes
+    }
+
+    pub fn apply(&mut self, mut operation: Operation) -> Result<()> {
+        self.nodes.resolve_operation(&mut operation);
+        if !operation.is_edit() {
+            return Err(InvalidOperation::NotAnEdit.into());
+        }
+        self.nodes.check_aliases(&operation)?;
+        let is_in_added =
+            |r: &Recording| changed_node(&operation).is_some_and(|n| r.added.contains(&n));
+        if !self.recording.as_ref().is_some_and(is_in_added) {
+            self.record(|nodes| reverse(&operation, nodes));
+        }
+        let added = match &operation {
+            Operation::AddNode { id, .. } => Some(*id),
+            _ => None,
+        };
+        self.apply_checked(operation)?;
+        if let Some(recording) = &mut self.recording {
+            recording.added.extend(added);
+        }
+        Ok(())
+    }
+
+    fn apply_checked(&mut self, operation: Operation) -> Result<()> {
+        let is_replica = self.nodes.aliases.is_some();
+        let place = is_replica.then(|| place_of(&operation, self.nodes));
+        operation.apply(self.nodes)?;
+        self.places.extend(place.flatten());
+        self.operations.push(operation);
+        Ok(())
+    }
+
+    fn child_count(&self, parent: NodeId) -> Result<usize> {
+        match self.nodes.get(parent) {
+            Some(node) => Ok(node.children.len()),
+            None => Err(InvalidOperation::NodeNotFound(parent).into()),
+        }
+    }
+
+    /// Add a node after the existing children. An empty type name means that the type is undefined.
+    pub fn add_node(&mut self, type_name: &str, parent: NodeId) -> Result<NodeId> {
+        let index = self.child_count(parent)?;
+        self.insert_node(type_name, parent, index)
+    }
+
+    pub fn insert_node(&mut self, type_name: &str, parent: NodeId, index: usize) -> Result<NodeId> {
+        let node_type = self.type_id(type_name)?;
+        let id = self.nodes.next_node_id();
+        self.apply(Operation::AddNode {
+            id,
+            node_type,
+            parent,
+            index_in_parent: index,
+        })?;
+        Ok(id)
+    }
+
+    /// Move a node. The index is the final position of the node.
+    pub fn move_node(&mut self, id: NodeId, new_parent: NodeId, index: usize) -> Result<()> {
+        self.apply(Operation::MoveNode {
+            id,
+            new_parent,
+            index_in_new_parent: index,
+        })
+    }
+
+    pub fn remove_node(&mut self, id: NodeId) -> Result<()> {
+        self.apply(Operation::RemoveNode { id })
+    }
+
+    pub fn set_name(&mut self, node: NodeId, name: &str) -> Result<()> {
+        let name = name.to_string();
+        self.apply(Operation::SetName { node, name })
+    }
+
+    pub fn set_type(&mut self, node: NodeId, type_name: &str) -> Result<()> {
+        let type_id = self.type_id(type_name)?;
+        self.apply(Operation::SetType { node, type_id })
+    }
+
+    pub fn set_attribute(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        value: impl Into<AttributeValue>,
+    ) -> Result<()> {
+        let attribute = self.attribute_id(attribute)?;
+        self.apply(Operation::SetAttribute {
+            node,
+            attribute,
+            value: value.into(),
+        })
+    }
+
+    pub fn set_string(&mut self, node: NodeId, attribute: &str, value: &str) -> Result<()> {
+        self.set_attribute(node, attribute, value)
+    }
+
+    pub fn set_bool(&mut self, node: NodeId, attribute: &str, value: bool) -> Result<()> {
+        self.set_attribute(node, attribute, value)
+    }
+
+    pub fn set_tag(&mut self, node: NodeId, tag: &str) -> Result<()> {
+        let tag = self.tag_id(tag)?;
+        self.apply(Operation::SetTag { node, tag })
+    }
+
+    pub fn remove_tag(&mut self, node: NodeId, tag: &str) -> Result<()> {
+        let tag = self.tag_id(tag)?;
+        self.apply(Operation::RemoveTag { node, tag })
+    }
+
+    /// The id of a type, which is defined if needed. An empty name is the undefined type.
+    pub fn type_id(&mut self, name: &str) -> Result<usize> {
+        if name.is_empty() {
+            return Ok(0);
+        }
+        let (id, exists) = self.find_or_next(IdKind::Type, name);
+        if !exists {
+            let name = name.to_string();
+            self.apply(Operation::DefineTypeName { id, name })?;
+        }
+        Ok(id)
+    }
+
+    /// The id of an attribute, which is defined if needed
+    pub fn attribute_id(&mut self, name: &str) -> Result<usize> {
+        let (id, exists) = self.find_or_next(IdKind::Attribute, name);
+        if !exists {
+            let name = name.to_string();
+            self.apply(Operation::DefineAttributeName { id, name })?;
+        }
+        Ok(id)
+    }
+
+    /// The id of a tag, which is defined if needed
+    pub fn tag_id(&mut self, name: &str) -> Result<usize> {
+        let (id, exists) = self.find_or_next(IdKind::Tag, name);
+        if !exists {
+            let name = name.to_string();
+            self.apply(Operation::DefineTagName { id, name })?;
+        }
+        Ok(id)
+    }
+
+    /// The id with a name, or a new one, and whether it exists
+    fn find_or_next(&self, kind: IdKind, name: &str) -> (usize, bool) {
+        match self.nodes.names(kind).and_then(|n| n.get_index(name)) {
+            Some(id) => (id, true),
+            None => (self.nodes.next_id(kind), false),
+        }
+    }
+}

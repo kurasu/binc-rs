@@ -2,6 +2,7 @@
 members = [
     "binc",
     "cli",
+    "conformance",
     "gui"
 ]
 resolver = "2"

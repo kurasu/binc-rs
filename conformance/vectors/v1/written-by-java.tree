@@ -1,0 +1,13 @@
+type 1 "list"
+type 2 "task"
+attribute 1 "done"
+attribute 300 "note"
+node 0
+ node 1 type 1 name "Einkäufe 🛒"
+  node 4
+  node 2 type 2 name "milk"
+   set 1 bool true
+  node 6 type 2
+ node 3 type 2
+  set 1 bool false
+  set 300 string "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long "

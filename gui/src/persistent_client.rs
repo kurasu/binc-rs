@@ -20,7 +20,8 @@ impl PersistentClient {
                     })?
                     .as_journal()
                 {
-                    let document = Document::new(repo);
+                    let mut document = Document::new(repo)?;
+                    document.mark_synced();
                     Ok((
                         PersistentClient {
                             client,
@@ -40,7 +41,16 @@ impl PersistentClient {
         }
     }
 
-    pub fn check_for_updates(&mut self, document: &mut Document) -> io::Result<()> {
+    /// Send the changes that were made here, or get those that others made
+    pub fn sync(&mut self, document: &mut Document) -> io::Result<()> {
+        if document.num_operations() as u64 > self.current_pos {
+            self.commit_changes(document)
+        } else {
+            self.check_for_updates(document)
+        }
+    }
+
+    fn check_for_updates(&mut self, document: &mut Document) -> io::Result<()> {
         if let Ok(response) = self.client.request(NetworkRequest::GetFileData {
             path: self.path.clone(),
             from: self.current_pos,
@@ -51,7 +61,7 @@ impl PersistentClient {
                         return Err(io::Error::other("Revision mismatch"));
                     }
                     if to > from {
-                        document.append_and_apply(&mut data.as_slice())?;
+                        document.append_operations(&data)?;
                         self.current_pos = to;
                     }
 
@@ -64,15 +74,17 @@ impl PersistentClient {
         }
     }
 
-    pub fn commit_changes(&mut self, document: &Document) -> io::Result<()> {
+    fn commit_changes(&mut self, document: &mut Document) -> io::Result<()> {
         let from = self.current_pos;
-        let to = document.journal.operations.len() as u64;
+        let to = document.num_operations() as u64;
 
         if to > from {
+            // Later edits must not replace what is sent now
+            document.mark_synced();
             let mut data = vec![];
-            for change in &document.journal.operations[from as usize..] {
-                change.write(&mut data)?;
-            }
+            document
+                .journal
+                .write_operations(from as usize..to as usize, &mut data)?;
             let response = self.client.request(NetworkRequest::AppendFile {
                 from,
                 to,

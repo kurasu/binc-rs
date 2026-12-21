@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-chrono = "0.4.42"
-blake3 = "1.8.2"
-varuint = "0.7.1"
+sha2 = "0.10"
 
 # UUID for non-WebAssembly targets (native/server)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

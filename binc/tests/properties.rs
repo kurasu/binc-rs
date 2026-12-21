@@ -2,10 +2,12 @@
 
 use binc::attributes::AttributeValue;
 use binc::document::Document;
+use binc::error::Problem;
 use binc::journal::Journal;
 use binc::network_protocol::{NetworkRequest, NetworkResponse, RemotePath};
 use binc::node_id::NodeId;
-use binc::operation::Operation;
+use binc::operation::{Operation, TransactionInfo};
+use binc::repair::repair;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -43,6 +45,18 @@ fn attribute_value() -> impl Strategy<Value = AttributeValue> {
     ]
 }
 
+fn info() -> impl Strategy<Value = TransactionInfo> {
+    let id = proptest::option::of(any::<[u8; 16]>());
+    (id, any::<u64>(), any::<String>(), any::<String>()).prop_map(|(id, time, author, message)| {
+        TransactionInfo {
+            id: id.map(uuid::Uuid::from_bytes),
+            time,
+            author,
+            message,
+        }
+    })
+}
+
 /// Any operation that can be encoded, whether or not it makes sense in a document.
 fn operation() -> impl Strategy<Value = Operation> {
     let text = any::<String>;
@@ -78,7 +92,8 @@ fn operation() -> impl Strategy<Value = Operation> {
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         (text(), text()).prop_map(|(author, message)| Operation::Snapshot { author, message }),
-        vec(any::<u8>(), 0..64).prop_map(|data| Operation::Checksum { data }),
+        any::<[u8; 32]>().prop_map(|hash| Operation::Checksum { hash }),
+        (number(), info()).prop_map(|(count, info)| Operation::Transaction { count, info }),
         (node_id(), text(), text(), number()).prop_map(|(node, comment, author, response_to)| {
             Operation::AddComment {
                 node,
@@ -93,120 +108,96 @@ fn operation() -> impl Strategy<Value = Operation> {
     ]
 }
 
-/// An edit that is turned into a valid operation for the current state of a document.
+/// An operation with small numbers, so that it is often valid in a document, and often almost valid.
+fn likely_operation() -> impl Strategy<Value = Operation> {
+    let node = || (0..8usize).prop_map(NodeId::new);
+    let id = || 0..4usize;
+    let name = || "[a-c]{0,2}";
+    prop_oneof![
+        8 => (1..12usize, id(), node(), 0..3usize).prop_map(|(id, node_type, parent, index_in_parent)| {
+            Operation::AddNode { id: NodeId::new(id), node_type, parent, index_in_parent }
+        }),
+        6 => (node(), node(), 0..4usize).prop_map(|(id, new_parent, index_in_new_parent)| {
+            Operation::MoveNode { id, new_parent, index_in_new_parent }
+        }),
+        1 => node().prop_map(|id| Operation::RemoveNode { id }),
+        2 => (node(), id()).prop_map(|(node, type_id)| Operation::SetType { node, type_id }),
+        2 => (node(), name()).prop_map(|(node, name)| Operation::SetName { node, name }),
+        2 => (node(), id(), attribute_value())
+            .prop_map(|(node, attribute, value)| Operation::SetAttribute { node, attribute, value }),
+        1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTypeName { id, name }),
+        1 => (id(), name()).prop_map(|(id, name)| Operation::DefineAttributeName { id, name }),
+        1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTagName { id, name }),
+        1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
+        1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
+        1 => operation(),
+    ]
+}
+
 #[derive(Debug, Clone)]
 enum Edit {
-    Add(usize, usize),
-    Move(usize, usize, usize),
-    Remove(usize),
-    SetType(usize, usize),
-    SetName(usize, String),
-    SetAttribute(usize, usize, AttributeValue),
-    SetTag(usize, usize),
-    RemoveTag(usize, usize),
-    Comment(usize, String),
-    DefineAttribute(usize, String),
+    Apply(Operation),
+    /// With `fail`, the transaction is given up after its operations have been applied
+    Transact {
+        operations: Vec<Operation>,
+        info: TransactionInfo,
+        fail: bool,
+    },
+    Checksum,
     Undo,
     Redo,
 }
 
 fn edit() -> impl Strategy<Value = Edit> {
-    let n = any::<usize>;
-    // A few targets only, so that consecutive edits often hit the same node and get coalesced
-    let few = || 0..3usize;
     prop_oneof![
-        4 => (n(), n()).prop_map(|(a, b)| Edit::Add(a, b)),
-        4 => (few(), n(), n()).prop_map(|(a, b, c)| Edit::Move(a, b, c)),
-        1 => n().prop_map(Edit::Remove),
-        2 => (few(), few()).prop_map(|(a, b)| Edit::SetType(a, b)),
-        2 => (few(), "[a-c]{0,2}").prop_map(|(a, b)| Edit::SetName(a, b)),
-        2 => (few(), few(), attribute_value()).prop_map(|(a, b, c)| Edit::SetAttribute(a, b, c)),
-        1 => (few(), few()).prop_map(|(a, b)| Edit::SetTag(a, b)),
-        1 => (few(), few()).prop_map(|(a, b)| Edit::RemoveTag(a, b)),
-        1 => (few(), "[a-c]{0,2}").prop_map(|(a, b)| Edit::Comment(a, b)),
-        1 => (few(), "[a-c]{1,2}").prop_map(|(a, b)| Edit::DefineAttribute(a, b)),
-        1 => Just(Edit::Undo),
+        12 => likely_operation().prop_map(Edit::Apply),
+        3 => (vec(likely_operation(), 0..5), info(), any::<bool>())
+            .prop_map(|(operations, info, fail)| Edit::Transact { operations, info, fail }),
+        1 => Just(Edit::Checksum),
+        2 => Just(Edit::Undo),
         1 => Just(Edit::Redo),
     ]
 }
 
-fn is_in_subtree(doc: &Document, mut node: NodeId, root: NodeId) -> bool {
-    while node.exists() {
-        if node == root {
-            return true;
+/// Returns whether the document may have changed
+fn apply_edit(doc: &mut Document, edit: Edit) -> bool {
+    match edit {
+        Edit::Apply(operation) => doc.apply(operation).is_ok(),
+        Edit::Transact {
+            operations,
+            info,
+            fail,
+        } => {
+            let result = doc.transact_with(info, |tx| {
+                for operation in operations {
+                    tx.apply(operation)?;
+                }
+                match fail {
+                    true => Err(Problem::Torn.into()),
+                    false => Ok(()),
+                }
+            });
+            result.is_ok()
         }
-        node = doc.nodes.get(node).unwrap().parent;
+        Edit::Checksum => {
+            doc.add_checksum().unwrap();
+            true
+        }
+        Edit::Undo => {
+            doc.undo();
+            true
+        }
+        Edit::Redo => {
+            doc.redo();
+            true
+        }
     }
-    false
 }
 
-fn apply_edit(doc: &mut Document, edit: Edit) {
-    match edit {
-        Edit::Undo => return doc.undo(),
-        Edit::Redo => return doc.redo(),
-        _ => {}
-    }
-
-    let nodes: Vec<NodeId> = doc
-        .nodes
-        .nodes()
-        .iter()
-        .map(|n| n.id)
-        .filter(|id| id.exists() && !id.is_root())
-        .collect();
-    let pick = |n: usize| nodes.get(n % nodes.len().max(1)).copied();
-    let pick_parent = |n: usize| match n % (nodes.len() + 1) {
-        0 => NodeId::ROOT_NODE,
-        i => nodes[i - 1],
-    };
-    let child_count = |id: NodeId| doc.nodes.get(id).unwrap().children.len();
-
-    let operation = match edit {
-        Edit::Add(parent, index) => {
-            let parent = pick_parent(parent);
-            let index_in_parent = index % (child_count(parent) + 1);
-            let id = doc.next_id();
-            Some(Operation::AddNode {
-                id,
-                node_type: 0,
-                parent,
-                index_in_parent,
-            })
-        }
-        Edit::Move(node, parent, index) => {
-            let new_parent = pick_parent(parent);
-            pick(node)
-                .filter(|id| !is_in_subtree(doc, new_parent, *id))
-                .map(|id| Operation::MoveNode {
-                    id,
-                    new_parent,
-                    index_in_new_parent: index % (child_count(new_parent) + 1),
-                })
-        }
-        Edit::Remove(node) => pick(node).map(|id| Operation::RemoveNode { id }),
-        Edit::SetType(node, type_id) => pick(node).map(|node| Operation::SetType { node, type_id }),
-        Edit::SetName(node, name) => pick(node).map(|node| Operation::SetName { node, name }),
-        Edit::SetAttribute(node, attribute, value) => {
-            pick(node).map(|node| Operation::SetAttribute {
-                node,
-                attribute,
-                value,
-            })
-        }
-        Edit::SetTag(node, tag) => pick(node).map(|node| Operation::SetTag { node, tag }),
-        Edit::RemoveTag(node, tag) => pick(node).map(|node| Operation::RemoveTag { node, tag }),
-        Edit::Comment(node, comment) => pick(node).map(|node| Operation::AddComment {
-            node,
-            comment,
-            author: "me".to_string(),
-            response_to: 0,
-        }),
-        Edit::DefineAttribute(id, name) => Some(Operation::DefineAttributeName { id, name }),
-        Edit::Undo | Edit::Redo => unreachable!(),
-    };
-    if let Some(operation) = operation {
-        doc.add_and_apply(operation);
-    }
+fn save(doc: &Document) -> Vec<u8> {
+    let mut bytes = vec![];
+    doc.write(&mut bytes).unwrap();
+    bytes
 }
 
 /// Text dump of everything reachable from the root, for comparing documents.
@@ -218,42 +209,151 @@ fn dump(doc: &Document) -> String {
             "", n.id, n.type_id, n.name, n.attributes, n.tags, n.comments
         ));
         for child in &n.children {
-            assert_eq!(doc.nodes.get(*child).unwrap().parent, id);
+            assert_eq!(doc.nodes.get(*child).unwrap().parent, Some(id));
             dump_node(doc, *child, depth + 1, out);
         }
     }
 
     let mut out = format!(
         "{:?} {:?} {:?}\n",
-        doc.nodes.type_names.names, doc.nodes.attribute_names.names, doc.nodes.tag_names.names
+        doc.nodes.type_names, doc.nodes.attribute_names, doc.nodes.tag_names
     );
     dump_node(doc, NodeId::ROOT_NODE, 0, &mut out);
     out
 }
 
-fn write_journal(journal: &Journal) -> Vec<u8> {
-    let mut buf = vec![];
-    journal.write(&mut buf).unwrap();
-    buf
-}
-
 proptest! {
     #[test]
-    fn journal_round_trips(operations in vec(operation(), 0..20)) {
-        let mut journal = Journal::new();
-        journal.operations = operations;
-        let bytes = write_journal(&journal);
-        let copy = Journal::read(&mut bytes.as_slice()).unwrap();
+    fn operations_round_trip(operation in operation()) {
+        let mut bytes = vec![];
+        operation.write(&mut bytes).unwrap();
+        let mut r = bytes.as_slice();
+        let copy = Operation::read(&mut r).unwrap();
+        prop_assert!(r.is_empty());
 
         // Debug rather than PartialEq, because NaN is not equal to itself
-        prop_assert_eq!(format!("{:?}", copy.operations), format!("{:?}", journal.operations));
-        prop_assert_eq!(write_journal(&copy), bytes);
+        prop_assert_eq!(format!("{:?}", copy), format!("{:?}", operation));
     }
 
-    /// The cached state must always be what a reader gets from replaying the saved journal.
-    /// This covers the coalescing in `Document::add_and_apply`.
+    /// The nodes must always be what a reader gets from the saved file, and an edit that fails must not
+    /// change anything. This covers merging of edits, giving up a transaction, and undo.
     #[test]
-    fn valid_edits_survive_save_and_reload(edits in vec(edit(), 0..60)) {
+    fn edits_survive_save_and_reload(edits in vec(edit(), 0..60)) {
+        let mut doc = Document::default();
+        for edit in edits {
+            let before = (dump(&doc), save(&doc), doc.can_redo());
+            if !apply_edit(&mut doc, edit) {
+                prop_assert_eq!(&before, &(dump(&doc), save(&doc), doc.can_redo()));
+            }
+            prop_assert!(doc.journal.is_boundary(doc.revision()));
+        }
+        let bytes = save(&doc);
+        let reloaded = Document::read(&mut bytes.as_slice()).unwrap();
+        prop_assert_eq!(dump(&reloaded), dump(&doc));
+        prop_assert_eq!(reloaded.hash(), doc.hash());
+        prop_assert_eq!(save(&reloaded), bytes);
+    }
+
+    /// Whatever is edited, undone and redone in a shared document, another copy that gets the new operations
+    /// from time to time always becomes the same. The others also make changes.
+    #[test]
+    fn shared_documents_stay_the_same(
+        start in vec(edit(), 0..15),
+        edits in vec((edit(), 0..6usize, likely_operation()), 0..40),
+    ) {
+        let mut doc = Document::default();
+        for edit in start {
+            apply_edit(&mut doc, edit);
+        }
+        doc.mark_synced();
+        let mut other = Document::new(Journal::from_operations(doc.journal.operations().to_vec()).unwrap()).unwrap();
+        let mut position = doc.num_operations();
+
+        for (edit, action, operation) in edits {
+            let before = (dump(&doc), save(&doc), doc.can_undo(), doc.can_redo());
+            if !apply_edit(&mut doc, edit) {
+                prop_assert_eq!(&before, &(dump(&doc), save(&doc), doc.can_undo(), doc.can_redo()));
+            }
+            prop_assert_eq!(doc.revision(), doc.num_operations());
+            if action > 0 {
+                continue;
+            }
+
+            doc.mark_synced();
+            let mut data = vec![];
+            doc.journal.write_operations(position..doc.num_operations(), &mut data).unwrap();
+            other.append_operations(&data).unwrap();
+            prop_assert_eq!(dump(&doc), dump(&other));
+
+            let from = other.num_operations();
+            if other.transact(|tx| tx.apply(operation)).is_ok() && other.num_operations() > from {
+                let mut data = vec![];
+                other.journal.write_operations(from..other.num_operations(), &mut data).unwrap();
+                doc.append_operations(&data).unwrap();
+            } else {
+                other = Document::new(Journal::from_operations(doc.journal.operations().to_vec()).unwrap()).unwrap();
+            }
+            position = doc.num_operations();
+            prop_assert_eq!(doc.hash(), other.hash());
+        }
+    }
+
+    /// Undo and redo go through the same states as the edits did, except that defined names stay defined
+    #[test]
+    fn undo_and_redo_in_shared_documents(
+        start in vec(likely_operation(), 0..15),
+        edits in vec((edit(), any::<bool>()), 0..25),
+    ) {
+        let state = |doc: &Document| dump(doc).split_once('\n').unwrap().1.to_string();
+        let mut doc = Document::default();
+        for operation in start {
+            let _ = doc.apply(operation);
+        }
+        doc.mark_synced();
+        let first = state(&doc);
+        let mut can_undo_all = true;
+        for (edit, sync) in edits {
+            let is_comment = |o: &Operation| matches!(o, Operation::AddComment { .. })
+                || matches!(o, Operation::SetAttribute { node, .. } if node.is_root());
+            can_undo_all &= match &edit {
+                Edit::Apply(o) => !is_comment(o),
+                Edit::Transact { operations, .. } => !operations.iter().any(is_comment),
+                _ => true,
+            };
+            apply_edit(&mut doc, edit);
+            if sync {
+                doc.mark_synced();
+            }
+        }
+        while doc.can_redo() {
+            doc.redo();
+        }
+
+        let mut states = vec![state(&doc)];
+        while doc.can_undo() {
+            let length = doc.num_operations();
+            doc.undo();
+            // Nothing happens if there was only a name to restore, and that is taken
+            if doc.num_operations() > length {
+                states.push(state(&doc));
+            }
+        }
+        if can_undo_all {
+            prop_assert_eq!(&states[states.len() - 1], &first);
+            states.reverse();
+            for expected in &states[1..] {
+                doc.redo();
+                prop_assert_eq!(&state(&doc), expected);
+            }
+            prop_assert!(!doc.can_redo());
+        }
+        let bytes = save(&doc);
+        prop_assert_eq!(dump(&Document::read(&mut bytes.as_slice()).unwrap()), dump(&doc));
+    }
+
+    /// Cutting a file anywhere loses the last transaction as a whole, and nothing else.
+    #[test]
+    fn torn_files_keep_whole_transactions(edits in vec(edit(), 0..20), cut in any::<prop::sample::Index>()) {
         let mut doc = Document::default();
         for edit in edits {
             apply_edit(&mut doc, edit);
@@ -261,9 +361,43 @@ proptest! {
         while doc.can_redo() {
             doc.redo();
         }
-        let bytes = write_journal(&doc.journal);
-        let reloaded = Document::read(&mut bytes.as_slice()).unwrap();
-        prop_assert_eq!(dump(&reloaded), dump(&doc));
+        let bytes = save(&doc);
+        let cut = Journal::HEADER_LENGTH + cut.index(bytes.len() - Journal::HEADER_LENGTH + 1);
+
+        let loaded = Document::load(&mut &bytes[..cut]).unwrap();
+        let length = loaded.document.journal.file_length();
+        // The end of the last transaction before the cut
+        let boundaries = (0..=doc.revision()).filter(|r| doc.journal.is_boundary(*r));
+        let expected = boundaries
+            .map(|revision| {
+                let mut start = vec![];
+                doc.journal.write_until(revision, &mut start).unwrap();
+                start.len()
+            })
+            .filter(|length| *length <= cut)
+            .max();
+        prop_assert_eq!(Some(length), expected);
+        prop_assert_eq!(loaded.problem, (length < cut).then_some(Problem::Torn));
+        prop_assert_eq!(&save(&loaded.document)[..], &bytes[..length]);
+    }
+
+    /// Any sequence of operations can be opened without a panic, and what is left is valid.
+    #[test]
+    fn random_operations_never_panic(operations in vec(likely_operation(), 0..40)) {
+        let mut file = b"binc\0\0\0\x01".to_vec();
+        for operation in operations {
+            operation.write(&mut file).unwrap();
+        }
+        let loaded = Document::load(&mut file.as_slice()).unwrap();
+        let bytes = save(&loaded.document);
+        if !matches!(loaded.problem, Some(Problem::Checksum { .. })) {
+            prop_assert!(Document::read(&mut bytes.as_slice()).is_ok());
+            prop_assert!(file.starts_with(&bytes));
+        }
+        if let Ok(repaired) = repair(&mut file.as_slice()) {
+            let bytes = save(&repaired.document);
+            prop_assert!(Document::read(&mut bytes.as_slice()).is_ok());
+        }
     }
 
     #[test]
@@ -310,6 +444,7 @@ proptest! {
         let _ = NetworkResponse::read(&mut bytes.as_slice());
         let mut file = b"binc\0\0\0\x01".to_vec();
         file.extend(bytes);
-        let _ = Journal::read(&mut file.as_slice());
+        let _ = Document::load(&mut file.as_slice());
+        let _ = repair(&mut file.as_slice());
     }
 }

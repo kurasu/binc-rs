@@ -1,5 +1,4 @@
 use crate::node_id::NodeId;
-use blake3::Hash;
 use std::io::{self, Error, ErrorKind, Read, Write};
 use uuid::Uuid;
 
@@ -90,31 +89,14 @@ pub trait WriteExt: Write {
         Ok(())
     }
 
+    /// The same encoding as `write_varint`, with every bit inverted. Used for operation ids.
     fn write_varint_flipped(&mut self, value: u64) -> io::Result<()> {
-        const T1: u64 = 219;
-        const T2: u64 = 32 * 256 + T1;
-
-        if value <= T1 {
-            self.write_u8(value as u8 ^ 0xFF)?
-        } else if value < T2 {
-            self.write_u8((((value - T1) >> 8) + T1 + 1) as u8 ^ 0xFF)?;
-            self.write_u8(((value - T1) & 0xFF) as u8 ^ 0xFF)?
-        } else if value < (65536 + T2) {
-            self.write_u8(252 ^ 0xFF)?;
-            self.write_u16((value - T2) as u16 ^ 0xFFFF)?
-        } else if value < 16777216 {
-            self.write_u8(253 ^ 0xFF)?;
-            self.write_u8((value >> 16) as u8 ^ 0xFF)?;
-            self.write_u8((value >> 8) as u8 ^ 0xFF)?;
-            self.write_u8(value as u8 ^ 0xFF)?
-        } else if value <= u32::MAX as u64 {
-            self.write_u8(254 ^ 0xFF)?;
-            self.write_u32(value as u32 ^ 0xFFFFFFFF)?
-        } else {
-            self.write_u8(0)?; // 255 flipped
-            self.write_u64(value ^ 0xFFFFFFFFFFFFFFFF)?
+        let mut bytes = Vec::with_capacity(9);
+        bytes.write_varint(value)?;
+        for byte in &mut bytes {
+            *byte ^= 0xFF;
         }
-        Ok(())
+        self.write_all(&bytes)
     }
 
     fn write_str(&mut self, d: &str) -> io::Result<()> {
@@ -150,11 +132,6 @@ pub trait WriteExt: Write {
         for s in value {
             self.write_string(s)?;
         }
-        Ok(())
-    }
-
-    fn write_hash(&mut self, value: &Hash) -> io::Result<()> {
-        self.write_all(value.as_bytes())?;
         Ok(())
     }
 
@@ -317,40 +294,9 @@ pub trait ReadExt: Read {
         }
     }
 
+    /// The same encoding as `read_varint`, with every bit inverted. Used for operation ids.
     fn read_varint_flipped(&mut self) -> io::Result<u64> {
-        const T1: u8 = 219;
-        const T11: u8 = T1 + 1;
-        const T2: u64 = 32 * 256 + T1 as u64;
-
-        assert_eq!(8411, T2);
-
-        let a0 = self.read_u8()? ^ 0xFF;
-
-        match a0 {
-            0..=T1 => Ok(a0 as u64),
-            T11..=251 => {
-                let a1 = self.read_u8()? ^ 0xFF;
-                Ok((((a0 as u64 - T11 as u64) << 8) | a1 as u64) + T1 as u64)
-            }
-            252 => {
-                let a1 = self.read_u16()? ^ 0xFFFF;
-                Ok(a1 as u64 + T2)
-            }
-            253 => {
-                let a1 = self.read_u8()? ^ 0xFF;
-                let a2 = self.read_u8()? ^ 0xFF;
-                let a3 = self.read_u8()? ^ 0xFF;
-                Ok(((a1 as u64) << 16) | ((a2 as u64) << 8) | a3 as u64)
-            }
-            254 => {
-                let a1 = self.read_u32()? ^ 0xFFFFFFFF;
-                Ok(a1 as u64)
-            }
-            255 => {
-                let a1 = self.read_u64()? ^ 0xFFFFFFFFFFFFFFFF;
-                Ok(a1)
-            }
-        }
+        Inverted(self).read_varint()
     }
 
     /// Read exactly `length` bytes. The length usually comes from the input and can't be trusted, so
@@ -398,15 +344,22 @@ pub trait ReadExt: Read {
         Ok(strings)
     }
 
-    fn read_hash(&mut self) -> io::Result<Hash> {
-        let mut buf = [0; 32];
-        self.read_exact(&mut buf)?;
-        Ok(Hash::from(buf))
-    }
-
     fn read_bytes(&mut self) -> io::Result<Vec<u8>> {
         let length = self.read_length()?;
         self.read_vec(length)
+    }
+}
+
+/// Inverts every bit of the bytes read from the wrapped reader
+struct Inverted<'a, R: ?Sized>(&'a mut R);
+
+impl<R: Read + ?Sized> Read for Inverted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        for byte in &mut buf[..n] {
+            *byte ^= 0xFF;
+        }
+        Ok(n)
     }
 }
 
@@ -661,6 +614,21 @@ mod tests {
 
             let mut r = w.as_slice();
             assert_eq!(value, r.read_varint().expect("Could not read varint"));
+        }
+    }
+
+    /// The specification defines operation ids as an inverted varint, using the same table
+    #[test]
+    fn test_flipped_varint_is_inverted_varint() {
+        for value in (0..20000).chain([1056971, 1056972, 16777215, 16777216, u64::MAX]) {
+            let mut plain: Vec<u8> = Vec::new();
+            plain.write_varint(value).unwrap();
+            let mut flipped: Vec<u8> = Vec::new();
+            flipped.write_varint_flipped(value).unwrap();
+
+            let inverted: Vec<u8> = plain.iter().map(|b| b ^ 0xFF).collect();
+            assert_eq!(inverted, flipped);
+            assert_eq!(value, flipped.as_slice().read_varint_flipped().unwrap());
         }
     }
 

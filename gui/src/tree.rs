@@ -73,10 +73,13 @@ impl NodeTree {
                     DragDropPayload::WithNode(node_id),
                     on_action,
                     |ui| {
-                        Self::node_frame(ui, app.ui.selected_node == node_id).show(ui, |ui| {
-                            ui.label(icon);
-                            ui.label(node_name);
-                        });
+                        Self::node_frame(ui, app.ui.selected_node == Some(node_id)).show(
+                            ui,
+                            |ui| {
+                                ui.label(icon);
+                                ui.label(node_name);
+                            },
+                        );
                     },
                 );
 
@@ -137,7 +140,6 @@ impl NodeTree {
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<R> {
         let node_id = node.id;
-        let parent_id = node.parent;
         let id = Id::new(node_id);
         let is_self_being_dragged = ui.ctx().is_being_dragged(id);
 
@@ -171,8 +173,7 @@ impl NodeTree {
                 let allowed = match hovered_payload.as_ref() {
                     DragDropPayload::WithNode(hovered_node_id) => {
                         // Don't allow dropping onto self or children of self:
-                        *hovered_node_id != node_id
-                            && !self.is_ancestor(app, node_id, *hovered_node_id)
+                        !app.document.nodes.is_in_subtree(node_id, *hovered_node_id)
                     }
                 };
 
@@ -184,18 +185,22 @@ impl NodeTree {
                     visuals.error_fg_color
                 };
                 let stroke = egui::Stroke::new(1.0_f32, color);
-                let (target, insert_idx) = if pointer.y < y1 {
+                let (target, insert_idx) = if let Some(parent_id) = node.parent
+                    && pointer.y < y1
+                {
                     // Above us
                     ui.painter().hline(rect.x_range(), rect.top(), stroke);
                     (parent_id, index_in_parent)
-                } else if pointer.y < y2 {
-                    // On us
-                    ui.painter().rect_stroke(rect, 2, stroke, Inside);
-                    (node_id, node.children.len())
-                } else {
+                } else if let Some(parent_id) = node.parent
+                    && pointer.y >= y2
+                {
                     // Below us
                     ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
                     (parent_id, index_in_parent + 1)
+                } else {
+                    // On us. The root has nothing above or below it.
+                    ui.painter().rect_stroke(rect, 2, stroke, Inside);
+                    (node_id, node.children.len())
                 };
 
                 if allowed
@@ -245,19 +250,6 @@ impl NodeTree {
         for tag in node.tags.iter() {
             ui.label(app.document.tag_name(*tag));
         }
-    }
-
-    fn is_ancestor(&self, app: &Application, node_id: NodeId, assumed_ancestor: NodeId) -> bool {
-        let node = app.document.nodes.get(node_id).expect("");
-
-        if node.parent == assumed_ancestor {
-            return true;
-        }
-        if node.parent == NodeId::NO_NODE {
-            return false;
-        }
-
-        self.is_ancestor(app, node.parent, assumed_ancestor)
     }
 
     fn get_label(&self, document: &Document, node: &Node, index_in_parent: usize) -> String {

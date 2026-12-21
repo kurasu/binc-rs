@@ -1,0 +1,12 @@
+# Type 0 is the undefined type. A type does not need a name.
+
+62 69 6e 63 00 00 00 01  # file header
+fa 06 01 04 6c 69 73 74  # name type 1 "list"
+fa 06 02 04 69 74 65 6d  # name type 2 "item"
+fe 04 01 01 00 00  # add node 1 of type 1 to node 0 at index 0
+fe 04 02 02 01 00  # add node 2 of type 2 to node 1 at index 0
+fe 04 03 07 01 01  # add node 3 of type 7 to node 1 at index 1
+fe 04 04 01 01 02  # add node 4 of type 1 to node 1 at index 2
+fb 02 04 02  # set the type of node 4 to 2
+fb 02 03 00  # set the type of node 3 to 0
+fa 06 02 04 74 61 73 6b  # name type 2 "task"

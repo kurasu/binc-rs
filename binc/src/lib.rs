@@ -1,14 +1,37 @@
+//! The binc file format: an append-only journal of operations that builds a tree of nodes.
+//!
+//! Start with [`document::Document`]. Edits are made in transactions:
+//!
+//! ```
+//! use binc::document::Document;
+//! use binc::node_id::NodeId;
+//!
+//! let mut doc = Document::default();
+//! let note = doc.transact(|tx| {
+//!     let note = tx.add_node("note", NodeId::ROOT_NODE)?;
+//!     tx.set_string(note, "title", "Buy milk")?;
+//!     Ok(note)
+//! })?;
+//! assert_eq!(doc.string_attribute(note, "title"), Some("Buy milk"));
+//! # Ok::<(), binc::error::Error>(())
+//! ```
+
+pub mod alias;
 pub mod attributes;
-pub mod builder;
-pub mod changes;
 pub mod client;
 pub mod comments;
 pub mod document;
+pub mod dump;
+pub mod error;
 pub mod journal;
 pub mod name_dictionary;
 pub mod network_protocol;
 pub mod node_id;
 pub mod node_store;
 pub mod operation;
+pub mod place;
 pub mod readwrite;
-pub mod util;
+pub mod repair;
+pub mod replica;
+mod reverse;
+pub mod transaction;

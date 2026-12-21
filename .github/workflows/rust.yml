@@ -24,3 +24,9 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Simulate clients and bad networks
+      run: cargo test --release -p binc-protocol --test simulation -- --nocapture
+      env:
+        BINC_SEEDS: 2000
+    - name: Check the Python reference reader
+      run: cargo run -p binc-conformance -- check python3 conformance/reference/binc.py

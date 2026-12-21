@@ -10,57 +10,87 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | Crate | Path | What it is |
 |---|---|---|
 | `binc` | `binc/` | The library: format, document model, network protocol. Edition 2024. |
+| `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. Nothing uses it yet. |
 | `cli` | `cli/` | `cli` binary: inspect files, and act as a toy server (TCP and WebSocket). Edition 2024. |
+| `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `gui` | `gui/` | Lib `bincgui` + bins `binc-explorer`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
 
-`server/` is an empty, untracked leftover — ignore it. `binc/src/util.rs` is empty.
+`server/` is an empty, untracked leftover — ignore it.
 
 ## Core model (`binc/src`)
 
-- `operation.rs` — **the heart.** `enum Operation` (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, Snapshot, Checksum, AddComment,
-  UnknownOperation). Wire IDs in `OperationIds` (0x01–0x09 are v1; the rest are work in progress).
-  Each op has `apply` (mutate a `NodeStore`), `read`, `write`/`write_content`, `operation_id`,
-  `Display`, and `can_replace_last`.
-- `journal.rs` — `Journal { operations: Vec<Operation> }`; file = `b"binc"` magic + u32 version 1 +
-  operations. `read`/`append` stop at the **first op that fails to parse** without reporting an error.
-- `document.rs` — `Document` = journal + cached `NodeStore` + undo state + `NodeIdGenerator`.
-  `add_and_apply` is the normal way to mutate: truncates redo history, drops the previous op if
-  `can_replace_last` says the new one supersedes it, applies, appends. Undo/redo rebuild the node
-  store by replaying a journal prefix.
-- `node_store.rs` — `FlatNodeStore` (aliased `NodeStore`): `Vec<Node>` indexed directly by `NodeId`;
-  index 0 is the implicit root. Also holds the type/attribute/tag `NameDictionary`s.
-- `node_id.rs` — `NodeId` is a dense `usize` index. `ROOT_NODE` = 0, `NO_NODE` = 0xFFFFFFFF;
-  `NodeId::new` asserts against both. IDs are allocated sequentially by `NodeIdGenerator`.
+- `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
+  SetAttribute, Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), Transaction, Checksum, Snapshot
+  (only read, from old files) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
+  validates an op and either succeeds or leaves the `NodeStore` as it was.
+- `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
+  the original bytes of ops it would encode differently, because the SHA-256 hash chain depends on them.
+  A *revision* is a number of ops from the start; `is_boundary` tells if it is between transactions.
+- `document.rs` — `Document` = journal + `NodeStore` at the current revision. Its journal is always valid.
+  **All edits go through `transact`** (or `apply` for one op), which changes nothing if it fails. A single edit
+  that supersedes the previous single edit replaces it. Undo steps by transaction and replays the journal.
+  `load` reads as much of a damaged file as possible and returns the `Problem`; `read` fails instead.
+  After `mark_synced`, which clients call when they open or send a document, it is *shared*: synced ops are
+  never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`).
+- `replica.rs` — `Replica`: a client's copy of a document on a server. The confirmed `Document`, a queue of
+  `Draft`s (transactions the server hasn't confirmed), and `nodes()`, the result of both, which is recomputed when
+  something is received. It applies drafts exactly as the server will, so the view doesn't change when they are
+  confirmed.
+- `alias.rs` — id aliases (SP5): new things in a `Replica` get ids from 2^31. `Document::accept` is what the server
+  does with a transaction: replace aliases, set indexes from places, validate, add. Compare ids only after
+  `NodeStore::resolve`.
+- `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
+  it next to the index, which others may have made wrong.
+- `transaction.rs` — `Transaction`, the editing API: types, attributes and tags by name, defined on demand.
+- `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
+- `dump.rs` — the text dumps defined in `conformance/README.md`.
+- `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid.
+- `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
+  and tags. Maps, not vectors, because ids come from the file.
+- `node_id.rs` — `NodeId`, where 0 is the root. "No node" is `Option<NodeId>`. New ids come from
+  `NodeStore::next_node_id`.
 - `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64) and a
   small linear `AttributeStore` keyed by attribute-name id.
-- `builder.rs` — `NodeBuilder` trait on `Document`: string-named convenience API that defines
-  type/attribute/tag names on demand. `changes.rs` — `Changes`, a batch builder of raw operations.
 - `readwrite.rs` — `ReadExt`/`WriteExt` extension traits. Fixed-width ints are **big-endian**.
   `read/write_length` is a custom varint; operation IDs are written with the *flipped* variant
   (`write_length_flipped`) for resilience. Operation framing: flipped id, size, content — so unknown
   ops round-trip as `UnknownOperation`. Known ops are parsed inside their size; extra bytes at the end
-  are skipped (and lost when the journal is written again). **Never allocate from a length in the
+  are ignored, but kept by the journal. **Never allocate from a length in the
   input:** use `read_vec`, and no `with_capacity`.
-- `network_protocol.rs` — `NetworkRequest`/`NetworkResponse` (Disconnect, ListFiles, CreateFile,
+- `network_protocol.rs` — the old protocol, still used by the cli server and the apps until phase 6. `NetworkRequest`/`NetworkResponse` (Disconnect, ListFiles, CreateFile,
   GetFileData{from}, AppendFile), binary-encoded with the same traits. `client.rs` — blocking TCP
   `Client` (sends Disconnect on drop).
 
 ### Adding or changing an operation
 
-Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant, `apply`, `read`,
-`write_content`, `operation_id`, `Display`, and `can_replace_last` if consecutive ops should collapse.
-Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip. Changing the wire layout of v1 ops breaks compatibility with the spec and the
+Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant (see SP8 for the ranges),
+`apply` with its validation, `is_edit`, `read_content`, `write_content`, `operation_id`, `Display`, `for_each_id` (or aliases are not replaced), and
+`can_replace` if consecutive ops should merge. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip. Changing the wire layout of v1 ops breaks compatibility with the spec and the
 Java implementation — avoid unless asked.
+
+## Live sync protocol (`protocol/src`)
+
+Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
+encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
+server's files are behind the `Storage` trait.
+
+`tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures
+and crashes. `cargo test` tries 100 seeds. After a change to the engines, `Replica` or `accept`, run 10000 (30 s),
+and repeat a failure with `BINC_SEED`:
+
+```bash
+BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --nocapture
+```
 
 ## CLI / server (`cli/src`)
 
-`main.rs` (clap): `list`, `create-file`, `history`, `tree`, `serve <dir> <port>`,
+`main.rs` (clap): `list`, `create-file`, `history`, `tree`, `validate`, `repair`, `serve <dir> <port>`,
 `ws-serve <dir> <port>`; `--remote host:port` runs list/create-file/tree/history against a server.
-`serve` is a raw TCP server speaking `network_protocol` (the help text says "HTTP"; it isn't).
+`serve` is a raw TCP server speaking `network_protocol`.
 `ws-serve` carries the same messages in binary WebSocket frames (tungstenite). `store.rs` maps
-request paths onto a local directory. Thread per connection.
+request paths onto a local directory, and only appends valid ops (unknown ones are stored as they are).
+Thread per connection.
 
 ```bash
 cargo run -p cli -- serve . 2525
@@ -88,7 +118,7 @@ cargo test --workspace
 ```
 
 Tests: unit tests inside `binc` modules (`node_store`, `readwrite`, `operation`, …), integration
-tests in `binc/tests/tests.rs`, property tests in `binc/tests/properties.rs`, and `gui` tests for
+tests in `binc/tests/tests.rs` (with a file from old binc-rs in `binc/tests/files`), property tests in `binc/tests/properties.rs`, and `gui` tests for
 navigation and XML import. CI (`.github/workflows/rust.yml`) runs on pushes/PRs to `main` and `next`,
 and requires these to be clean as well:
 
@@ -100,7 +130,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-After changing a decoder, fuzz it (targets `journal` and `protocol`; needs nightly and `cargo-fuzz`):
+`cargo test` also runs the conformance vectors. After a change to how files are read, check that the Python
+reader still agrees, and never `bless` changed results without the spec owner's decision:
+
+```bash
+cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
+```
+
+After changing a decoder, fuzz it (targets `journal`, `protocol` for the old protocol, and `sync`; needs nightly and `cargo-fuzz`):
 
 ```bash
 cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
@@ -112,18 +149,23 @@ web client: don't add native-only dependencies to `binc` without gating them on
 
 ## Plans
 
-`docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+`docs/spec-proposals/` holds accepted changes to the binc spec that the published spec doesn't have yet. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 
 ## Conventions and gotchas
 
+- The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses the `binc`
+  crate by path) and `../pbinc` (Python) are separate repositories. Check format changes against them.
+- A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the GUI are
+  gaps between the current children; `Application::move_node` converts them.
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- `apply` uses `expect("Node not found")` — an op that references a missing node panics. Ops in a
-  journal must be valid in order.
-- Because `add_and_apply` collapses redundant consecutive ops, the journal can be shorter than the
-  number of ops you added; account for that in tests.
-- Name ids (type/attribute/tag) are per-document indices defined by `Define*Name` ops; always define
-  before use (the builder does this for you).
+- v1 can't remove an attribute. Undo in a shared document replaces the node by one with the same id instead.
+  Comments, and a new attribute of the root, can't be undone there.
+- Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
+  A transaction with several ops, or with an author or message, is never merged.
+- A document with unknown ops that may have changed it is read-only: `transact` returns `Error::ReadOnly`.
+  `append_operations`, which the server uses, still works.
+- Type 0 means undefined (`type_id: None`) and can't be named. Two ids can't have the same name.

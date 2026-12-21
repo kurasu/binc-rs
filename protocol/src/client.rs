@@ -1,0 +1,683 @@
+//! The client's side of the protocol
+
+use crate::message::{
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage,
+};
+use binc::document::Document;
+use binc::error::Error;
+use binc::operation::TransactionInfo;
+use binc::replica::{Draft, Replica};
+use binc::transaction::Transaction;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::{Display, Formatter};
+use uuid::Uuid;
+
+/// A document that this client has opened
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DocumentId(u64);
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// The server has accepted the connection
+    Connected,
+    /// Others changed the document, or everything has been received after opening it
+    Changed(DocumentId),
+    /// The server didn't accept a transaction, so it is undone. The user should be told.
+    Rejected {
+        document: DocumentId,
+        draft: Draft,
+        reason: String,
+    },
+    /// The document can't be opened. If the server says so, it is tried again with the next connection. If
+    /// this client can't make sense of what it gets (`ErrorCode::Local`), only after `Client::retry`.
+    Failed {
+        document: DocumentId,
+        error: RemoteError,
+    },
+    Listing {
+        path: String,
+        result: Result<Vec<Entry>, RemoteError>,
+    },
+    Created {
+        path: String,
+        result: Result<(), RemoteError>,
+    },
+}
+
+/// The connection has to be closed. Unless the server refused the client, connecting again solves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionError {
+    Refused(RemoteError),
+    /// The server did something unexpected
+    Protocol(String),
+}
+
+impl Display for ConnectionError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConnectionError::Refused(e) => write!(f, "{e}"),
+            ConnectionError::Protocol(text) => write!(f, "unexpected data from the server: {text}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Offline,
+    /// The document is being opened or received
+    Opening,
+    /// Changes are sent and received as they happen
+    Live,
+    /// See `Event::Failed`
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Offline,
+    Opening,
+    /// Receiving what was there when the document was opened
+    CatchingUp {
+        channel: u64,
+        revision: u64,
+    },
+    Live {
+        channel: u64,
+    },
+    Failed,
+}
+
+struct OpenDocument {
+    path: String,
+    replica: Replica,
+    state: State,
+    /// The number of drafts that were submitted, and how many of them have come back
+    submitted: Option<(usize, usize)>,
+    /// How many times in a row this client couldn't make sense of the document
+    failures: usize,
+}
+
+/// After the first failure, the document is received again from the start. If that fails as well, trying again
+/// doesn't help: the server and this client disagree about what is valid.
+const MAX_FAILURES: usize = 2;
+
+enum Request {
+    Connect,
+    List(String),
+    Create(String),
+    Open(DocumentId),
+    /// The channel is that of the document when it was submitted
+    Submit(DocumentId, u64),
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Connection {
+    None,
+    Connecting,
+    Ready { max_size: usize },
+}
+
+/// Follows any number of documents over one connection at a time. Documents can be edited without one.
+///
+/// Whoever uses this has to connect, call `connected`, pass on what `next_message` returns after every other
+/// call, and connect again if the connection is lost.
+pub struct Client {
+    name: String,
+    token: String,
+    session: Uuid,
+    /// The number of connections so far
+    connections: u64,
+    /// The operations that the server knows
+    known_operations: BTreeSet<u64>,
+    connection: Connection,
+    documents: BTreeMap<DocumentId, OpenDocument>,
+    last_document: u64,
+    requests: BTreeMap<u64, Request>,
+    last_request: u64,
+    messages: VecDeque<Vec<u8>>,
+    events: VecDeque<Event>,
+}
+
+/// A large odd number, to make a session that is very different from another one
+const SPREAD: u128 = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835;
+
+/// The size of all fields that have a limited size, at most
+const ROOM_FOR_FIELDS: usize = 64;
+
+type Outcome = Result<(), ConnectionError>;
+
+fn local_error(text: impl ToString) -> RemoteError {
+    RemoteError {
+        code: ErrorCode::Local,
+        text: text.to_string(),
+    }
+}
+
+fn protocol_error<T>(text: impl ToString) -> Result<T, ConnectionError> {
+    Err(ConnectionError::Protocol(text.to_string()))
+}
+
+impl Client {
+    /// The session has to be random. It identifies this client while it runs.
+    pub fn new(name: &str, token: &str, session: Uuid) -> Client {
+        Client {
+            name: name.to_string(),
+            token: token.to_string(),
+            session,
+            connections: 0,
+            known_operations: BTreeSet::new(),
+            connection: Connection::None,
+            documents: BTreeMap::new(),
+            last_document: 0,
+            requests: BTreeMap::new(),
+            last_request: 0,
+            messages: VecDeque::new(),
+            events: VecDeque::new(),
+        }
+    }
+
+    /// The next message to send to the server
+    pub fn next_message(&mut self) -> Option<Vec<u8>> {
+        self.messages.pop_front()
+    }
+
+    pub fn next_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    fn request(&mut self, message: ClientMessage, request: Request) {
+        self.last_request += 1;
+        self.requests.insert(self.last_request, request);
+        self.messages.push_back(message.encode(self.last_request));
+    }
+
+    /// Tell that there is a new connection
+    pub fn connected(&mut self) {
+        self.disconnected();
+        self.connection = Connection::Connecting;
+        self.connections += 1;
+        let connect = ClientMessage::Connect {
+            versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
+            client: self.name.clone(),
+            token: self.token.clone(),
+            session: self.session,
+            number: self.connections,
+        };
+        self.request(connect, Request::Connect);
+    }
+
+    /// Tell that the connection is lost. Edits are kept until there is a new one.
+    pub fn disconnected(&mut self) {
+        self.connection = Connection::None;
+        self.messages.clear();
+        for (_, request) in std::mem::take(&mut self.requests) {
+            let lost = || local_error("the connection was lost");
+            let event = match request {
+                Request::List(path) => Event::Listing {
+                    path,
+                    result: Err(lost()),
+                },
+                Request::Create(path) => Event::Created {
+                    path,
+                    result: Err(lost()),
+                },
+                _ => continue,
+            };
+            self.events.push_back(event);
+        }
+        for open in self.documents.values_mut() {
+            open.state = match open.failures {
+                MAX_FAILURES.. => State::Failed,
+                _ => State::Offline,
+            };
+            open.submitted = None;
+        }
+    }
+
+    /// Ask for the contents of a directory. Only possible with a connection; returns whether there is one.
+    pub fn list(&mut self, path: &str) -> bool {
+        let path = path.to_string();
+        let message = ClientMessage::List { path: path.clone() };
+        self.request_if_ready(message, Request::List(path))
+    }
+
+    /// Put a document on the server, which can be new or have contents. It gets an id if it has none. If the
+    /// answer is lost, it can be tried again with the same document. Only possible with a connection; returns
+    /// whether there is one.
+    pub fn create(&mut self, path: &str, document: &mut Document) -> Result<bool, Error> {
+        let Connection::Ready { max_size } = self.connection else {
+            return Ok(false);
+        };
+        document.get_or_assign_id()?;
+        let mut operations = vec![];
+        let range = 0..document.num_operations();
+        document.journal.write_operations(range, &mut operations)?;
+        let path = path.to_string();
+        if operations.len() + path.len() + ROOM_FOR_FIELDS > max_size {
+            let result = Err(local_error("the document is too large for the server"));
+            self.events.push_back(Event::Created { path, result });
+            return Ok(true);
+        }
+        let message = ClientMessage::Create {
+            path: path.clone(),
+            operations,
+        };
+        self.request(message, Request::Create(path));
+        Ok(true)
+    }
+
+    fn request_if_ready(&mut self, message: ClientMessage, request: Request) -> bool {
+        let is_ready = matches!(self.connection, Connection::Ready { .. });
+        if is_ready {
+            self.request(message, request);
+        }
+        is_ready
+    }
+
+    /// Follow a document. It is empty until `Event::Changed`.
+    pub fn open(&mut self, path: &str) -> DocumentId {
+        self.last_document += 1;
+        let id = DocumentId(self.last_document);
+        // Every replica needs its own session
+        let session = u128::from_be_bytes(*self.session.as_bytes());
+        let session = Uuid::from_u128(session.wrapping_add(u128::from(self.last_document)));
+        let open = OpenDocument {
+            path: path.to_string(),
+            replica: Replica::new(session),
+            state: State::Offline,
+            submitted: None,
+            failures: 0,
+        };
+        self.documents.insert(id, open);
+        self.send_open(id);
+        id
+    }
+
+    /// Stop following a document. Changes that have not been sent are lost, see `Replica::drafts`.
+    pub fn close(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.remove(&id)
+            && let State::CatchingUp { channel, .. } | State::Live { channel } = open.state
+        {
+            self.request(ClientMessage::Close { channel }, Request::Close);
+        }
+    }
+
+    /// Try to open a document again after `Event::Failed`
+    pub fn retry(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id)
+            && open.state == State::Failed
+        {
+            open.failures = 0;
+            open.state = State::Offline;
+            self.send_open(id);
+        }
+    }
+
+    pub fn replica(&self, id: DocumentId) -> Option<&Replica> {
+        self.documents.get(&id).map(|open| &open.replica)
+    }
+
+    pub fn status(&self, id: DocumentId) -> Option<Status> {
+        self.documents.get(&id).map(|open| match open.state {
+            State::Offline => Status::Offline,
+            State::Opening | State::CatchingUp { .. } => Status::Opening,
+            State::Live { .. } => Status::Live,
+            State::Failed => Status::Failed,
+        })
+    }
+
+    /// Edit a document. The edits are visible at once, and are sent as soon as possible.
+    pub fn transact<R>(
+        &mut self,
+        id: DocumentId,
+        info: TransactionInfo,
+        edit: impl FnOnce(&mut Transaction) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return Err(std::io::Error::other("the document is closed").into());
+        };
+        let result = open.replica.transact_with(info, edit);
+        self.submit(id);
+        result
+    }
+
+    pub fn undo(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.replica.undo();
+            self.submit(id);
+        }
+    }
+
+    pub fn redo(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.replica.redo();
+            self.submit(id);
+        }
+    }
+
+    fn send_open(&mut self, id: DocumentId) {
+        if !matches!(self.connection, Connection::Ready { .. }) {
+            return;
+        }
+        if let Some(open) = self.documents.get_mut(&id)
+            && open.failures < MAX_FAILURES
+        {
+            open.state = State::Opening;
+            let replica = &open.replica;
+            let revision = replica.revision() as u64;
+            let message = ClientMessage::Open {
+                path: open.path.clone(),
+                id: replica.confirmed().id(),
+                revision,
+                hash: (revision > 0).then(|| replica.hash()),
+            };
+            self.request(message, Request::Open(id));
+        }
+    }
+
+    /// Send everything that has not been sent, unless the server still has to answer the last time
+    fn submit(&mut self, id: DocumentId) {
+        let (Connection::Ready { max_size }, Some(open)) =
+            (self.connection, self.documents.get_mut(&id))
+        else {
+            return;
+        };
+        let (State::Live { channel }, None) = (open.state, open.submitted) else {
+            return;
+        };
+        let max_size = max_size.saturating_sub(ROOM_FOR_FIELDS);
+        // A place takes at most 9 bytes
+        let size = |draft: &Draft| draft.encode().len() + 9 * draft.places.len();
+        // An alias may get its id before it is a draft's turn
+        let known = &self.known_operations;
+        let is_unsafe = |draft: &Draft| draft.has_unknown_alias(|id| known.contains(&id));
+        let problem = |replica: &Replica| {
+            let first = replica.drafts().next()?;
+            if size(first) > max_size {
+                Some("the change is too large for the server".to_string())
+            } else if is_unsafe(first) {
+                Some("the server is too old for this change".to_string())
+            } else {
+                None
+            }
+        };
+        while let Some(reason) = problem(&open.replica) {
+            if let Some(draft) = open.replica.reject_first() {
+                let document = id;
+                self.events.push_back(Event::Rejected {
+                    document,
+                    draft,
+                    reason,
+                });
+            }
+            open.replica.update_view();
+        }
+
+        let mut transactions = vec![];
+        let mut places = vec![];
+        let mut count = 0;
+        let mut total = 0;
+        for draft in open.replica.drafts() {
+            total += size(draft);
+            if total > max_size || is_unsafe(draft) {
+                break;
+            }
+            transactions.extend(draft.encode());
+            places.extend(&draft.places);
+            count += 1;
+        }
+        if count > 0 {
+            open.replica.mark_sent(count);
+            open.submitted = Some((count, 0));
+            let message = ClientMessage::Submit {
+                channel,
+                transactions,
+                places,
+            };
+            self.request(message, Request::Submit(id, channel));
+        }
+    }
+
+    /// Handle a message from the server. After an error, the connection has to be closed.
+    pub fn receive(&mut self, bytes: &[u8]) -> Outcome {
+        let result = self.handle(bytes);
+        if let Err(ConnectionError::Refused(e)) = &result
+            && e.code == ErrorCode::Replaced
+        {
+            // This is the newest connection of this client, so another one has the same session, such as a
+            // copy of it. The server handles nothing more from the old connections, so it is safe to change.
+            let session = u128::from_be_bytes(*self.session.as_bytes());
+            let session =
+                session.rotate_left(64) ^ u128::from(self.connections).wrapping_mul(SPREAD);
+            self.session = Uuid::from_u128(session.wrapping_mul(SPREAD));
+        }
+        result
+    }
+
+    fn handle(&mut self, bytes: &[u8]) -> Outcome {
+        if self.connection == Connection::None {
+            return Ok(());
+        }
+        let (request, message) = match ServerMessage::decode(bytes) {
+            Ok((request, Some(message))) => (request, message),
+            // From a later version. Everything that needs an answer has a known one.
+            Ok((_, None)) => return Ok(()),
+            Err(e) => return protocol_error(e),
+        };
+        if request == 0 {
+            return match message {
+                ServerMessage::Appended {
+                    channel,
+                    revision,
+                    operations,
+                    hash,
+                } => self.appended(channel, revision, &operations, hash),
+                ServerMessage::Error(e) => Err(ConnectionError::Refused(e)),
+                _ => Ok(()),
+            };
+        }
+
+        let Some(request) = self.requests.remove(&request) else {
+            return protocol_error("an answer without a request");
+        };
+        match (request, message) {
+            (
+                Request::Connect,
+                ServerMessage::Connected {
+                    max_size,
+                    operations,
+                    ..
+                },
+            ) => {
+                self.known_operations = operations.into_iter().collect();
+                let max_size = usize::try_from(max_size).unwrap_or(usize::MAX);
+                self.connection = Connection::Ready { max_size };
+                self.events.push_back(Event::Connected);
+                for id in self.documents.keys().copied().collect::<Vec<_>>() {
+                    self.send_open(id);
+                }
+            }
+            (Request::Connect, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
+            (Request::List(path), ServerMessage::Listing { entries }) => {
+                let result = Ok(entries);
+                self.events.push_back(Event::Listing { path, result });
+            }
+            (Request::List(path), ServerMessage::Error(e)) => {
+                let result = Err(e);
+                self.events.push_back(Event::Listing { path, result });
+            }
+            (Request::Create(path), ServerMessage::Done) => {
+                let result = Ok(());
+                self.events.push_back(Event::Created { path, result });
+            }
+            (Request::Create(path), ServerMessage::Error(e)) => {
+                let result = Err(e);
+                self.events.push_back(Event::Created { path, result });
+            }
+            (
+                Request::Open(document),
+                ServerMessage::Opened {
+                    channel,
+                    id,
+                    start,
+                    current,
+                },
+            ) => return self.opened(document, channel, id, start, current),
+            (Request::Open(document), ServerMessage::Error(error)) => {
+                if let Some(open) = self.documents.get_mut(&document) {
+                    open.state = State::Failed;
+                    self.events.push_back(Event::Failed { document, error });
+                }
+            }
+            (Request::Submit(id, channel), ServerMessage::Accepted { count, rejected }) => {
+                self.accepted(id, channel, count, rejected);
+            }
+            (_, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
+            (Request::Close, _) => {}
+            _ => return protocol_error("an answer of the wrong type"),
+        }
+        Ok(())
+    }
+
+    fn opened(
+        &mut self,
+        document: DocumentId,
+        channel: u64,
+        id: Option<Uuid>,
+        start: u64,
+        revision: u64,
+    ) -> Outcome {
+        let Some(open) = self.documents.get_mut(&document) else {
+            // It was closed in the meantime
+            self.request(ClientMessage::Close { channel }, Request::Close);
+            return Ok(());
+        };
+        let replica = &mut open.replica;
+        if start != replica.revision() as u64 {
+            if start != 0 {
+                return protocol_error("the document starts at the wrong revision");
+            }
+            let old_id = replica.confirmed().id();
+            if old_id.is_some() && old_id != id {
+                // These were made for another document
+                while let Some(draft) = replica.reject_first() {
+                    self.events.push_back(Event::Rejected {
+                        document,
+                        draft,
+                        reason: "the document has been replaced by another one".to_string(),
+                    });
+                }
+            }
+            replica.restart();
+        }
+        open.state = State::CatchingUp { channel, revision };
+        self.check_live(document);
+        Ok(())
+    }
+
+    /// When everything has been received after opening, show it, and send what is waiting
+    fn check_live(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id)
+            && let State::CatchingUp { channel, revision } = open.state
+            && open.replica.revision() as u64 >= revision
+        {
+            open.state = State::Live { channel };
+            open.failures = 0;
+            open.replica.update_view();
+            self.events.push_back(Event::Changed(id));
+            self.submit(id);
+        }
+    }
+
+    fn appended(
+        &mut self,
+        channel: u64,
+        revision: u64,
+        operations: &[u8],
+        hash: [u8; 32],
+    ) -> Outcome {
+        let is_channel = |state: State| match state {
+            State::CatchingUp { channel: c, .. } | State::Live { channel: c } => c == channel,
+            _ => false,
+        };
+        let open = self.documents.iter_mut().find(|(_, o)| is_channel(o.state));
+        let Some((&id, open)) = open else {
+            // It was closed in the meantime
+            return Ok(());
+        };
+        let count = match open.replica.receive(operations) {
+            Ok(count)
+                if open.replica.revision() as u64 == revision && open.replica.hash() == hash =>
+            {
+                count
+            }
+            result => {
+                let reason = result.err().map(|e| e.to_string());
+                let reason = reason.unwrap_or("the hash is different".to_string());
+                self.start_again(id, channel, &reason);
+                return Ok(());
+            }
+        };
+        if let Some((_, confirmed)) = &mut open.submitted {
+            *confirmed += count;
+        }
+        if matches!(open.state, State::Live { .. }) {
+            open.replica.update_view();
+            self.events.push_back(Event::Changed(id));
+        }
+        self.check_live(id);
+        Ok(())
+    }
+
+    /// This copy and that of the server are different, which should not happen. Get everything again.
+    fn start_again(&mut self, id: DocumentId, channel: u64, reason: &str) {
+        self.request(ClientMessage::Close { channel }, Request::Close);
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
+        open.replica.restart();
+        open.submitted = None;
+        open.failures += 1;
+        if open.failures < MAX_FAILURES {
+            self.send_open(id);
+        } else {
+            open.state = State::Failed;
+            let error = local_error(format!("the document can't be used: {reason}"));
+            let document = id;
+            self.events.push_back(Event::Failed { document, error });
+        }
+    }
+
+    fn accepted(&mut self, id: DocumentId, channel: u64, count: u64, rejected: Option<String>) {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
+        if open.state != (State::Live { channel }) {
+            // It has been opened again since
+            return;
+        }
+        // All that were accepted have already come back
+        let is_expected = open.submitted.take().is_some_and(|(submitted, confirmed)| {
+            confirmed as u64 == count && (confirmed < submitted) == rejected.is_some()
+        });
+        if !is_expected {
+            let reason = "a wrong number of accepted transactions";
+            return self.start_again(id, channel, reason);
+        }
+        if let Some(reason) = rejected {
+            if let Some(draft) = open.replica.reject_first() {
+                let document = id;
+                self.events.push_back(Event::Rejected {
+                    document,
+                    draft,
+                    reason,
+                });
+            }
+            open.replica.update_view();
+        }
+        self.submit(id);
+    }
+}

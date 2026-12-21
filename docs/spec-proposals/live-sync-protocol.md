@@ -1,0 +1,261 @@
+# Live sync protocol, version 1
+
+Status: **draft for the spec owner.** The outline was accepted on 2026-12-21; this is the complete text, with
+some additions listed [at the end](#to-be-decided). A separately versioned appendix to the spec. Implemented in
+[`protocol/`](../../protocol/src/lib.rs). Depends on SP1, SP4, SP5 and SP6.
+
+## Purpose
+
+Any number of clients edit one document at the same time through a server that knows nothing about the
+application. The server decides the order of changes. The server's document is an ordinary binc file.
+
+## Transport and framing
+
+| Address | Connect to | Default port |
+|---|---|---|
+| `binc://host:port/path` | WebSocket at `ws://host:port/binc` | 2525 |
+| `bincs://host:port/path` | WebSocket with TLS at `wss://host:port/binc` | 443 |
+| `binc+tcp://host:port/path` | TCP | None, it has to be given |
+
+- WebSocket: the client asks for the subprotocol `binc`. There is one message per binary WebSocket message.
+- TCP: each message is preceded by its size as a varint. It has no encryption, so it is meant for the same
+  machine or a trusted network.
+- Messages arrive in order, or the connection is lost.
+- The path in an address is percent-encoded UTF-8, without a query or fragment. In messages, it is plain UTF-8
+  without the first slash. The server compares paths byte by byte, so a client should bring what a user types into
+  Unicode normalization form C.
+
+A message is a type, a request id, and the fields of that type:
+
+```
+varint type | varint request id | fields
+```
+
+- The client picks request ids, starting at 1, and uses each once per connection. A reply repeats the id.
+  Messages the server sends on its own use 0.
+- As in SP3, a receiver ignores extra bytes at the end of a message, so later versions can add fields.
+- The server answers a message of an unknown type with an `Error`, and a client ignores one.
+- `Connected` has the size of the largest message the server accepts. Messages from the server can be larger.
+
+Fields use the encodings of the file format:
+
+| Field | Encoding |
+|---|---|
+| varint | As in the spec |
+| string | varint size, then UTF-8 |
+| bytes | varint size, then the bytes |
+| uuid, hash | bytes, with a size of 16 or 32. Size 0 means that there is none, where that is allowed. |
+| bool | One byte, 0 or 1 |
+| varints | varint count, then each varint |
+
+## Messages
+
+From the client:
+
+| Type | Message | Fields | Reply |
+|---|---|---|---|
+| 1 | Connect | varint lowest and varint highest protocol version, string client name, string token, uuid session, varint connection number | Connected |
+| 2 | List | string path of a directory, empty for the top | Listing |
+| 3 | Create | string path, bytes operations | Done |
+| 4 | Open | string path, uuid document id or none, varint revision, hash at that revision or none | Opened |
+| 5 | Submit | varint channel, bytes transactions, varints places | Accepted |
+| 6 | Close | varint channel | Done |
+
+From the server:
+
+| Type | Message | Fields |
+|---|---|---|
+| 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows |
+| 66 | Listing | varint count, then for each entry: bool is a directory, string name |
+| 67 | Done | |
+| 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
+| 69 | Appended | varint channel, varint revision after it, hash at that revision, bytes operations |
+| 70 | Accepted | varint number of transactions, bool whether one was rejected, string reason or empty |
+| 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. |
+
+Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
+this connection, which the server picks.
+
+A path consists of names separated by `/`. No name is empty, `.` or `..`, and none contains `\` or control
+characters.
+
+| Code | Error | The server closes the connection |
+|---|---|---|
+| 1 | It has none of the client's protocol versions | Yes |
+| 2 | Wrong token | Yes |
+| 3 | A message is malformed, too large, or not allowed now | Yes |
+| 4 | There is a newer connection with the same session | Yes |
+| 5 | Unknown message type | No |
+| 6 | Not found | No |
+| 7 | Already exists | No |
+| 8 | Invalid path | No |
+| 9 | A file can't be read or written, or is not a valid document | Only if writing changes failed |
+| 10 | The contents for a new document are invalid, or have no id | No |
+
+An `Error` that is not a reply has request id 0.
+
+Examples, in hexadecimal:
+
+```
+01 01 01 03 01 63 01 74 10 00…01 01     Connect: versions 1 to 3, client "c", token "t", session of 16 bytes,
+                                        connection 1
+05 03 01 02 aa bb 03 00 01 06           Submit, request 3: channel 1, 2 bytes of transactions, 3 places: last,
+                                        first, and after node 5
+46 03 01 01 02 6e 6f                    Accepted, for request 3: 1 transaction, then one rejected: "no"
+```
+
+## Connecting
+
+`Connect` is the first message, and only the first. The server picks the highest version that both have. The two
+version fields of `Connect`, and the `Error` with code 1, stay the same in every version of the protocol, so that
+any client and server can find out why they don't understand each other.
+
+The session is a random id that a client keeps for as long as it has changes to send, even if it is restarted. The
+connection number increases with every connection of the session. The server only keeps the connection with the
+highest number. It closes an older one and handles nothing more from it. If the number of a new one is not higher,
+it closes the new one, whose `Connect` was late. Otherwise a
+`Submit` that was stuck in the old connection could arrive after the client has opened the document again, and be
+stored twice.
+
+If a client gets code 4 on its newest connection, another client has the same session, for example because its files
+were copied. It then picks a new session and connects again.
+
+## Creating a document
+
+`Create` has the operations of the new file, without the file header. They can be those of an existing file, with its
+whole history. The document must be valid and have an id (SP4), which the client picks for a new one.
+
+If the path exists already, and that document starts with exactly these operations, the reply is `Done`. So a client
+that didn't get the reply can send the same message again.
+
+## Opening a document
+
+1. The client sends the last revision it has and the hash there, or revision 0.
+2. If the id and hash match, the server starts from that revision. Otherwise it answers with start
+   revision 0, and the client discards its confirmed copy. Changes it hasn't sent yet are kept, and so
+   is what the user sees until everything has been received.
+3. The server sends everything from the start revision as a series of `Appended`, each holding whole
+   transactions, and larger than the size limit only if a single transaction is, and then new ones as they happen.
+
+There is no difference between catching up and following along.
+
+A transaction that makes a `Submit` too large can't be sent. The client treats it as rejected.
+
+If the document has another id than the client's copy, it is a different document. The client then tells the
+user that its unsent changes don't belong there, instead of sending them.
+
+## Submitting changes
+
+1. The client applies its own change at once, and queues it. New nodes and names get id aliases (SP5).
+   Each transaction has a transaction id (SP1). For each node that is added or moved, the client also remembers
+   its [place](#places).
+2. When no `Submit` is waiting for a reply, it sends everything in the queue as one, or as much as fits.
+3. For each transaction in order, the server
+   - replaces aliases with real ids,
+   - sets the index of each node that is added or moved to match its place,
+   - checks it against the current document (SP6), as far as it knows the operations,
+   - and stores it.
+
+   It stops at the first invalid one, and ignores the rest.
+4. It writes the accepted ones to permanent storage. Only then does it send `Appended` to every client,
+   **including the sender**, followed by `Accepted` to the sender.
+5. The client drops a rejected transaction, tells the user, and sends the remaining ones again. If they use
+   type, attribute or tag aliases that the rejected one defined, the first of them defines those instead.
+
+If writing fails, the server closes the connections of all clients that have the document open, and reads the file
+again when it is opened. It cuts off a last transaction that was not completely written.
+
+A transaction without an id, `Checksum`, and an alias that is not defined in the same `Submit` are not allowed.
+
+The server keeps the number and order of the operations in a transaction, because the client compares them. It keeps
+bytes after the known fields of an operation (SP3), also when it changes the operation.
+
+### Places
+
+An index is wrong when others have added or removed siblings in the meantime. So `Submit` has a place for every
+`Add Node` and `Move Node` in its transactions, in order:
+
+| Place | Meaning |
+|---|---|
+| 0 | Last |
+| 1 | First |
+| n | After the sibling with id n - 1, which can be an alias |
+
+- The client uses 0 if the node is last where the user put it, also when it is the only one. Otherwise 1 if it is
+  first.
+- If the sibling is not a child of that parent any more, the index in the operation counts. If that is larger than
+  the number of children, the node becomes the last one.
+- A client can leave out places, from the end of the list. Then the index counts.
+- A node that is moved is not counted as its own sibling.
+
+When two clients add a node last, the later one ends up last. After the same sibling, the later one ends up closer
+to it. The client uses the same rules for its queue, so the user sees what the server will do.
+
+### Operations that the server doesn't know
+
+The server stores them as unknown bytes and passes them on, so an application can use newer operations than the
+server. But it can't replace aliases in them. So the client compares them with the list in `Connected`, and only sends
+one that has an alias once the real id is known. If that is not possible, because the same transaction adds the node,
+it treats the transaction as rejected.
+
+This also relies on a [rule for new operations](sp8-operation-ids.md#new-operations): they don't create ids.
+
+Only one `Submit` at a time per document. A second one could otherwise be accepted although it builds on
+a rejected one.
+
+## Receiving changes
+
+For each `Appended`, the client applies the operations to its confirmed copy and compares the hash. If it
+differs, or an operation is invalid, the client closes the document and opens it again from revision 0. If that fails as
+well, the client and the server disagree about what is valid. The client then stops, tells the user, and keeps the
+changes that it hasn't sent.
+
+If the transaction id is that of the first one in its queue, it is the client's own change. It removes it
+from the queue, and learns the real id of each alias by comparing the two versions operation by operation.
+It replaces the aliases in the rest of the queue, and remembers them for the application.
+
+What the user sees is the confirmed copy with the queue applied on top. A queued transaction that doesn't
+fit right now is left out of the view, but stays queued: only the server decides.
+
+## Losing the connection
+
+If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
+from its last revision. Its own transactions, if stored, come back in `Appended` and leave the queue. Only
+then does it submit the rest. Nothing is applied twice, and the server only has to remember the session of
+each connection.
+
+## Not covered yet
+
+- Access control beyond the token, and deleting documents.
+- Presence: who else has the document open, and what they have selected (phase 7).
+- Sending a compact current state instead of the whole history of a large document.
+- After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
+  one on a node that it moved.
+- Uploading a file that is larger than the largest message.
+- Telling the user when a server lost confirmed changes, for example because of a restored backup.
+- Finding out quickly that a connection is dead. Browsers can't send WebSocket pings.
+- Resuming a very long history without the old revisions.
+
+## To be decided
+
+The implementation assumes an answer to the two questions from the outline:
+
+1. **A token in `Connect` is enough** for the first version.
+2. **Paths are part of the protocol**, as in the `binc://` URLs.
+
+Writing and testing it led to these additions:
+
+3. **The session and connection number in `Connect`**, with the rule that a new connection replaces the old one. The
+   simulator stores a transaction twice without it.
+4. **`List` takes a directory** instead of a prefix.
+5. **The error codes and message types** above.
+
+And these came from the review of the first complete text:
+
+6. **Places** next to the index, instead of the index alone.
+7. **`Create` has contents**, and can be repeated.
+8. **A range of versions** in `Connect`.
+9. **The addresses**: the schemes, the WebSocket path and subprotocol, and the default ports. 2525 is only what
+   binc-rs has been using in its examples; it is not registered.
+10. **The list of known operations** in `Connected`, and the rule in SP8 that new operations don't create ids.
+11. **A client gives up** on a document after failing twice.

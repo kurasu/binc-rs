@@ -63,7 +63,10 @@ Fixed so far: merging of consecutive `MoveNode`s, which corrupted saved files (2
 
 ## 4. Spec change proposals (for the spec owner)
 
-Each proposal becomes a short document in `docs/spec-proposals/` with:
+**Round 1 (SP1, SP3–SP6, SP8 and the protocol outline) is accepted:** see
+[spec-proposals/](spec-proposals/README.md). Where this roadmap and a proposal differ, the proposal is newer.
+
+Each proposal is a short document in `docs/spec-proposals/` with:
 - the problem it solves;
 - the exact wire layout;
 - normative semantics;
@@ -74,21 +77,21 @@ The table also gives the order in which they block the work.
 
 | # | Proposal | Why | Blocks |
 |---|---|---|---|
-| SP1 | **Transaction records.** A wrapper record containing a transaction's ops, with author, time and optional message. A bare v1 op counts as a one-op transaction. **Revision = number of top-level records.** The existing `Snapshot` op is either absorbed (message on the transaction) or renamed. | Atomic transactions on disk, in replay and in the protocol. Torn-write recovery drops a whole transaction. Gives history and undo their unit. | Phase 2 |
+| SP1 | **Transactions.** An informational header operation before the grouped ops, with count, transaction id, time, author and message. An op outside a transaction is its own transaction. **Revision = number of ops from the start of the file.** Replaces `Snapshot`. | Atomic transactions on disk, in replay and in the protocol, readable by v1 readers. Gives history and undo their unit. | Phase 2 |
 | SP2 | **Missing ops so every op can be inverted.** `RemoveAttribute`; clearing a type; tags as a set (adding an existing tag is a no-op); comments with ids, plus `RemoveComment`. | Undo and rebasing need inverses, and today several ops have none (review C1). | Phase 7 (undo) |
-| SP3 | **Size-field rule.** Readers parse a known op inside its declared size and skip trailing bytes; lengths inside an op may not exceed it. | Forward compatibility (known ops can gain fields) and safe decoding. A clarification, not a layout change. | Phase 0 |
-| SP4 | **Document identity and integrity.** A document UUID fixed at creation (a header field or the first record). A defined running hash over the journal (blake3, reusing or replacing `Checksum`). | Detects a path reused for a different document and detects silent drift. Makes `validate` meaningful. | Phase 2 |
-| SP5 | **Id allocation.** `Lease` records in the journal (kind: node or name; range; holder). Any writer, file or server, allocates above the highest lease end. Names are unique per dictionary. | Multi-writer ids without changing the id encoding; files stay self-describing (review C4, C5). | Phase 4 |
-| SP6 | **Normative apply semantics.** Insert indexes are clamped to the child count. A move into the node's own subtree is invalid. An op on a missing node is invalid. A transaction with an invalid op is rejected as a whole. Last write wins in journal order. | Every implementation computes the same tree from the same journal, and journals with clamped indexes stay valid (review C6). | Phase 2 |
+| SP3 | **Operation size.** Readers parse a known op inside its declared size and skip trailing bytes; lengths inside an op may not exceed it. | Forward compatibility and safe decoding. A clarification, already implemented. | Phase 0 |
+| SP4 | **Identity and hash.** A UUID in the root attribute `binc.id`, and a SHA-256 chain over the ops. `Checksum` holds the chain value. | Detects a path reused for a different document, and silent drift. Makes `validate` meaningful. | Phase 2 |
+| SP5 | **Id allocation.** Ids in files stay contiguous, and names are unique. Ids from 2^31 are aliases: a client uses them until the server assigns the real id, and they never appear in a file. | Multi-writer ids without a format change (review C4, C5). | Phase 4 |
+| SP6 | **Apply semantics.** Defines the `Move Node` index (decided: after removal) and which ops are invalid. | Every implementation computes the same tree from the same file (review C6). | Phase 2 |
 | SP7 | **Document type declaration (optional schema).** A standard root attribute naming the document type (a URI). Schema format deferred. | Lets generic tools (explorer, validator, server) know what kind of document they hold. | Phase 7 |
+| SP8 | **Operation ids.** Ranges that tell a reader whether an unknown op is safe to ignore, and one for experiments. | Old and new readers of one document (review C8). | Phase 2 |
 | PA | **Live sync protocol appendix** (section 5), versioned separately from the format. | Lets any implementation talk to any server. | Phase 4 |
 
 Deliberately **not** proposed for the format: unconfirmed (offline) edits are kept in a **sidecar
 file** next to the document (D10), so the format stays a plain confirmed journal.
 
-**Before approval:** experimental ops use ids in a reserved experimental range. Files containing
-them are flagged as non-conforming by `binc validate`. `WriteOptions { strict_v1 }` refuses to write
-them, and turns that into an error rather than a silent loss when a document actually depends on them.
+**Before approval:** experimental ops use ids in a reserved experimental range. Still to do: `binc
+validate` flags files containing them, and an option to refuse writing them.
 
 ## 5. Protocols on top of the format
 
@@ -96,7 +99,7 @@ them, and turns that into an error rather than a silent loss when a document act
 
 | Layer | Defines | Changes |
 |---|---|---|
-| **Format** (spec) | Primitives, ops, transaction records, apply semantics (SP6), document identity, lease records. | Rarely; files must stay readable. |
+| **Format** (spec) | Primitives, ops, transaction records, apply semantics (SP6), document identity. | Rarely; files must stay readable. |
 | **Protocol N** (appendix) | Transport, framing, messages, session state, server behaviour. Uses the format's encoding and its revision numbering (SP1). | Independently, with its own version; a breaking change is a new protocol version. |
 | **Local state of an implementation** | Sidecars, caches, checkpoints. | Freely; nothing interoperates on it. |
 
@@ -108,39 +111,14 @@ Candidates:
   needs it.
 
 A test for whether something belongs in the format: would a file still need it with no network at
-all? Lease records pass that test, because any multi-writer setup, including tools taking turns on a
-file, needs collision-free ids. Session ids, in-flight state and presence do not pass it.
+all? Transactions and document identity pass that test. Id aliases, session ids, in-flight state and
+presence do not.
 
-### Live sync protocol outline (to draft for the spec owner)
+### Live sync protocol
 
-- **Transports:** WebSocket binary messages (primary; works from browsers), and TCP with a varint
-  length prefix per frame. TLS through `wss://` or a proxy. URL scheme to be decided by the spec owner:
-  `binc://` and `bincs://`, or plain `ws(s)://`.
-- **Framing:** `varint type, varint request_id, payload`. Push messages from the server use
-  request_id 0. Payloads use the spec's primitives; ops and transaction records appear in their exact
-  journal encoding.
-- **Messages:**
-
-| Direction | Message | Notes |
-|---|---|---|
-| C→S | `Hello { protocol_version, capabilities, client_name, auth_token? }` | The token goes in the first message because browser WebSockets can't set headers. |
-| S→C | `Welcome { session_id, server_version, capabilities }` / `Error` | Capabilities include the set of ops the server accepts (D6). |
-| C→S | `List { prefix }`, `Create { path, doc_type? }`, `Delete { path }` | |
-| C→S | `Open { path, doc_id?, from_rev, hash_at_rev? }` | The server checks identity and hash. On a mismatch it answers `Reset` (the client reloads from scratch). |
-| S→C | `Opened { doc_id, head_rev, records… }`, streamed in chunks | Or a checkpoint followed by the tail. Large documents never arrive as a single message. |
-| C→S | `Submit { doc, base_rev, txns: [record…] }` | **Only one `Submit` in flight per document per client.** |
-| S→C | `SubmitResult { accepted: n, rev, rejected?: { index, reason } }` | Applied in order until the first invalid transaction. The rest are not applied; the client rebases them and resubmits. |
-| S→C | `Appended { doc, rev, hash, origin_session, records }` | Sent to all subscribers, including the origin. |
-| C→S / S→C | `LeaseIds { kind, count }` / `Lease { kind, start, end }` | The lease is also written to the journal (SP5). |
-| both | `Presence { doc, data }` | Ephemeral; never stored. The payload is opaque to the server. |
-| both | `Close`, `Ping`/`Pong`, `Error { code, message }` | |
-
-- **Normative server behaviour:**
-  - The server applies a submission against head, not against `base_rev`, using the SP6 rules.
-  - It persists before acknowledging.
-  - It sends `Appended` in revision order.
-- The appendix comes with **protocol test vectors**: recorded message exchanges plus the expected
-  resulting journals, so other implementations can check themselves (phase 3).
+The draft is in [spec-proposals/live-sync-protocol.md](spec-proposals/live-sync-protocol.md). It will
+come with **protocol test vectors**: recorded message exchanges and the
+expected resulting journals, so that other implementations can check themselves (phase 6).
 
 ## 6. Design decisions (binc-rs and framework)
 
@@ -153,25 +131,24 @@ the "dependent queued transactions" problem (review C3) without an epoch mechani
 all pending transactions into its next `Submit` as soon as the previous one is answered, so
 throughput stays fine.
 
-**D3. Id leases (SP5).** Leases are per document, requested when first needed, and sized to demand,
-so ids stay in the short varint range. They are recorded in the journal, so they survive a server
-restart. Unused remainders are returned on clean disconnect. A client planning to work offline
-requests a larger lease first. Running out while offline is a clear error, not an id collision.
-Name collisions: the server rejects a duplicate name definition, and the client renumbers its own
-pending ops to the existing id during rebase.
+**D3. The server assigns ids; clients use aliases until then (SP5).** A client gives new nodes and names
+an alias, a high number that never appears in a file. The server replaces it with the next free id when
+it accepts the transaction, or with the existing id if a name is already defined. Files stay contiguous,
+and an offline client can create any amount. `DocHandle` keeps resolving an alias after the real id is
+known, so apps can keep using it; comparing ids goes through `DocHandle`.
 
 **D4. One operation encoding everywhere.** The journal, the protocol and the conformance vectors all
-use the spec's encoding, and the server appends submitted records verbatim. That is safe because SP6
-makes clamped indexes normative.
+use the spec's encoding. The server rewrites id aliases and out-of-range indexes before it stores
+a transaction, so files only contain ops that are valid under SP6.
 
 **D5. Hardened decoders in the library.** Every length is checked against the bytes left in the
 enclosing op or frame before allocating, and every op is parsed inside its declared size (SP3). Both
 apply to files and to the network.
 
 **D6. Version policy.** Two independent axes:
-- **Protocol version.** Negotiated in `Hello`/`Welcome`; a server may support several.
-- **Format op set.** Announced as capabilities. The server rejects ops outside the negotiated set. A
-  client that finds ops it doesn't know in a document opens it read-only.
+- **Protocol version.** Negotiated in `Connect`/`Connected`, with a range of versions; a server may support several.
+- **Format op set.** The server stores ops it doesn't know as they are and passes them on. A client that
+  finds ops it doesn't know in a document opens it read-only, unless they are informational (SP8).
 
 A protocol upgrade never requires rewriting files.
 
@@ -223,7 +200,6 @@ doc.status();                         // Local | Connecting | Synced | Offline {
 
 **D10. A sidecar file holds offline state.** Next to a locally cached server document:
 - pending (unconfirmed) transactions;
-- the lease held;
 - the server URL and document id.
 
 This is sync-protocol state, so it stays out of the format (layering rule, section 1). The sidecar uses the same record
@@ -236,11 +212,15 @@ native-feeling product becomes the goal.
 
 ## 7. Crate layout
 
+There is also a web client outside this repository, `binc-leptos`. It uses the `binc` crate by path and
+has its own WebSocket client and sync loop. The API changes in phase 2 break it until it is ported, and it is the natural first
+user of `binc-repo` on wasm.
+
 | Crate | Contents | Depends on |
 |---|---|---|
-| `binc` | Format, model, validation, SP6 apply rules, transactions, hardened codec. No I/O beyond `Read`/`Write`; wasm-compatible. | – |
-| `binc-protocol` | Live sync protocol messages and codec, versioned. No I/O. Another protocol would get its own module. | `binc` |
-| `binc-repo` | `Repo`/`DocHandle`, sans-IO sync engine, storage backends, one network backend per protocol (feature-gated per platform). Apps don't see which protocol is used. | `binc`, `binc-protocol` |
+| `binc` | Format, model, validation, SP6 apply rules, transactions, hardened codec, and `Replica`: a confirmed document with pending edits on top (D7). No I/O beyond `Read`/`Write`; wasm-compatible. | – |
+| `binc-protocol` | Live sync protocol: messages, and the sans-IO client and server engines. No I/O; the server's storage is a trait. Another protocol would get its own module. | `binc` |
+| `binc-repo` | `Repo`/`DocHandle`, storage backends, one network backend per protocol (feature-gated per platform). Apps don't see which protocol is used. | `binc`, `binc-protocol` |
 | `binc-server` | Server binary and library: tokio and axum, one actor per document. | `binc`, `binc-protocol` |
 | `binc-cli` | `binc` tool (local paths and server URLs, both through `binc-repo`). | `binc-repo` |
 | `binc-conformance` | Test vectors (data only) and a runner. | `binc`, `binc-protocol` |
@@ -258,12 +238,12 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | Phase | Work | Exit criterion |
 |---|---|---|
 | **0. Hygiene and hardening** | CI on `next` and `main` with fmt and `clippy -D warnings`; edition 2024 everywhere; property tests for op round-trips; fuzz targets for the journal and the protocol decoder; bounded decoders and the size-field rule (D5, SP3); `write_all` in the old store. | Fuzzers run 1 h with no crash or oversized allocation; CI green. |
-| **1. Spec proposals, round 1** | Draft SP1, SP4, SP5, SP6 and the live sync protocol outline; hand them to the spec owner. Runs in parallel with phase 2 on experimental ids. | The spec owner has accepted, changed or deferred each one. |
-| **2. Library foundation** | Error type; validation with SP6 semantics; sparse node store with `Option<NodeId>` instead of sentinels; transaction records (SP1); document id and journal hash (SP4); journal read report (clean, torn tail, corrupt); one builder API replacing `Changes` and `NodeBuilder`. **No inverses yet.** | Random op sequences never panic; v1 golden files round-trip byte for byte; torn-tail recovery drops whole transactions. |
-| **3. Conformance suite v0** | Golden v1 files (including files written by the Java implementation, if available); apply-semantics vectors (journal → expected tree in a canonical text dump); a runner that other implementations can drive from the data alone. | binc-rs passes; the dump format and vectors are documented. Where they live (spec repo or here) is the spec owner's choice. |
-| **4. Protocol and sync engine** | `binc-protocol`; the sans-IO engine (D2, D3, D7); deterministic simulator: seeded, simulated clock, latency, reordering, disconnects, conflicting edits, name races, lease exhaustion. | 10k seeded runs with 8 clients converge to the server's state; every failure reproduces from its seed. |
+| **1. Spec proposals, round 1** | Draft SP1, SP4, SP5, SP6 and the live sync protocol outline; hand them to the spec owner. **Done 2026-12-21.** | The spec owner has accepted, changed or deferred each one. |
+| **2. Library foundation** | Error type; validation with SP6 semantics; sparse node store with `Option<NodeId>` instead of sentinels; transaction records (SP1); document id and journal hash (SP4); journal read report (clean, torn tail, corrupt); keeping unknown trailing bytes (SP3); a repair step for files from earlier versions that SP6 makes invalid (type 0 with a name, a move one past the end); one builder API replacing `Changes` and `NodeBuilder`. **No inverses yet.** **Done 2026-12-21.** | Random op sequences never panic; v1 golden files round-trip byte for byte; torn-tail recovery drops whole transactions. |
+| **3. Conformance suite v0** | Test files with the expected tree in a canonical text dump, in [`conformance/`](../conformance/README.md): v1 files (one of them written by the Java implementation), invalid operations, transactions, and later extensions; an independent reference reader in Python; a runner for any implementation. **Done 2026-12-21.** | binc-rs, the Python reader and, for v1, the Java implementation pass; the dump format and vectors are documented. Where they live (spec repo or here) is the spec owner's choice. |
+| **4. Protocol and sync engine** | `binc-protocol`; the sans-IO engine (D2, D3, D7); deterministic simulator: seeded, simulated clock, latency, reordering, disconnects, conflicting edits, name races, lost replies. **Done 2026-12-21,** not used by the apps and the server yet. | 10k seeded runs with 8 clients converge to the server's state; every failure reproduces from its seed. |
 | **5. `binc-repo`, local backend** | `Repo`/`DocHandle` over files; port the explorer and the example apps to it, with no direct `Document` use. | All three apps run on the repo API only. |
-| **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
+| **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 
 ## 9. The explorer and the example apps
@@ -286,7 +266,7 @@ on the framework looks like.
 2. Real editing: typed attribute editors for every value type; name, type and tag editing; comments.
 3. Scale: virtualised tree; search and filter; 100k+ nodes.
 4. Framework view: transaction log with authors and messages; experimental ops flagged; document id,
-   hash and lease records shown.
+   and hash shown.
 5. Collaboration: connect to `binc://` URLs, status, live changes, presence, notices when an edit was
    dropped.
 6. History: view the document at any revision (periodic in-memory checkpoints); diffs derived from
@@ -302,11 +282,11 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 | Review finding | Resolution |
 |---|---|
 | C1 inverse ops missing | SP2; undo moved to phase 7; D7 removes the need for inverses in sync |
-| C2 no transaction boundaries | SP1 (revision = number of top-level records) |
+| C2 no transaction boundaries | SP1 (header operation; revision = number of ops) |
 | C3 dependent queued transactions | D2: one batch in flight, stop at the first rejection |
-| C4 lease persistence, scope, inflation | SP5, D3 |
-| C5 duplicate name ids | SP5 (names unique), D3 (renumber on rebase) |
-| C6 clamping vs verbatim append | SP6 makes clamping normative; D4 |
+| C4 lease persistence, scope, inflation | No leases: the server assigns ids (SP5, D3) |
+| C5 duplicate name ids | SP5 (names unique), D3 (the server reuses the existing id) |
+| C6 clamping vs verbatim append | No clamping in files (SP6); the server corrects indexes before storing (D4) |
 | C7 document identity, drift | SP4; `Open` with `doc_id` and hash; `Reset` |
 | C8 clients on different versions | D6 |
 | C9 decoder hardening | D5, SP3, phase 0 |
@@ -315,18 +295,13 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 | S3 coalescing | Fixed for `MoveNode` (2cc9a92); remaining merges are single-field overwrites only, guarded by a property test |
 | S4 large documents on open | Chunked `Opened`, checkpoint plus tail |
 | S5 waterfall phases | Section 8: vertical slice with exit criteria |
-| Minor findings | Seeded simulator (phase 4); sorted output; history checkpoints (§9); compaction (D8); egui spike items (D11); URL scheme (§5); `Snapshot` naming (SP1); paste remapping (needs leases, D3) |
+| Minor findings | Seeded simulator (phase 4); sorted output; history checkpoints (§9); compaction (D8); egui spike items (D11); URL scheme (§5); `Snapshot` naming (SP1); paste remapping (id aliases, D3) |
 
 ## 11. Open questions for the spec owner
 
 - **24-bit integers.** binc-rs writes `SET_UINT24` and `SET_INT24` values with a length prefix (4 bytes
   for 3 bytes of data), unlike the other fixed-width integers. Keep that layout, or drop the prefix
   before these ops are proposed?
-- **Trailing bytes (SP3).** A reader skips fields it doesn't know in a known op. Should it also keep
-  them, so that an older tool can rewrite a newer file without losing data? binc-rs currently drops
-  them.
-- **Dense ids in other readers.** Does the Java implementation, or any reader, index nodes by id in
-  an array? Leases make ids sparse (SP5).
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?

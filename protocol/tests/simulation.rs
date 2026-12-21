@@ -1,0 +1,735 @@
+//! Runs a server and eight clients in a simulated network, where messages are late, connections break and
+//! the server crashes. Everything depends on a seed only, so a failure can be repeated:
+//!
+//! ```bash
+//! BINC_SEED=1234 cargo test --release -p binc-protocol --test simulation
+//! ```
+//!
+//! `BINC_SEEDS` is the number of seeds to try, which should be 10000 after a change to the engine.
+
+use binc::attributes::AttributeValue;
+use binc::document::Document;
+use binc::error::Error;
+use binc::node_id::NodeId;
+use binc::node_store::{Node, NodeStore};
+use binc::operation::{Operation, TransactionInfo};
+use binc::transaction::Transaction;
+use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
+use binc_protocol::message::{ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::fmt::Write;
+use std::io;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use uuid::Uuid;
+
+const CLIENTS: usize = 8;
+/// In milliseconds. After this, there are no more edits and faults.
+const END: u64 = 20_000;
+const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
+const NAMES: [&str; 5] = ["red", "green", "blue", "white", ""];
+
+/// SplitMix64
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, end: usize) -> usize {
+        (self.next() % end as u64) as usize
+    }
+
+    fn time(&mut self, end: u64) -> u64 {
+        1 + self.next() % end
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+
+    fn uuid(&mut self) -> Uuid {
+        Uuid::from_u64_pair(self.next(), self.next())
+    }
+}
+
+/// A disk that sometimes fails while writing
+#[derive(Default, Clone)]
+struct Disk {
+    files: BTreeMap<String, Vec<u8>>,
+    /// If set, the next append fails after writing this part of the data, in percent
+    failure: Rc<Cell<Option<usize>>>,
+}
+
+impl Storage for Disk {
+    fn list(&mut self, _: &str) -> io::Result<Vec<Entry>> {
+        Ok(vec![])
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        assert!(!self.files.contains_key(path));
+        self.files.insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+
+    fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let file = self.files.get(path);
+        file.cloned().ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let part = self.failure.take();
+        let length = data.len() * part.unwrap_or(100) / 100;
+        let file = self.files.get_mut(path).unwrap();
+        file.extend(&data[..length]);
+        match part {
+            None => Ok(()),
+            Some(_) => Err(io::Error::other("the disk is full")),
+        }
+    }
+
+    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
+        let file = self.files.get_mut(path).unwrap();
+        file.truncate(length as usize);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum What {
+    Edit(usize),
+    Connect(usize),
+    ToServer(usize, Vec<u8>),
+    ToClient(usize, Vec<u8>),
+    /// The connection breaks, without anyone noticing yet
+    Break(usize),
+    ClientNotices(usize),
+    ServerNotices(usize),
+    DiskFailure,
+    Crash,
+}
+
+/// A connection. Messages in one direction stay in order.
+struct Link {
+    client: usize,
+    /// The id on the server, once something arrived there
+    connection: Option<ConnectionId>,
+    is_broken: bool,
+    /// Whether messages that were on the way when it broke still arrive
+    delivers_to_server: bool,
+    delivers_to_client: bool,
+    /// Those to the server may be stuck until this time, even when there is already a new connection
+    stuck_until: u64,
+    client_is_open: bool,
+    server_is_open: bool,
+    last_to_server: u64,
+    last_to_client: u64,
+}
+
+struct Peer {
+    client: Client,
+    documents: Vec<DocumentId>,
+    link: Option<usize>,
+    latency: u64,
+    /// The transactions that were made, in order, and those that the server rejected
+    made: Vec<Vec<Uuid>>,
+    rejected: BTreeSet<Uuid>,
+}
+
+#[derive(Default)]
+struct Statistics {
+    made: u64,
+    rejected: u64,
+    connections: u64,
+    operations: u64,
+}
+
+struct Simulation {
+    random: Random,
+    now: u64,
+    queue: BinaryHeap<Reverse<(u64, u64, What)>>,
+    sequence: u64,
+    server: Server<Disk>,
+    failure: Rc<Cell<Option<usize>>>,
+    max_size: usize,
+    links: Vec<Link>,
+    peers: Vec<Peer>,
+    faults: usize,
+}
+
+/// What the user sees, without the ids, since those change when an alias gets its real id
+fn view(nodes: &NodeStore) -> String {
+    fn add(nodes: &NodeStore, node: &Node, depth: usize, out: &mut String) {
+        let kind = node.type_id.map(|t| nodes.type_names.get(t));
+        let tags = node.tags.iter().map(|t| nodes.tag_names.get(*t));
+        let tags: BTreeSet<_> = tags.collect();
+        let attributes = node.attributes.iter();
+        let attributes: BTreeSet<_> = attributes
+            .map(|a| (nodes.attribute_names.get(a.key), format!("{:?}", a.value)))
+            .collect();
+        let comments = &node.comments.comments;
+        let name = &node.name;
+        writeln!(
+            out,
+            "{depth} {kind:?} {name:?} {tags:?} {attributes:?} {comments:?}"
+        )
+        .unwrap();
+        for child in &node.children {
+            add(nodes, nodes.get(*child).unwrap(), depth + 1, out);
+        }
+    }
+    let mut out = String::new();
+    add(nodes, nodes.root(), 0, &mut out);
+    out
+}
+
+/// Only shows the lines that are different
+fn check_same(before: &str, after: &str, context: &str) {
+    if before != after {
+        let missing = |a: &str, b: &str| -> Vec<String> {
+            let other: BTreeSet<_> = b.lines().collect();
+            let lines = a.lines().filter(|line| !other.contains(line));
+            lines.map(str::to_string).collect()
+        };
+        let (old, new) = (missing(before, after), missing(after, before));
+        panic!("{context}: the user sees {new:#?} instead of {old:#?}");
+    }
+}
+
+fn edit(tx: &mut Transaction, random: &mut Random) -> Result<(), Error> {
+    let nodes: Vec<NodeId> = tx.nodes().nodes().map(|n| n.id).collect();
+    let node = random.pick(&nodes);
+    let other = random.pick(&nodes);
+    let name = random.pick(&NAMES);
+    let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
+    match random.below(20) {
+        0..=4 => {
+            let new = tx.insert_node(name, other, index)?;
+            if random.chance(50) {
+                tx.set_string(new, random.pick(&NAMES), name)?;
+            }
+            Ok(())
+        }
+        5..=7 => tx.move_node(node, other, index),
+        8 => tx.remove_node(node),
+        9..=11 => tx.set_name(node, &random.below(100).to_string()),
+        12 => tx.set_type(node, name),
+        13..=14 => {
+            let value = AttributeValue::U16(random.below(1000) as u16);
+            tx.set_attribute(node, name, value)
+        }
+        15 => tx.set_tag(node, name),
+        16 => tx.remove_tag(node, name),
+        17 => {
+            let comment = "x".repeat(random.below(200));
+            let author = String::new();
+            tx.apply(Operation::AddComment {
+                node,
+                comment,
+                author,
+                response_to: 0,
+            })
+        }
+        // Rename a type or an attribute
+        18 => {
+            let id = tx.type_id(random.pick(&NAMES))?;
+            let name = name.to_string();
+            tx.apply(Operation::DefineTypeName { id, name })
+        }
+        _ => {
+            let id = tx.attribute_id(random.pick(&NAMES))?;
+            let name = name.to_string();
+            tx.apply(Operation::DefineAttributeName { id, name })
+        }
+    }
+}
+
+impl Simulation {
+    fn new(seed: u64) -> Simulation {
+        let mut random = Random(seed);
+        let max_size = random.pick(&[300, 1000, 1 << 20]);
+        let disk = Disk::default();
+        let failure = disk.failure.clone();
+        let mut server = Server::new(disk, "simulation", "secret", max_size);
+
+        let connection = server.connect();
+        let session = random.uuid();
+        let connect = ClientMessage::Connect {
+            versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
+            client: "setup".to_string(),
+            token: "secret".to_string(),
+            session,
+            number: 1,
+        };
+        server.receive(connection, &connect.encode(1));
+        let paths = &PATHS[..1 + random.below(PATHS.len())];
+        for path in paths {
+            let path = path.to_string();
+            let mut document = Document::default();
+            document.get_or_assign_id().unwrap();
+            let mut operations = vec![];
+            let range = 0..document.num_operations();
+            let journal = &document.journal;
+            journal.write_operations(range, &mut operations).unwrap();
+            let create = ClientMessage::Create { path, operations };
+            server.receive(connection, &create.encode(2));
+        }
+        server.disconnect(connection);
+
+        let latency = random.pick(&[20, 200, 2000]);
+        let peers = (0..CLIENTS).map(|i| {
+            let mut client = Client::new(&i.to_string(), "secret", random.uuid());
+            let documents: Vec<_> = paths.iter().map(|p| client.open(p)).collect();
+            Peer {
+                client,
+                made: vec![vec![]; documents.len()],
+                documents,
+                link: None,
+                latency: random.time(latency),
+                rejected: BTreeSet::new(),
+            }
+        });
+        let peers = peers.collect();
+        let faults = random.pick(&[0, 1, 5, 30]);
+        let mut simulation = Simulation {
+            random,
+            now: 0,
+            queue: BinaryHeap::new(),
+            sequence: 0,
+            server,
+            failure,
+            max_size,
+            links: vec![],
+            peers,
+            faults,
+        };
+        for i in 0..CLIENTS {
+            let connect = simulation.random.time(END / 4);
+            simulation.after(connect, What::Connect(i));
+            let edit = simulation.random.time(END / 4);
+            simulation.after(edit, What::Edit(i));
+        }
+        for _ in 0..faults {
+            let time = simulation.random.time(END);
+            let what = if simulation.random.chance(70) {
+                What::DiskFailure
+            } else {
+                What::Crash
+            };
+            simulation.after(time, what);
+        }
+        simulation
+    }
+
+    fn after(&mut self, delay: u64, what: What) {
+        self.sequence += 1;
+        let entry = (self.now + delay, self.sequence, what);
+        self.queue.push(Reverse(entry));
+    }
+
+    fn run(mut self) -> Statistics {
+        let mut steps = 0;
+        while let Some(Reverse((time, _, what))) = self.queue.pop() {
+            steps += 1;
+            assert!(steps < 1_000_000, "it doesn't come to an end");
+            self.now = time;
+            self.handle(what);
+        }
+        self.check()
+    }
+
+    fn handle(&mut self, what: What) {
+        match what {
+            What::Edit(i) => {
+                if self.now < END {
+                    self.edit(i);
+                    // Sometimes there are several edits before anything else happens
+                    let delay = if self.random.chance(20) { 1 } else { 1500 };
+                    let delay = self.random.time(delay);
+                    self.after(delay, What::Edit(i));
+                }
+            }
+            What::Connect(i) => {
+                let link = self.links.len();
+                self.links.push(Link {
+                    client: i,
+                    connection: None,
+                    is_broken: false,
+                    delivers_to_server: true,
+                    delivers_to_client: true,
+                    stuck_until: 0,
+                    client_is_open: true,
+                    server_is_open: true,
+                    last_to_server: self.now,
+                    last_to_client: self.now,
+                });
+                self.peers[i].link = Some(link);
+                self.peers[i].client.connected();
+                self.send(i);
+                if self.faults > 0 && self.random.chance(80) {
+                    let time = self.random.time(END / 2);
+                    self.after(time, What::Break(link));
+                }
+            }
+            What::ToServer(link, bytes) => {
+                let state = &mut self.links[link];
+                if self.now < state.stuck_until {
+                    let delay = state.stuck_until - self.now;
+                    self.after(delay, What::ToServer(link, bytes));
+                } else if state.server_is_open && (!state.is_broken || state.delivers_to_server) {
+                    let connection = *state
+                        .connection
+                        .get_or_insert_with(|| self.server.connect());
+                    let actions = self.server.receive(connection, &bytes);
+                    self.perform(actions);
+                }
+            }
+            What::ToClient(link, bytes) => {
+                let state = &self.links[link];
+                if state.client_is_open && (!state.is_broken || state.delivers_to_client) {
+                    self.receive(link, &bytes);
+                }
+            }
+            What::Break(link) => {
+                if self.now < END && !self.links[link].is_broken {
+                    self.break_link(link);
+                }
+            }
+            What::ClientNotices(link) => self.close_client(link),
+            What::ServerNotices(link) => {
+                let state = &mut self.links[link];
+                if std::mem::take(&mut state.server_is_open)
+                    && let Some(connection) = state.connection
+                {
+                    self.server.disconnect(connection);
+                }
+            }
+            What::DiskFailure => {
+                if self.now < END {
+                    self.failure.set(Some(self.random.below(101)));
+                }
+            }
+            What::Crash => {
+                if self.now < END {
+                    let disk = self.server.storage().clone();
+                    self.server = Server::new(disk, "simulation", "secret", self.max_size);
+                    for link in 0..self.links.len() {
+                        self.links[link].server_is_open = false;
+                        if !self.links[link].is_broken {
+                            self.break_link(link);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn break_link(&mut self, link: usize) {
+        let state = &mut self.links[link];
+        state.is_broken = true;
+        state.delivers_to_server = self.random.chance(50);
+        state.delivers_to_client = self.random.chance(50);
+        if self.random.chance(50) {
+            state.stuck_until = self.now + self.random.time(10_000);
+        }
+        let client = self.random.time(2000);
+        self.after(client, What::ClientNotices(link));
+        // It can take a server very long to notice that a client is gone
+        let server = self.random.time(20_000);
+        self.after(server, What::ServerNotices(link));
+    }
+
+    fn close_client(&mut self, link: usize) {
+        if std::mem::take(&mut self.links[link].client_is_open) {
+            let i = self.links[link].client;
+            self.peers[i].link = None;
+            self.peers[i].client.disconnected();
+            let delay = self.random.time(2000);
+            self.after(delay, What::Connect(i));
+        }
+    }
+
+    /// Send what a client has to send. If the connection is broken, it gets lost.
+    fn send(&mut self, i: usize) {
+        while let Some(bytes) = self.peers[i].client.next_message() {
+            let Some(link) = self.peers[i].link else {
+                panic!("a message without a connection");
+            };
+            let latency = self.random.time(self.peers[i].latency);
+            let state = &mut self.links[link];
+            if !state.is_broken {
+                state.last_to_server = state.last_to_server.max(self.now + latency);
+                let delay = state.last_to_server - self.now;
+                self.after(delay, What::ToServer(link, bytes));
+            }
+        }
+    }
+
+    /// Do what the server wants
+    fn perform(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            let (Action::Send(connection, _) | Action::Close(connection)) = action;
+            let link = self
+                .links
+                .iter()
+                .rposition(|l| l.server_is_open && l.connection == Some(connection))
+                .unwrap();
+            let latency = self
+                .random
+                .time(self.peers[self.links[link].client].latency);
+            let state = &mut self.links[link];
+            state.last_to_client = state.last_to_client.max(self.now + latency);
+            let delay = state.last_to_client - self.now;
+            match action {
+                Action::Send(_, bytes) => {
+                    if !state.is_broken {
+                        self.after(delay, What::ToClient(link, bytes));
+                    }
+                }
+                Action::Close(_) => {
+                    state.server_is_open = false;
+                    self.after(delay, What::ClientNotices(link));
+                }
+            }
+        }
+    }
+
+    fn receive(&mut self, link: usize, bytes: &[u8]) {
+        let i = self.links[link].client;
+        let state = |peer: &Peer| -> Vec<_> {
+            let replica = |d: &DocumentId| peer.client.replica(*d).unwrap();
+            let state = |d| {
+                let replica = replica(d);
+                let status = peer.client.status(*d);
+                let drafts = replica.drafts().len();
+                (status, drafts, replica.revision(), view(replica.nodes()))
+            };
+            peer.documents.iter().map(state).collect()
+        };
+        let before = state(&self.peers[i]);
+        // As if there were a bug that makes the copies different
+        let mut bytes = bytes.to_vec();
+        if self.faults > 0
+            && self.now < END
+            && before.iter().all(|s| s.0 == Some(Status::Live))
+            && self.random.chance(1)
+            && let Ok((request, Some(mut message))) = ServerMessage::decode(&bytes)
+            && let ServerMessage::Appended { hash, .. } = &mut message
+        {
+            hash[0] ^= 1;
+            bytes = message.encode(request);
+        }
+        let result = self.peers[i].client.receive(&bytes);
+        let after = state(&self.peers[i]);
+        let is_too_large = self.events(i);
+
+        // As long as nobody else changes anything, the user sees no difference when the server answers,
+        // whether it accepts the changes or not
+        for (d, (before, after)) in before.iter().zip(&after).enumerate() {
+            if before.0 != Some(Status::Live) || after.0 != Some(Status::Live) || is_too_large {
+                continue;
+            }
+            let replica = self.peers[i].client.replica(self.peers[i].documents[d]);
+            let journal = &replica.unwrap().confirmed().journal;
+            let is_own = |t: std::ops::Range<usize>| match &journal.operations()[t.start] {
+                Operation::Transaction { info, .. } => info
+                    .id
+                    .is_some_and(|id| self.peers[i].made[d].contains(&id)),
+                _ => false,
+            };
+            if journal.transactions_from(before.2).all(is_own) {
+                check_same(&before.3, &after.3, &format!("client {i} at {}", self.now));
+            }
+        }
+
+        match result {
+            Ok(()) => {
+                self.send(i);
+                // Editing also has to work while only a part has been received
+                let documents = &self.peers[i].documents;
+                let status = |d: &DocumentId| self.peers[i].client.status(*d);
+                let is_opening = documents.iter().any(|d| status(d) == Some(Status::Opening));
+                if is_opening && self.now < END && self.random.chance(20) {
+                    self.edit(i);
+                }
+            }
+            Err(ConnectionError::Refused(e)) if e.code == ErrorCode::Storage => {
+                self.close_client(link);
+            }
+            Err(e) => panic!("client {i} at {}: {e}", self.now),
+        }
+    }
+
+    /// Returns whether a change was too large to be sent, which is only found out when it is tried
+    fn events(&mut self, i: usize) -> bool {
+        let mut is_too_large = false;
+        while let Some(event) = self.peers[i].client.next_event() {
+            match event {
+                Event::Rejected { draft, reason, .. } => {
+                    is_too_large |= reason.contains("too large for the server");
+                    let is_new = self.peers[i].rejected.insert(draft.info.id.unwrap());
+                    assert!(is_new, "rejected twice");
+                }
+                Event::Failed { error, .. } => panic!("can't open: {error}"),
+                _ => {}
+            }
+        }
+        is_too_large
+    }
+
+    fn edit(&mut self, i: usize) {
+        let d = self.random.below(self.peers[i].documents.len());
+        let document = self.peers[i].documents[d];
+        let client = &mut self.peers[i].client;
+        let random = &mut self.random;
+        match random.below(20) {
+            0..=1 => client.undo(document),
+            2 => client.redo(document),
+            3 => {
+                let before = view(client.replica(document).unwrap().nodes());
+                let result: Result<(), Error> =
+                    client.transact(document, TransactionInfo::default(), |tx| {
+                        let _ = edit(tx, random);
+                        let _ = edit(tx, random);
+                        Err(io::Error::other("changed my mind").into())
+                    });
+                assert!(result.is_err());
+                assert_eq!(before, view(client.replica(document).unwrap().nodes()));
+            }
+            n => {
+                let count = if n < 12 { 1 } else { 1 + random.below(4) };
+                let message = if n < 16 { "" } else { "with a message" };
+                let info = TransactionInfo {
+                    message: message.to_string(),
+                    ..Default::default()
+                };
+                let result = client.transact(document, info, |tx| {
+                    for _ in 0..count {
+                        // Some edits are not possible, and change nothing
+                        let _ = edit(tx, random);
+                    }
+                    Ok(())
+                });
+                result.unwrap();
+            }
+        }
+        // Not only what is still a draft, because one may have been too large
+        let mut rejected = vec![];
+        while let Some(event) = client.next_event() {
+            if let Event::Rejected { draft, .. } = event {
+                rejected.push(draft.info.id.unwrap());
+            }
+        }
+        let drafts = client.replica(document).unwrap().drafts();
+        let drafts: Vec<Uuid> = drafts.map(|d| d.info.id.unwrap()).collect();
+        let peer = &mut self.peers[i];
+        for id in rejected.iter().chain(&drafts) {
+            if !peer.made[d].contains(id) {
+                peer.made[d].push(*id);
+            }
+        }
+        peer.rejected.extend(rejected);
+        self.send(i);
+    }
+
+    fn check(mut self) -> Statistics {
+        let mut statistics = Statistics {
+            connections: self.links.len() as u64,
+            ..Default::default()
+        };
+        for (path, file) in &self.server.storage().files {
+            let d = PATHS.iter().position(|p| p == path).unwrap();
+            let stored = Document::read(&mut file.as_slice()).unwrap();
+            let tree = view(&stored.nodes);
+            statistics.operations += stored.num_operations() as u64;
+            let mut ids = vec![];
+            for operation in stored.journal.operations() {
+                if let Operation::Transaction { info, .. } = operation {
+                    ids.extend(info.id);
+                }
+            }
+
+            for (i, peer) in self.peers.iter_mut().enumerate() {
+                let document = peer.documents[d];
+                assert_eq!(peer.client.status(document), Some(Status::Live));
+                let replica = peer.client.replica(document).unwrap();
+                assert_eq!(replica.drafts().len(), 0, "client {i} has something left");
+                let mut copy = vec![];
+                replica.confirmed().write(&mut copy).unwrap();
+                assert!(copy == *file, "client {i} has another document");
+                check_same(&view(replica.nodes()), &tree, &format!("client {i}"));
+
+                // Everything is stored once and in order, unless the user was told that it isn't
+                let made = &peer.made[d];
+                let own: Vec<_> = ids.iter().filter(|id| made.contains(id)).collect();
+                let expected = made.iter().filter(|id| !peer.rejected.contains(id));
+                assert_eq!(own, expected.collect::<Vec<_>>(), "client {i}");
+                statistics.made += made.len() as u64;
+                let rejected = made.iter().filter(|id| peer.rejected.contains(id));
+                statistics.rejected += rejected.count() as u64;
+            }
+        }
+        statistics
+    }
+}
+
+#[test]
+fn clients_converge() {
+    let number = |name| std::env::var(name).ok().map(|s| s.parse::<u64>().unwrap());
+    if let Some(seed) = number("BINC_SEED") {
+        Simulation::new(seed).run();
+        return;
+    }
+
+    let count = number("BINC_SEEDS").unwrap_or(100);
+    let next = AtomicU64::new(0);
+    let total = Mutex::new(Statistics::default());
+    let failed = Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= count || failed.lock().unwrap().len() >= 5 {
+                        break;
+                    }
+                    let result = std::panic::catch_unwind(|| Simulation::new(seed).run());
+                    match result {
+                        Ok(s) => {
+                            let mut total = total.lock().unwrap();
+                            total.made += s.made;
+                            total.rejected += s.rejected;
+                            total.connections += s.connections;
+                            total.operations += s.operations;
+                        }
+                        Err(_) => failed.lock().unwrap().push(seed),
+                    }
+                }
+            });
+        }
+    });
+    let total = total.into_inner().unwrap();
+    println!(
+        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations",
+        total.made, total.rejected, total.connections, total.operations
+    );
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
+    assert!(
+        failed.is_empty(),
+        "failed with these seeds, which can be repeated with BINC_SEED: {failed:?}"
+    );
+}

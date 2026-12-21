@@ -9,7 +9,16 @@ cargo-fuzz = true
 
 [dependencies]
 binc = { path = "../binc" }
+binc-protocol = { path = "../protocol" }
 libfuzzer-sys = "0.4"
+uuid = "1"
+
+[[bin]]
+name = "sync"
+path = "fuzz_targets/sync.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "journal"

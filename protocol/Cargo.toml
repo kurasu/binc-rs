@@ -1,0 +1,8 @@
+[package]
+name = "binc-protocol"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+binc = { path = "../binc" }
+uuid = "1.18.1"

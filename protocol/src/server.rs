@@ -1,0 +1,499 @@
+//! The server's side of the protocol
+
+use crate::message::{
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage, choose_version,
+};
+use binc::alias::AliasMap;
+use binc::document::Document;
+use binc::error::Problem;
+use binc::journal::{Hash, Journal};
+use binc::operation::Operation;
+use binc::place::Place;
+use std::collections::BTreeMap;
+use std::io;
+use std::ops::Range;
+use uuid::Uuid;
+
+/// Where the documents are stored. Paths have been checked: they consist of names separated by `/`, and none
+/// of them is empty, `.` or `..`.
+pub trait Storage {
+    /// The contents of a directory. An empty path is the top.
+    fn list(&mut self, path: &str) -> io::Result<Vec<Entry>>;
+    /// Make a new file. Fails with `AlreadyExists` if there is one. After a crash, the file must either be
+    /// complete or not exist.
+    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
+    fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
+    /// Add to the end of a file. When this returns, the data must survive a crash.
+    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
+    /// Cut off the end of a file, which was not completely written
+    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()>;
+}
+
+pub type ConnectionId = u64;
+
+/// Something to do for a connection. The order matters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Send(ConnectionId, Vec<u8>),
+    /// Close the connection after sending what came before. It has already been removed from the server.
+    Close(ConnectionId),
+}
+
+#[derive(Default)]
+struct Connection {
+    /// The session, and the number of the connection in it
+    session: Option<(Uuid, u64)>,
+    channels: BTreeMap<u64, String>,
+    last_channel: u64,
+}
+
+struct OpenDocument {
+    document: Document,
+    /// The hash at the end of the document
+    hash: Hash,
+    followers: Vec<(ConnectionId, u64)>,
+}
+
+pub struct Server<S> {
+    storage: S,
+    name: String,
+    token: String,
+    max_size: usize,
+    connections: BTreeMap<ConnectionId, Connection>,
+    last_connection: ConnectionId,
+    /// The documents that someone follows
+    documents: BTreeMap<String, OpenDocument>,
+    actions: Vec<Action>,
+}
+
+fn error(code: ErrorCode, text: impl ToString) -> RemoteError {
+    let text = text.to_string();
+    RemoteError { code, text }
+}
+
+fn storage_error(e: io::Error) -> RemoteError {
+    let code = match e.kind() {
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        io::ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
+        _ => ErrorCode::Storage,
+    };
+    error(code, e)
+}
+
+fn check_path(path: &str) -> Result<(), RemoteError> {
+    let is_valid = |name: &str| {
+        !matches!(name, "" | "." | "..") && !name.contains(|c: char| c == '\\' || c.is_control())
+    };
+    match path.split('/').all(is_valid) {
+        true => Ok(()),
+        false => Err(error(ErrorCode::InvalidPath, "invalid path")),
+    }
+}
+
+/// Takes the same time wherever the difference is, so that a token can't be guessed byte by byte
+fn is_same(a: &str, b: &str) -> bool {
+    let difference = a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b));
+    a.len() == b.len() && difference == 0
+}
+
+impl<S: Storage> Server<S> {
+    /// Clients have to know the token. An empty one lets everyone in who sends an empty one.
+    pub fn new(storage: S, name: &str, token: &str, max_size: usize) -> Server<S> {
+        Server {
+            storage,
+            name: name.to_string(),
+            token: token.to_string(),
+            max_size,
+            connections: BTreeMap::new(),
+            last_connection: 0,
+            documents: BTreeMap::new(),
+            actions: vec![],
+        }
+    }
+
+    pub fn storage(&self) -> &S {
+        &self.storage
+    }
+
+    pub fn into_storage(self) -> S {
+        self.storage
+    }
+
+    pub fn connect(&mut self) -> ConnectionId {
+        self.last_connection += 1;
+        self.connections
+            .insert(self.last_connection, Connection::default());
+        self.last_connection
+    }
+
+    /// Tell that a connection is closed. It is fine if the server knows already.
+    pub fn disconnect(&mut self, connection: ConnectionId) {
+        self.connections.remove(&connection);
+        self.documents.retain(|_, open| {
+            open.followers.retain(|(c, _)| *c != connection);
+            !open.followers.is_empty()
+        });
+    }
+
+    /// Handle a message, and return what to do. A message from a connection that is closed is ignored.
+    pub fn receive(&mut self, connection: ConnectionId, bytes: &[u8]) -> Vec<Action> {
+        if let Some(state) = self.connections.get(&connection) {
+            let is_connected = state.session.is_some();
+            match self.decode(bytes, is_connected) {
+                Ok((request, message)) => self.handle(connection, request, message),
+                Err(e) => self.refuse(connection, 0, e),
+            }
+        }
+        std::mem::take(&mut self.actions)
+    }
+
+    fn decode(
+        &self,
+        bytes: &[u8],
+        is_connected: bool,
+    ) -> Result<(u64, Option<ClientMessage>), RemoteError> {
+        let malformed = |text: &str| Err(error(ErrorCode::Malformed, text));
+        if bytes.len() > self.max_size {
+            return malformed("the message is too large");
+        }
+        let decoded = ClientMessage::decode(bytes);
+        let (request, message) = decoded.map_err(|e| error(ErrorCode::Malformed, e))?;
+        if matches!(message, Some(ClientMessage::Connect { .. })) == is_connected {
+            return malformed("exactly the first message must be Connect");
+        }
+        Ok((request, message))
+    }
+
+    fn send(&mut self, connection: ConnectionId, request: u64, message: ServerMessage) {
+        let action = Action::Send(connection, message.encode(request));
+        self.actions.push(action);
+    }
+
+    /// Send an error and close the connection
+    fn refuse(&mut self, connection: ConnectionId, request: u64, e: RemoteError) {
+        self.send(connection, request, ServerMessage::Error(e));
+        self.actions.push(Action::Close(connection));
+        self.disconnect(connection);
+    }
+
+    fn handle(&mut self, connection: ConnectionId, request: u64, message: Option<ClientMessage>) {
+        let result = match message {
+            None => Err(error(ErrorCode::Unsupported, "unknown message type")),
+            Some(ClientMessage::Connect {
+                versions,
+                token,
+                session,
+                number,
+                ..
+            }) => {
+                let Some(version) = choose_version(versions) else {
+                    let code = ErrorCode::Version {
+                        lowest: PROTOCOL_VERSION,
+                        highest: PROTOCOL_VERSION,
+                    };
+                    let e = error(code, "the server and the client have no version in common");
+                    return self.refuse(connection, request, e);
+                };
+                if !is_same(&token, &self.token) {
+                    let e = error(ErrorCode::Token, "wrong token");
+                    return self.refuse(connection, request, e);
+                }
+                if !self.replace_older(connection, session, number) {
+                    let e = error(ErrorCode::Replaced, "there is a newer connection");
+                    return self.refuse(connection, request, e);
+                }
+                Ok(ServerMessage::Connected {
+                    version,
+                    server: self.name.clone(),
+                    max_size: self.max_size as u64,
+                    operations: Operation::known_ids().collect(),
+                })
+            }
+            Some(ClientMessage::List { path }) => self.list(&path),
+            Some(ClientMessage::Create { path, operations }) => self.create(&path, &operations),
+            Some(ClientMessage::Open {
+                path,
+                revision,
+                hash,
+                ..
+            }) => match self.open(connection, request, path, revision, hash) {
+                Ok(()) => return,
+                Err(e) => Err(e),
+            },
+            Some(ClientMessage::Submit {
+                channel,
+                transactions,
+                places,
+            }) => return self.submit(connection, request, channel, &transactions, places),
+            Some(ClientMessage::Close { channel }) => {
+                self.close(connection, channel);
+                Ok(ServerMessage::Done)
+            }
+        };
+        let reply = result.unwrap_or_else(ServerMessage::Error);
+        self.send(connection, request, reply);
+    }
+
+    /// Older connections of the same client may still have messages on the way. The client doesn't know
+    /// whether those arrived, and will send them again, so they must not be used any more.
+    /// Returns false if this is an older connection itself, whose first message came late.
+    fn replace_older(&mut self, connection: ConnectionId, session: Uuid, number: u64) -> bool {
+        let is_newer = |c: &Connection| c.session.is_some_and(|(s, n)| s == session && n >= number);
+        if self.connections.values().any(is_newer) {
+            return false;
+        }
+        let is_old = |c: &Connection| c.session.is_some_and(|(s, _)| s == session);
+        let old = self.connections.iter().filter(|(_, c)| is_old(c));
+        for id in old.map(|(id, _)| *id).collect::<Vec<_>>() {
+            let e = error(ErrorCode::Replaced, "replaced by a new connection");
+            self.refuse(id, 0, e);
+        }
+        if let Some(state) = self.connections.get_mut(&connection) {
+            state.session = Some((session, number));
+        }
+        true
+    }
+
+    fn list(&mut self, path: &str) -> Result<ServerMessage, RemoteError> {
+        if !path.is_empty() {
+            check_path(path)?;
+        }
+        let mut entries = self.storage.list(path).map_err(storage_error)?;
+        entries.sort();
+        Ok(ServerMessage::Listing { entries })
+    }
+
+    fn create(&mut self, path: &str, operations: &[u8]) -> Result<ServerMessage, RemoteError> {
+        check_path(path)?;
+        let mut data = vec![];
+        Journal::new().write(&mut data).map_err(storage_error)?;
+        data.extend(operations);
+        let document = Document::read(&mut data.as_slice());
+        let document = document.map_err(|e| error(ErrorCode::InvalidDocument, e))?;
+        if document.id().is_none() {
+            let text = "the document has no id";
+            return Err(error(ErrorCode::InvalidDocument, text));
+        }
+        match self.storage.create(path, &data) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // It may have been made by the same client, which didn't get the reply and tries again
+                let is_same = match self.documents.get(path) {
+                    Some(open) => starts_with(&open.document.journal, &document),
+                    None => {
+                        let existing = self.storage.read(path).map_err(storage_error)?;
+                        Journal::load(&mut existing.as_slice())
+                            .is_ok_and(|(journal, _)| starts_with(&journal, &document))
+                    }
+                };
+                is_same.then_some(()).ok_or(storage_error(e))?;
+            }
+            result => result.map_err(storage_error)?,
+        }
+        Ok(ServerMessage::Done)
+    }
+
+    fn load(&mut self, path: &str) -> Result<OpenDocument, RemoteError> {
+        let data = self.storage.read(path).map_err(storage_error)?;
+        let loaded = Document::load(&mut data.as_slice());
+        let loaded = loaded.map_err(|e| error(ErrorCode::Storage, e))?;
+        let document = loaded.document;
+        match loaded.problem {
+            None => {}
+            Some(Problem::Torn) => {
+                // Nobody was told that this had been accepted
+                let length = document.journal.file_length() as u64;
+                let result = self.storage.truncate(path, length);
+                result.map_err(storage_error)?;
+            }
+            Some(problem) => return Err(error(ErrorCode::Storage, problem)),
+        }
+        Ok(OpenDocument {
+            hash: document.hash(),
+            document,
+            followers: vec![],
+        })
+    }
+
+    fn open(
+        &mut self,
+        connection: ConnectionId,
+        request: u64,
+        path: String,
+        revision: u64,
+        hash: Option<Hash>,
+    ) -> Result<(), RemoteError> {
+        check_path(&path)?;
+        if !self.documents.contains_key(&path) {
+            let document = self.load(&path)?;
+            self.documents.insert(path.clone(), document);
+        }
+        let (Some(open), Some(state)) = (
+            self.documents.get_mut(&path),
+            self.connections.get_mut(&connection),
+        ) else {
+            return Ok(());
+        };
+        state.last_channel += 1;
+        let channel = state.last_channel;
+        state.channels.insert(channel, path);
+        open.followers.push((connection, channel));
+
+        let journal = &open.document.journal;
+        let is_known = |revision: &usize| {
+            *revision <= journal.len()
+                && journal.is_boundary(*revision)
+                && Some(journal.hash_at(*revision)) == hash
+        };
+        let revision = usize::try_from(revision).ok();
+        let start = revision.filter(is_known).unwrap_or(0);
+        let messages = appended(journal, start..journal.len(), None, self.max_size);
+        let opened = ServerMessage::Opened {
+            channel,
+            id: open.document.id(),
+            start: start as u64,
+            current: journal.len() as u64,
+        };
+        self.send(connection, request, opened);
+        for message in messages {
+            self.send(connection, 0, message.for_channel(channel));
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, connection: ConnectionId, channel: u64) {
+        if let Some(state) = self.connections.get_mut(&connection)
+            && let Some(path) = state.channels.remove(&channel)
+            && let Some(open) = self.documents.get_mut(&path)
+        {
+            open.followers.retain(|f| *f != (connection, channel));
+            if open.followers.is_empty() {
+                self.documents.remove(&path);
+            }
+        }
+    }
+
+    fn submit(
+        &mut self,
+        connection: ConnectionId,
+        request: u64,
+        channel: u64,
+        bytes: &[u8],
+        places: Vec<Place>,
+    ) {
+        let state = self.connections.get(&connection);
+        let path = state.and_then(|s| s.channels.get(&channel)).cloned();
+        let Some((path, open)) = path.and_then(|p| Some((p.clone(), self.documents.get_mut(&p)?)))
+        else {
+            let e = error(ErrorCode::Malformed, "unknown channel");
+            return self.refuse(connection, request, e);
+        };
+        let has_id =
+            |o: &Operation| matches!(o, Operation::Transaction { info, .. } if info.id.is_some());
+        let submitted = match Journal::parse_operations(bytes) {
+            Ok(j) if j.transactions().all(|t| has_id(&j.operations()[t.start])) => j,
+            Ok(_) => {
+                let e = error(ErrorCode::Malformed, "a transaction without an id");
+                return self.refuse(connection, request, e);
+            }
+            Err(e) => return self.refuse(connection, request, error(ErrorCode::Malformed, e)),
+        };
+
+        let start = open.document.num_operations();
+        let mut aliases = AliasMap::default();
+        let mut places = places.into_iter();
+        let mut count = 0;
+        let mut rejected = None;
+        for transaction in submitted.transactions() {
+            let document = &mut open.document;
+            match document.accept(&submitted, transaction, &mut aliases, &mut places) {
+                Ok(()) => count += 1,
+                Err(reason) => {
+                    rejected = Some(reason.to_string());
+                    break;
+                }
+            }
+        }
+
+        if count > 0 {
+            let journal = &open.document.journal;
+            let range = start..journal.len();
+            let mut data = vec![];
+            let result = journal
+                .write_operations(range.clone(), &mut data)
+                .and_then(|()| self.storage.append(&path, &data));
+            if let Err(e) = result {
+                // What is in memory is not what is stored. The clients have to connect again, which reads
+                // the file.
+                let e = storage_error(e);
+                let open = self.documents.remove(&path);
+                for (follower, _) in open.map(|o| o.followers).unwrap_or_default() {
+                    if self.connections.contains_key(&follower) {
+                        self.refuse(follower, 0, e.clone());
+                    }
+                }
+                return;
+            }
+            let messages = appended(journal, range.clone(), Some(open.hash), self.max_size);
+            open.hash = journal.continue_hash(open.hash, range);
+            for (follower, channel) in open.followers.clone() {
+                for message in &messages {
+                    self.send(follower, 0, message.for_channel(channel));
+                }
+            }
+        }
+        let reply = ServerMessage::Accepted { count, rejected };
+        self.send(connection, request, reply);
+    }
+}
+
+/// Whether a journal starts with all operations of a document
+fn starts_with(journal: &Journal, document: &Document) -> bool {
+    let revision = document.journal.len();
+    revision <= journal.len() && journal.hash_at(revision) == document.hash()
+}
+
+/// The contents of an `Appended` message
+struct Chunk {
+    revision: usize,
+    hash: Hash,
+    operations: Vec<u8>,
+}
+
+impl Chunk {
+    fn for_channel(&self, channel: u64) -> ServerMessage {
+        ServerMessage::Appended {
+            channel,
+            revision: self.revision as u64,
+            hash: self.hash,
+            operations: self.operations.clone(),
+        }
+    }
+}
+
+/// Split operations into messages. Each has at least one whole transaction, and ends before it gets much
+/// larger than `size`.
+fn appended(journal: &Journal, range: Range<usize>, hash: Option<Hash>, size: usize) -> Vec<Chunk> {
+    let mut hash = hash.unwrap_or_else(|| journal.hash_at(range.start));
+    let mut chunks: Vec<Chunk> = vec![];
+    for transaction in journal.transactions_from(range.start) {
+        let mut operations = vec![];
+        journal
+            .write_operations(transaction.clone(), &mut operations)
+            .expect("writing to memory can't fail");
+        hash = journal.continue_hash(hash, transaction.clone());
+        let revision = transaction.end;
+        match chunks.last_mut() {
+            Some(last) if last.operations.len() + operations.len() <= size => {
+                last.operations.extend(operations);
+                last.revision = revision;
+                last.hash = hash;
+            }
+            _ => chunks.push(Chunk {
+                revision,
+                hash,
+                operations,
+            }),
+        }
+    }
+    chunks
+}

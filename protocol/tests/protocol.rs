@@ -1,0 +1,756 @@
+//! The protocol step by step, without a simulated network
+
+use binc::document::Document;
+use binc::error::Error;
+use binc::node_id::NodeId;
+use binc::operation::{Operation, TransactionInfo};
+use binc::place::Place;
+use binc::transaction::Transaction;
+use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
+use binc_protocol::message::{
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage,
+};
+use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use std::collections::BTreeMap;
+use std::io;
+use uuid::Uuid;
+
+const ROOT: NodeId = NodeId::ROOT_NODE;
+
+#[derive(Default)]
+struct Memory(BTreeMap<String, Vec<u8>>);
+
+impl Storage for Memory {
+    fn list(&mut self, _: &str) -> io::Result<Vec<Entry>> {
+        let entry = |name: &String| Entry {
+            name: name.clone(),
+            is_directory: false,
+        };
+        Ok(self.0.keys().map(entry).collect())
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        if self.0.contains_key(path) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.0.insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+
+    fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let file = self.0.get(path);
+        file.cloned().ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.0.get_mut(path).unwrap().extend(data);
+        Ok(())
+    }
+
+    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
+        self.0.get_mut(path).unwrap().truncate(length as usize);
+        Ok(())
+    }
+}
+
+/// A server with clients whose messages are delivered when a test says so
+struct Setup {
+    server: Server<Memory>,
+    clients: Vec<(Client, ConnectionId)>,
+    to_clients: Vec<Action>,
+}
+
+impl Setup {
+    /// All clients are connected, and have opened a new document
+    fn new(count: usize) -> (Setup, Vec<DocumentId>) {
+        let mut setup = Setup {
+            server: Server::new(Memory::default(), "test", "secret", 10_000),
+            clients: vec![],
+            to_clients: vec![],
+        };
+        for i in 0..count {
+            let mut client = Client::new("test", "secret", Uuid::from_u128(i as u128 + 1));
+            client.connected();
+            let connection = setup.server.connect();
+            setup.clients.push((client, connection));
+        }
+        setup.deliver_all();
+        let client = &mut setup.clients[0].0;
+        assert!(client.create("doc.binc", &mut Document::default()).unwrap());
+        setup.deliver_all();
+        let documents = setup.clients.iter_mut();
+        let documents = documents.map(|(c, _)| c.open("doc.binc")).collect();
+        setup.deliver_all();
+        for i in 0..count {
+            setup.events(i);
+        }
+        (setup, documents)
+    }
+
+    fn deliver_to_server(&mut self) {
+        for (client, connection) in &mut self.clients {
+            while let Some(message) = client.next_message() {
+                let actions = self.server.receive(*connection, &message);
+                self.to_clients.extend(actions);
+            }
+        }
+    }
+
+    fn deliver_all(&mut self) {
+        self.deliver_to_server();
+        while !self.to_clients.is_empty() {
+            for action in std::mem::take(&mut self.to_clients) {
+                let Action::Send(to, message) = action else {
+                    panic!("closed");
+                };
+                let client = self.clients.iter_mut().find(|(_, c)| *c == to);
+                client.unwrap().0.receive(&message).unwrap();
+            }
+            self.deliver_to_server();
+        }
+    }
+
+    fn events(&mut self, i: usize) -> Vec<Event> {
+        std::iter::from_fn(|| self.clients[i].0.next_event()).collect()
+    }
+
+    fn edit<R>(
+        &mut self,
+        i: usize,
+        document: DocumentId,
+        edit: impl FnOnce(&mut Transaction) -> Result<R, Error>,
+    ) -> R {
+        let info = TransactionInfo::default();
+        self.clients[i].0.transact(document, info, edit).unwrap()
+    }
+
+    fn stored(&self) -> Document {
+        let file = &self.server.storage().0["doc.binc"];
+        Document::read(&mut file.as_slice()).unwrap()
+    }
+}
+
+#[test]
+fn aliases_get_real_ids() {
+    let (mut setup, documents) = Setup::new(2);
+    let edit = |tx: &mut Transaction| {
+        let node = tx.add_node("note", ROOT)?;
+        tx.set_name(node, "new")?;
+        Ok(node)
+    };
+    let nodes = [
+        setup.edit(0, documents[0], edit),
+        setup.edit(1, documents[1], edit),
+    ];
+    // Both have made up the same id
+    assert_eq!(nodes[0], nodes[1]);
+    setup.deliver_all();
+
+    let ids = [1, 2].map(NodeId::new);
+    assert_eq!(setup.stored().nodes.root().children, ids);
+    for i in 0..2 {
+        let replica = setup.clients[i].0.replica(documents[i]).unwrap();
+        assert_eq!(replica.nodes().root().children, ids);
+        assert_eq!(replica.nodes().resolve(nodes[i]), ids[i]);
+        // The alias still works
+        let name = replica.nodes().get(nodes[i]).unwrap().get_name();
+        assert_eq!(name, Some("new"));
+    }
+    // The type was only defined once
+    assert_eq!(setup.stored().nodes.type_names.len(), 1);
+
+    setup.edit(1, documents[1], |tx| tx.set_name(nodes[1], "later"));
+    setup.deliver_all();
+    let stored = setup.stored();
+    assert_eq!(stored.nodes.get(ids[1]).unwrap().get_name(), Some("later"));
+}
+
+#[test]
+fn edits_at_the_same_time() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.edit(0, documents[0], |tx| tx.set_name(ROOT, "first"));
+    setup.edit(1, documents[1], |tx| tx.set_name(ROOT, "second"));
+    setup.deliver_all();
+    for (i, document) in documents.iter().enumerate() {
+        let replica = setup.clients[i].0.replica(*document).unwrap();
+        assert_eq!(replica.nodes().root().get_name(), Some("second"));
+        assert_eq!(replica.drafts().len(), 0);
+    }
+
+    // Undo only reverses what the client did itself
+    setup.clients[0].0.undo(documents[0]);
+    setup.deliver_all();
+    assert_eq!(setup.stored().nodes.root().get_name(), None);
+}
+
+#[test]
+fn conflicting_edit_is_rejected() {
+    let (mut setup, documents) = Setup::new(2);
+    let node = setup.edit(0, documents[0], |tx| tx.add_node("", ROOT));
+    setup.deliver_all();
+    let node = setup.stored().nodes.root().children[node.index() - binc::node_store::FIRST_ALIAS];
+    setup.events(1);
+
+    setup.edit(0, documents[0], |tx| tx.remove_node(node));
+    setup.edit(1, documents[1], |tx| tx.set_name(node, "too late"));
+    setup.edit(1, documents[1], |tx| tx.set_name(ROOT, "fine"));
+    setup.deliver_all();
+    let events = setup.events(1);
+    let rejected: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Rejected { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rejected, ["invalid operation: node 1 doesn't exist"]);
+    assert_eq!(setup.stored().nodes.root().get_name(), Some("fine"));
+}
+
+#[test]
+fn edits_without_a_connection() {
+    let (mut setup, documents) = Setup::new(1);
+    setup.clients[0].0.disconnected();
+    assert_eq!(
+        setup.clients[0].0.status(documents[0]),
+        Some(Status::Offline)
+    );
+    for name in ["a", "ab", "abc"] {
+        setup.edit(0, documents[0], |tx| tx.set_name(ROOT, name));
+    }
+    // Typing is one change
+    let replica = setup.clients[0].0.replica(documents[0]).unwrap();
+    assert_eq!(replica.drafts().len(), 1);
+    assert_eq!(setup.stored().nodes.root().get_name(), None);
+
+    setup.clients[0].0.connected();
+    setup.clients[0].1 = setup.server.connect();
+    setup.deliver_to_server();
+    // The server closes the old connection, which the client has given up
+    let is_close = |a: &Action| matches!(a, Action::Close(1) | Action::Send(1, _));
+    assert_eq!(setup.to_clients.iter().filter(|a| is_close(a)).count(), 2);
+    setup.to_clients.retain(|a| !is_close(a));
+    setup.deliver_all();
+    assert_eq!(setup.stored().nodes.root().get_name(), Some("abc"));
+}
+
+#[test]
+fn list_create_and_fail() {
+    let (mut setup, _) = Setup::new(1);
+    setup.clients[0].0.list("");
+    let client = &mut setup.clients[0].0;
+    client.create("doc.binc", &mut Document::default()).unwrap();
+    client
+        .create("../doc.binc", &mut Document::default())
+        .unwrap();
+    let missing = setup.clients[0].0.open("other.binc");
+    setup.deliver_all();
+    let events = setup.events(0);
+    let [
+        Event::Listing {
+            result: Ok(entries),
+            ..
+        },
+        Event::Created {
+            result: Err(e1), ..
+        },
+        Event::Created {
+            result: Err(e2), ..
+        },
+        Event::Failed { document, error },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(entries[0].name, "doc.binc");
+    assert_eq!(e1.code, ErrorCode::AlreadyExists);
+    assert_eq!(e2.code, ErrorCode::InvalidPath);
+    assert_eq!((*document, error.code), (missing, ErrorCode::NotFound));
+}
+
+fn connect(lowest: u64, token: &str) -> ClientMessage {
+    ClientMessage::Connect {
+        versions: (lowest, 3),
+        client: "c".to_string(),
+        token: token.to_string(),
+        session: Uuid::from_u128(1),
+        number: 1,
+    }
+}
+
+#[test]
+fn refused_connections() {
+    let refused = |messages: &[Vec<u8>]| {
+        let mut server = Server::new(Memory::default(), "test", "secret", 100);
+        let connection = server.connect();
+        let actions: Vec<_> = messages
+            .iter()
+            .flat_map(|m| server.receive(connection, m))
+            .collect();
+        let [.., Action::Send(_, error), Action::Close(_)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        let mut client = Client::new("test", "secret", Uuid::nil());
+        client.connected();
+        match ServerMessage::decode(error).unwrap() {
+            (_, Some(ServerMessage::Error(e))) => e.code,
+            other => panic!("{other:?}"),
+        }
+    };
+    let list = ClientMessage::List {
+        path: String::new(),
+    };
+    let good = connect(PROTOCOL_VERSION, "secret").encode(1);
+    let version = ErrorCode::Version {
+        lowest: 1,
+        highest: 1,
+    };
+    assert_eq!(refused(&[connect(2, "").encode(1)]), version);
+    assert_eq!(refused(&[connect(1, "guess").encode(1)]), ErrorCode::Token);
+    assert_eq!(refused(&[list.encode(1)]), ErrorCode::Malformed);
+    assert_eq!(refused(&[good.clone(), good.clone()]), ErrorCode::Malformed);
+    assert_eq!(refused(&[good.clone(), vec![2]]), ErrorCode::Malformed);
+    assert_eq!(refused(&[good, vec![0; 101]]), ErrorCode::Malformed);
+
+    let mut client = Client::new("test", "guess", Uuid::nil());
+    client.connected();
+    let error = RemoteError {
+        code: ErrorCode::Token,
+        text: "wrong token".to_string(),
+    };
+    let result = client.receive(&ServerMessage::Error(error.clone()).encode(1));
+    assert_eq!(result, Err(ConnectionError::Refused(error)));
+}
+
+fn names(document: &Document) -> Vec<&str> {
+    let nodes = &document.nodes;
+    let children = nodes.root().children.iter();
+    let children = children.map(|id| nodes.get(*id).unwrap());
+    children.map(|n| n.get_name().unwrap_or("-")).collect()
+}
+
+#[test]
+fn nodes_go_where_they_were_meant_to() {
+    let (mut setup, documents) = Setup::new(2);
+    let add = |tx: &mut Transaction, index: usize, name: &str| {
+        let node = tx.insert_node("", ROOT, index)?;
+        tx.set_name(node, name)
+    };
+    setup.edit(0, documents[0], |tx| {
+        ["x", "y", "z"]
+            .into_iter()
+            .enumerate()
+            .try_for_each(|(i, name)| add(tx, i, name))
+    });
+    setup.deliver_all();
+
+    setup.edit(0, documents[0], |tx| add(tx, 0, "top"));
+    setup.edit(1, documents[1], |tx| {
+        add(tx, 2, "after y")?;
+        add(tx, 3, "after that")
+    });
+    setup.deliver_all();
+    let expected = ["top", "x", "y", "after y", "after that", "z"];
+    assert_eq!(names(&setup.stored()), expected);
+
+    // When both add something at the end, the one that comes later is later
+    setup.edit(0, documents[0], |tx| add(tx, 6, "end 1"));
+    setup.edit(1, documents[1], |tx| add(tx, 6, "end 2"));
+    setup.deliver_all();
+    assert_eq!(names(&setup.stored())[6..], ["end 1", "end 2"]);
+
+    // Without the sibling, the index counts
+    let y = setup.stored().nodes.root().children[2];
+    setup.edit(0, documents[0], |tx| tx.remove_node(y));
+    setup.edit(1, documents[1], |tx| add(tx, 3, "y is gone"));
+    setup.deliver_all();
+    assert_eq!(names(&setup.stored())[3], "y is gone");
+}
+
+fn encode(operation: &Operation) -> Vec<u8> {
+    let mut bytes = vec![];
+    operation.write(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn newer_fields_are_kept() {
+    let (mut setup, _) = Setup::new(1);
+    let alias = NodeId::new(binc::node_store::FIRST_ALIAS);
+    let info = TransactionInfo {
+        id: Some(Uuid::from_u128(9)),
+        ..Default::default()
+    };
+    let mut transactions = encode(&Operation::Transaction { count: 2, info });
+    transactions.extend(encode(&Operation::AddNode {
+        id: alias,
+        node_type: 0,
+        parent: ROOT,
+        index_in_parent: 0,
+    }));
+    let mut name = encode(&Operation::SetName {
+        node: alias,
+        name: "n".to_string(),
+    });
+    // The size, and a field from a later version
+    name[1] += 2;
+    name.extend([0x77, 0x78]);
+    transactions.extend(name);
+    let submit = ClientMessage::Submit {
+        channel: 1,
+        transactions,
+        places: vec![],
+    };
+    let connection = setup.clients[0].1;
+    setup.server.receive(connection, &submit.encode(50));
+    assert_eq!(names(&setup.stored()), ["n"]);
+    let file = &setup.server.storage().0["doc.binc"];
+    // Set Name, with a size of 5
+    let expected = [0xF9, 5, 1, 1, b'n', 0x77, 0x78];
+    assert_eq!(file[file.len() - 7..], expected);
+}
+
+#[test]
+fn gives_up_on_a_document_it_cannot_read() {
+    let mut client = Client::new("", "", Uuid::nil());
+    let document = client.open("a");
+    let bad = encode(&Operation::RemoveNode { id: NodeId::new(9) });
+    let info = TransactionInfo::default();
+    client
+        .transact(document, info, |tx| tx.set_name(ROOT, "mine"))
+        .unwrap();
+
+    let mut opened = 0;
+    let mut run = |client: &mut Client| {
+        client.connected();
+        while let Some(message) = client.next_message() {
+            let (request, message) = ClientMessage::decode(&message).unwrap();
+            let reply = match message.unwrap() {
+                ClientMessage::Connect { .. } => ServerMessage::Connected {
+                    version: 1,
+                    server: String::new(),
+                    max_size: 1000,
+                    operations: vec![],
+                },
+                ClientMessage::Open { .. } => {
+                    opened += 1;
+                    ServerMessage::Opened {
+                        channel: opened,
+                        id: None,
+                        start: 0,
+                        current: 1,
+                    }
+                }
+                ClientMessage::Close { .. } => ServerMessage::Done,
+                other => panic!("{other:?}"),
+            };
+            client.receive(&reply.encode(request)).unwrap();
+            if let ServerMessage::Opened { channel, .. } = reply {
+                let appended = ServerMessage::Appended {
+                    channel,
+                    revision: 1,
+                    hash: [0; 32],
+                    operations: bad.clone(),
+                };
+                client.receive(&appended.encode(0)).unwrap();
+            }
+        }
+        opened
+    };
+    assert_eq!(run(&mut client), 2);
+    let events: Vec<_> = std::iter::from_fn(|| client.next_event()).collect();
+    let [Event::Connected, Event::Failed { error, .. }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Local);
+    assert!(error.text.contains("node 9 doesn't exist"), "{error}");
+    // It isn't tried again with another connection, and nothing is lost
+    assert_eq!(run(&mut client), 2);
+    assert_eq!(client.status(document), Some(Status::Failed));
+    let replica = client.replica(document).unwrap();
+    assert_eq!(replica.drafts().len(), 1);
+    assert_eq!(replica.nodes().root().get_name(), Some("mine"));
+
+    client.disconnected();
+    client.retry(document);
+    assert_eq!(run(&mut client), 4);
+}
+
+#[test]
+fn copies_of_a_client_can_both_connect() {
+    let mut server = Server::new(Memory::default(), "", "", 1000);
+    let mut clients = [(); 2].map(|()| Client::new("", "", Uuid::from_u128(7)));
+    let mut current = [0; 2];
+    let mut refused = 0;
+    for i in [0, 0, 1, 1, 1, 0, 0, 1, 0, 1] {
+        current[i] = server.connect();
+        clients[i].connected();
+        let message = clients[i].next_message().unwrap();
+        for action in server.receive(current[i], &message) {
+            // A client only listens to its newest connection
+            if let Action::Send(to, message) = action
+                && let Some(i) = current.iter().position(|c| *c == to)
+                && clients[i].receive(&message).is_err()
+            {
+                refused += 1;
+                clients[i].disconnected();
+            }
+        }
+    }
+    assert_eq!(refused, 1);
+
+    // The first message of an old connection doesn't replace a newer one
+    let connect = |number| ClientMessage::Connect {
+        versions: (1, 1),
+        client: String::new(),
+        token: String::new(),
+        session: Uuid::from_u128(8),
+        number,
+    };
+    let (new, old) = (server.connect(), server.connect());
+    server.receive(new, &connect(2).encode(1));
+    let actions = server.receive(old, &connect(1).encode(1));
+    assert_eq!(actions.last(), Some(&Action::Close(old)));
+    assert_eq!(actions.len(), 2);
+}
+
+#[test]
+fn share_a_file() {
+    let (mut setup, _) = Setup::new(2);
+    let mut document = Document::default();
+    document.transact(|tx| tx.set_name(ROOT, "mine")).unwrap();
+    let mut results = vec![];
+    let mut create = |setup: &mut Setup, document: &mut Document| {
+        let client = &mut setup.clients[0].0;
+        assert!(client.create("shared.binc", document).unwrap());
+        setup.deliver_all();
+        for event in setup.events(0) {
+            if let Event::Created { result, .. } = event {
+                results.push(result.map_err(|e| e.code));
+            }
+        }
+    };
+    create(&mut setup, &mut document);
+    let mut file = vec![];
+    document.write(&mut file).unwrap();
+    assert_eq!(setup.server.storage().0["shared.binc"], file);
+
+    // Trying again works even if someone has edited it in the meantime
+    let opened = setup.clients[1].0.open("shared.binc");
+    setup.deliver_all();
+    setup.edit(1, opened, |tx| tx.set_name(ROOT, "theirs"));
+    setup.deliver_all();
+    create(&mut setup, &mut document);
+    setup.clients[1].0.close(opened);
+    setup.deliver_all();
+    create(&mut setup, &mut document);
+
+    // But not with something else, even if it is a changed copy
+    document
+        .transact(|tx| tx.set_string(ROOT, "new", ""))
+        .unwrap();
+    create(&mut setup, &mut document);
+    create(&mut setup, &mut Document::default());
+    let mut large = Document::default();
+    large
+        .transact(|tx| tx.set_name(ROOT, &"x".repeat(10_000)))
+        .unwrap();
+    create(&mut setup, &mut large);
+    let exists = Err(ErrorCode::AlreadyExists);
+    let expected = [Ok(()), Ok(()), Ok(()), exists, exists];
+    assert_eq!(results[..5], expected);
+    assert_eq!(results[5..], [Err(ErrorCode::Local)]);
+
+    let connection = setup.clients[0].1;
+    for operations in [vec![], vec![1]] {
+        let path = "bad.binc".to_string();
+        let create = ClientMessage::Create { path, operations };
+        let actions = setup.server.receive(connection, &create.encode(90));
+        let [Action::Send(_, reply)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        let (_, Some(ServerMessage::Error(e))) = ServerMessage::decode(reply).unwrap() else {
+            panic!();
+        };
+        assert_eq!(e.code, ErrorCode::InvalidDocument);
+    }
+}
+
+#[test]
+fn server_that_does_not_know_an_operation() {
+    let mut client = Client::new("", "", Uuid::nil());
+    let document = client.open("a");
+    client.connected();
+    let v1 = (1..=9).collect();
+    let replies = [
+        ServerMessage::Connected {
+            version: 1,
+            server: String::new(),
+            max_size: 1000,
+            operations: v1,
+        },
+        ServerMessage::Opened {
+            channel: 1,
+            id: None,
+            start: 0,
+            current: 0,
+        },
+    ];
+    for (i, reply) in replies.iter().enumerate() {
+        client.receive(&reply.encode(i as u64 + 1)).unwrap();
+    }
+    while client.next_message().is_some() {}
+    while client.next_event().is_some() {}
+
+    let mut edit = |edit: &dyn Fn(&mut Transaction) -> Result<(), Error>| {
+        let info = TransactionInfo::default();
+        client.transact(document, info, edit).unwrap();
+        let rejected = std::iter::from_fn(|| client.next_event())
+            .any(|e| matches!(e, Event::Rejected { reason, .. } if reason.contains("too old")));
+        (client.next_message().is_some(), rejected)
+    };
+    let comment = |node, author: &str| Operation::AddComment {
+        node,
+        comment: String::new(),
+        author: author.to_string(),
+        response_to: 0,
+    };
+    // The server would store the alias in the file
+    let result = edit(&|tx| {
+        let node = tx.add_node("", ROOT)?;
+        tx.apply(comment(node, "a"))
+    });
+    assert_eq!(result, (false, true));
+    // Without an alias, it can store the operation as it is
+    assert_eq!(edit(&|tx| tx.apply(comment(ROOT, "b"))), (true, false));
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// These are the examples in the specification
+#[test]
+fn encoding() {
+    let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    let session = "00000000000000000000000000000001";
+    let expected = format!("0101010301630174{:02x}{session}01", 16);
+    assert_eq!(hex(&connect(1, "t").encode(1)), expected);
+
+    let open = ClientMessage::Open {
+        path: "a".to_string(),
+        id: Some(id),
+        revision: 3,
+        hash: Some([7; 32]),
+    };
+    let expected = format!("0402016110{}0320{}", hex(id.as_bytes()), "07".repeat(32));
+    assert_eq!(hex(&open.encode(2)), expected);
+
+    let submit = ClientMessage::Submit {
+        channel: 1,
+        transactions: vec![0xAA, 0xBB],
+        places: vec![Place::Last, Place::First, Place::After(NodeId::new(5))],
+    };
+    assert_eq!(hex(&submit.encode(3)), "05030102aabb03000106");
+
+    let accepted = ServerMessage::Accepted {
+        count: 1,
+        rejected: Some("no".to_string()),
+    };
+    assert_eq!(hex(&accepted.encode(3)), "46030101026e6f");
+}
+
+#[test]
+fn messages_can_be_read_again() {
+    let id = Some(Uuid::from_u128(5));
+    let text = || "text".to_string();
+    let client = [
+        connect(1, "token"),
+        ClientMessage::List { path: text() },
+        ClientMessage::Create {
+            path: text(),
+            operations: vec![1],
+        },
+        ClientMessage::Open {
+            path: text(),
+            id,
+            revision: 1 << 40,
+            hash: Some([1; 32]),
+        },
+        ClientMessage::Open {
+            path: text(),
+            id: None,
+            revision: 0,
+            hash: None,
+        },
+        ClientMessage::Submit {
+            channel: 300,
+            transactions: vec![1, 2, 3],
+            places: vec![Place::After(NodeId::new(1 << 31))],
+        },
+        ClientMessage::Close { channel: 1 },
+    ];
+    for message in client {
+        let mut bytes = message.encode(1000);
+        let expected = (1000, Some(message));
+        assert_eq!(ClientMessage::decode(&bytes).unwrap(), expected);
+        // From a later version
+        bytes.push(1);
+        assert_eq!(ClientMessage::decode(&bytes).unwrap(), expected);
+    }
+
+    let entry = |is_directory| Entry {
+        name: text(),
+        is_directory,
+    };
+    let server = [
+        ServerMessage::Connected {
+            version: 1,
+            server: text(),
+            max_size: 1 << 20,
+            operations: vec![1, 300],
+        },
+        ServerMessage::Listing {
+            entries: vec![entry(true), entry(false)],
+        },
+        ServerMessage::Done,
+        ServerMessage::Opened {
+            channel: 1,
+            id,
+            start: 2,
+            current: 3,
+        },
+        ServerMessage::Appended {
+            channel: 1,
+            revision: 2,
+            hash: [3; 32],
+            operations: vec![4],
+        },
+        ServerMessage::Accepted {
+            count: 1,
+            rejected: None,
+        },
+        ServerMessage::Accepted {
+            count: 0,
+            rejected: Some(text()),
+        },
+        ServerMessage::Error(RemoteError {
+            code: ErrorCode::Version {
+                lowest: 2,
+                highest: 4,
+            },
+            text: text(),
+        }),
+        ServerMessage::Error(RemoteError {
+            code: ErrorCode::Other(1000),
+            text: text(),
+        }),
+    ];
+    for message in server {
+        let mut bytes = message.encode(0);
+        bytes.push(1);
+        let expected = (0, Some(message));
+        assert_eq!(ServerMessage::decode(&bytes).unwrap(), expected);
+    }
+    assert_eq!(ServerMessage::decode(&[100, 5]).unwrap(), (5, None));
+}

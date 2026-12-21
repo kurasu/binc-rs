@@ -13,5 +13,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 tokio-tungstenite = "0.30"
 
 [dev-dependencies]
+binc-conformance = { path = "../conformance" }
 binc-repo = { path = "../repo" }
 uuid = { version = "1.18.1", features = ["v4"] }

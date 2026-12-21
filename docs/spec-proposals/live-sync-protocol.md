@@ -21,6 +21,10 @@ application. The server decides the order of changes. The server's document is a
 - TCP: each message is preceded by its size as a varint. It has no encryption, so it is meant for the same
   machine or a trusted network.
 - Messages arrive in order, or the connection is lost.
+- WebSocket: the server sends a ping at least every 30 seconds, so a client can tell that the connection is lost when
+  nothing has arrived for 75 seconds. TCP connections should use keepalive.
+- WebSocket: browsers send the origin of the page. A server without a token should refuse unknown origins, or any web
+  page could use a server on the same computer.
 - The path in an address is percent-encoded UTF-8, without a query or fragment. In messages, it is plain UTF-8
   without the first slash. The server compares paths byte by byte, so a client should bring what a user types into
   Unicode normalization form C.
@@ -233,7 +237,7 @@ each connection.
   only `Add Node` and `Define … Name` create ids would prevent that, but it is too early to decide on one.
 - Uploading a file that is larger than the largest message.
 - Telling the user when a server lost confirmed changes, for example because of a restored backup.
-- Finding out quickly that a connection is dead. Browsers can't send WebSocket pings.
+- Finding out in a browser that a connection is dead. Pages can't see or send WebSocket pings.
 - Resuming a very long history without the old revisions.
 
 ## To be decided
@@ -259,3 +263,7 @@ And these came from the review of the first complete text:
    binc-rs has been using in its examples; it is not registered.
 10. **The list of known operations** in `Connected`.
 11. **A client gives up** on a document after failing twice.
+
+And this came from writing the server:
+
+12. **Pings, and the check of the origin**, under Transport.

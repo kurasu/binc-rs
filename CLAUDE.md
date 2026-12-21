@@ -10,14 +10,13 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | Crate | Path | What it is |
 |---|---|---|
 | `binc` | `binc/` | The library: format, document model, network protocol. Edition 2024. |
-| `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. Nothing uses it yet. |
-| `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`. Local files, and the old server protocol until phase 6. |
-| `cli` | `cli/` | `cli` binary: inspect files, and act as a toy server (TCP and WebSocket). Edition 2024. |
+| `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. WebSocket and TCP with the feature `transport`. |
+| `binc-server` | `server/` | The server: `binc-server <dir>`. |
+| `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`, for files and for documents on a server. |
+| `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. Also serves the old protocol. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `gui` | `gui/` | Lib `bincgui` + bins `binc-explorer`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
-
-`server/` is an empty, untracked leftover — ignore it.
 
 ## Core model (`binc/src`)
 
@@ -59,9 +58,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   ops round-trip as `UnknownOperation`. Known ops are parsed inside their size; extra bytes at the end
   are ignored, but kept by the journal. **Never allocate from a length in the
   input:** use `read_vec`, and no `with_capacity`.
-- `network_protocol.rs` — the old protocol, still used by the cli server and the apps until phase 6. `NetworkRequest`/`NetworkResponse` (Disconnect, ListFiles, CreateFile,
-  GetFileData{from}, AppendFile), binary-encoded with the same traits. `client.rs` — blocking TCP
-  `Client` (sends Disconnect on drop).
+- `network_protocol.rs` — the old protocol. Only `../binc-leptos` still uses it, through `binc ws-serve`; both go away
+  when that is ported.
 
 ### Adding or changing an operation
 
@@ -74,7 +72,8 @@ Java implementation — avoid unless asked.
 
 Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
-server's files are behind the `Storage` trait.
+server's files are behind the `Storage` trait. `frame.rs` and `transport.rs` carry messages, for the server and
+`binc-repo`; the latter is not built for wasm.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures
 and crashes. `cargo test` tries 100 seeds. After a change to the engines, `Replica` or `accept`, run 10000 (30 s),
@@ -90,26 +89,42 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
 this and `binc`'s types for nodes and operations, never `Document`. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
-`old_server.rs` is the client of the old protocol, driven by `DocHandle::poll`.
+`remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
+stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
+twice after a crash.
 
-## CLI / server (`cli/src`)
+## Server (`server/src`)
 
-`main.rs` (clap): `list`, `create-file`, `history`, `tree`, `validate`, `repair`, `serve <dir> <port>`,
-`ws-serve <dir> <port>`; `--remote host:port` runs list/create-file/tree/history against a server.
-`serve` is a raw TCP server speaking `network_protocol`.
-`ws-serve` carries the same messages in binary WebSocket frames (tungstenite). `store.rs` maps
-request paths onto a local directory, and only appends valid ops (unknown ones are stored as they are).
-Thread per connection.
+`lib.rs`: tokio tasks for the connections, and one thread with the engine for all documents. `storage.rs`: files, where
+an append is synced before anyone hears of it, and paths can't leave the directory. Without a token it only listens
+on this computer, and refuses web pages from elsewhere.
+
+`tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
+either:
 
 ```bash
-cargo run -p cli -- serve . 2525
+BINC_SECONDS=40 cargo test -p binc-server --test live server_is_killed -- --nocapture
+```
+
+```bash
+cargo run -p binc-server -- some/directory
+```
+
+## CLI (`cli/src`)
+
+`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `validate`, `repair`, `ws-serve`, `conformance`.
+Documents are paths or addresses; the token comes from `BINC_TOKEN`. `old_server.rs` and `store.rs` are for `ws-serve`.
+
+```bash
+cargo run -p binc-cli -- tree binc://localhost/name.binc
 ```
 
 ## GUI (`gui/src`)
 
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. `tree.rs` and `column.rs` are the two tree views, `history.rs` the journal view,
-`importer.rs` imports XML into a document. "Connect…" takes `host:port/path`. Bins live in `src/bin/`.
+`importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
+server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
 cargo run -p gui --bin binc-explorer
@@ -143,6 +158,10 @@ reader still agrees, and never `bless` changed results without the spec owner's 
 
 ```bash
 cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
+```
+
+```bash
+python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
 ```
 
 After changing a decoder, fuzz it (targets `journal`, `protocol` for the old protocol, and `sync`; needs nightly and `cargo-fuzz`):

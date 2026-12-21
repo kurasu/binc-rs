@@ -1,0 +1,345 @@
+//! Recorded messages between clients and a server. The format is described in `conformance/README.md`.
+
+use crate::{Result, parse_hex};
+use binc_protocol::frame;
+use binc_protocol::message::{Entry, ServerMessage};
+use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
+/// How the server has to be set up
+pub const TOKEN: &str = "secret";
+pub const MAX_MESSAGE: usize = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A client sends a message on the connection with this number
+    Send(u64, Vec<u8>),
+    /// The client on this connection gets a message
+    Receive(u64, Vec<u8>),
+    /// The server closes the connection
+    Closed(u64),
+}
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+#[derive(Debug, Default)]
+pub struct Exchange {
+    /// The files on the server before and after
+    pub before: Files,
+    pub after: Files,
+    pub steps: Vec<Step>,
+}
+
+impl Exchange {
+    pub fn parse(text: &str) -> Result<Exchange> {
+        let mut exchange = Exchange::default();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default().trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (first, rest) = line.split_once(' ').ok_or("a line with one word")?;
+            let (second, hex) = rest.split_once(' ').unwrap_or((rest, ""));
+            let bytes = parse_hex(hex)?;
+            match (first, second) {
+                ("file", path) => _ = exchange.before.insert(path.to_string(), bytes),
+                ("stored", path) => _ = exchange.after.insert(path.to_string(), bytes),
+                (n, ">") => exchange.steps.push(Step::Send(n.parse()?, bytes)),
+                (n, "<") => exchange.steps.push(Step::Receive(n.parse()?, bytes)),
+                (n, "closed") => exchange.steps.push(Step::Closed(n.parse()?)),
+                _ => return Err(format!("unknown line: {line}").into()),
+            }
+        }
+        Ok(exchange)
+    }
+}
+
+#[derive(Default)]
+struct Memory(Files);
+
+impl Storage for Memory {
+    fn list(&mut self, path: &str) -> io::Result<Vec<Entry>> {
+        let prefix = match path {
+            "" => String::new(),
+            path => format!("{path}/"),
+        };
+        let names = self.0.keys().filter_map(|p| p.strip_prefix(&prefix));
+        let entries = names.map(|name| match name.split_once('/') {
+            Some((directory, _)) => (directory.to_string(), true),
+            None => (name.to_string(), false),
+        });
+        let entries: BTreeSet<_> = entries.collect();
+        if entries.is_empty() && !path.is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let entries = entries.into_iter();
+        Ok(entries
+            .map(|(name, is_directory)| Entry { name, is_directory })
+            .collect())
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        if self.0.contains_key(path) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.0.insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+
+    fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let file = self.0.get(path).cloned();
+        file.ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let file = self.0.get_mut(path).ok_or(io::ErrorKind::NotFound)?;
+        file.extend(data);
+        Ok(())
+    }
+
+    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
+        let file = self.0.get_mut(path).ok_or(io::ErrorKind::NotFound)?;
+        file.truncate(usize::try_from(length).map_err(io::Error::other)?);
+        Ok(())
+    }
+}
+
+/// Let the server of binc-rs answer the messages of the clients. Returns everything that happens, and the
+/// files afterwards.
+pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
+    let storage = Memory(exchange.before.clone());
+    let mut server = Server::new(storage, "test", TOKEN, MAX_MESSAGE);
+    let mut connections: BTreeMap<u64, ConnectionId> = BTreeMap::new();
+    let mut steps = vec![];
+    for step in &exchange.steps {
+        let Step::Send(number, message) = step else {
+            continue;
+        };
+        steps.push(step.clone());
+        let id = *connections
+            .entry(*number)
+            .or_insert_with(|| server.connect());
+        for action in server.receive(id, message) {
+            let number = |id| {
+                connections
+                    .iter()
+                    .find(|(_, i)| **i == id)
+                    .map_or(0, |c| *c.0)
+            };
+            steps.push(match action {
+                Action::Send(id, message) => Step::Receive(number(id), message),
+                Action::Close(id) => Step::Closed(number(id)),
+            });
+        }
+    }
+    (steps, server.into_storage().0)
+}
+
+/// Write an exchange again, with the answers of binc-rs. The lines of the clients and comments stay.
+pub fn bless(text: &str) -> Result<String> {
+    let (steps, files) = answer(&Exchange::parse(text)?);
+    let mut answers = VecDeque::from(steps);
+    let mut result = String::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.splitn(3, ' ').collect();
+        let is_answer = matches!(words[..], [_, "<" | "closed", ..] | ["stored", ..]);
+        if is_answer && words[0] != "#" {
+            continue;
+        }
+        result += &format!("{line}\n");
+        if !matches!(words[..], [_, ">", _]) || words[0] == "#" {
+            continue;
+        }
+        answers.pop_front();
+        while let Some(answer) = answers.pop_front_if(|a| !matches!(a, Step::Send(..))) {
+            result += &match answer {
+                Step::Receive(number, message) => {
+                    let about = describe(&message)?;
+                    format!("{number} < {}  # {about}\n", hex(&message))
+                }
+                Step::Closed(number) | Step::Send(number, _) => format!("{number} closed\n"),
+            };
+        }
+    }
+    let mut result = result.trim_end().to_string() + "\n\n";
+    for (path, data) in files {
+        result += &format!("stored {path} {}\n", hex(&data));
+    }
+    Ok(result)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn describe(message: &[u8]) -> Result<String> {
+    Ok(match ServerMessage::decode(message)?.1 {
+        Some(ServerMessage::Connected { version, .. }) => format!("Connected, version {version}"),
+        Some(ServerMessage::Listing { entries }) => {
+            let names = entries.iter().map(|e| match e.is_directory {
+                true => format!("{}/", e.name),
+                false => e.name.clone(),
+            });
+            format!("Listing: {}", names.collect::<Vec<_>>().join(", "))
+        }
+        Some(ServerMessage::Done) => "Done".to_string(),
+        Some(ServerMessage::Opened {
+            channel,
+            start,
+            current,
+            ..
+        }) => format!("Opened, channel {channel}, from revision {start} of {current}"),
+        Some(ServerMessage::Appended {
+            channel, revision, ..
+        }) => format!("Appended on channel {channel}, up to revision {revision}"),
+        Some(ServerMessage::Accepted { count, rejected }) => match rejected {
+            Some(reason) => format!("Accepted {count}, then rejected one: {reason}"),
+            None => format!("Accepted {count}"),
+        },
+        Some(ServerMessage::Error(e)) => format!("Error: {}", e.text),
+        None => return Err("an unknown message".into()),
+    })
+}
+
+/// Whether a message is what is expected. What servers may choose is left out: their name, the list of operations
+/// that they know, and texts for users.
+fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
+    let simplify = |message: &[u8]| -> Result<_> {
+        let (request, message) = ServerMessage::decode(message)?;
+        let mut message = message.ok_or("an unknown message")?;
+        match &mut message {
+            ServerMessage::Connected {
+                server, operations, ..
+            } => {
+                server.clear();
+                operations.clear();
+            }
+            ServerMessage::Accepted { rejected, .. } => {
+                rejected.iter_mut().for_each(String::clear);
+            }
+            ServerMessage::Error(e) => e.text.clear(),
+            _ => {}
+        }
+        Ok((request, message))
+    };
+    Ok(simplify(actual)? == simplify(expected)?)
+}
+
+fn receive(connection: &mut TcpStream) -> Result<Option<Vec<u8>>> {
+    let mut decoder = frame::Decoder::new(1 << 24);
+    let mut byte = [0];
+    loop {
+        if let Some(message) = decoder.next_message()? {
+            return Ok(Some(message));
+        }
+        // One byte at a time, so that nothing of the next message is taken
+        if connection.read(&mut byte)? == 0 {
+            return Ok(None);
+        }
+        decoder.buffer().extend(byte);
+    }
+}
+
+/// Check a running server that clients reach by TCP, and that serves this directory. It needs the token `secret`, and
+/// a largest message of 1000 bytes. The files of the exchange must not exist, and are removed afterwards.
+pub fn check_server(exchange: &Exchange, address: SocketAddr, directory: &Path) -> Result<()> {
+    let paths = exchange.before.keys().chain(exchange.after.keys());
+    let files: BTreeSet<_> = paths.map(|path| directory.join(path)).collect();
+    if let Some(file) = files.iter().find(|f| f.exists()) {
+        return Err(format!("{} exists already", file.display()).into());
+    }
+    let result = run(exchange, address, directory);
+    for file in files {
+        let _ = fs::remove_file(&file);
+        if let Some(parent) = file.parent().filter(|p| *p != directory) {
+            // Only works if it is empty
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    result
+}
+
+fn run(exchange: &Exchange, address: SocketAddr, directory: &Path) -> Result<()> {
+    for (path, data) in &exchange.before {
+        let file = directory.join(path);
+        fs::create_dir_all(file.parent().ok_or("no directory")?)?;
+        fs::write(file, data)?;
+    }
+
+    let mut connections = BTreeMap::new();
+    for (i, step) in exchange.steps.iter().enumerate() {
+        let i = i + 1;
+        let (Step::Send(number, _) | Step::Receive(number, _) | Step::Closed(number)) = step;
+        if !connections.contains_key(number) {
+            let stream = TcpStream::connect(address)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            connections.insert(number, stream);
+        }
+        let connection = connections.get_mut(number).ok_or("no connection")?;
+        match step {
+            Step::Send(_, message) => connection.write_all(&frame::encode(message))?,
+            Step::Receive(_, expected) => {
+                let what = describe(expected)?;
+                let message = receive(connection).map_err(|e| format!("step {i}, {what}: {e}"))?;
+                let message = message.ok_or(format!("step {i}: closed instead of {what}"))?;
+                if !matches(&message, expected)? {
+                    let actual = describe(&message)?;
+                    return Err(format!("step {i}: {actual} instead of {what}").into());
+                }
+            }
+            Step::Closed(_) => {
+                if let Ok(Some(message)) = receive(connection) {
+                    let actual = describe(&message)?;
+                    return Err(format!("step {i}: {actual} instead of closing").into());
+                }
+            }
+        }
+    }
+    for (path, expected) in &exchange.after {
+        if fs::read(directory.join(path))? != *expected {
+            return Err(format!("{path} is different").into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{files, name};
+    use binc_protocol::message::ClientMessage;
+
+    #[test]
+    fn binc_rs_conforms() {
+        let files = files("exchange").unwrap();
+        assert!(!files.is_empty());
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let expected = Exchange::parse(&text).unwrap();
+            let (steps, after) = answer(&expected);
+            assert_eq!(steps, expected.steps, "{}", name(&file));
+            assert_eq!(after, expected.after, "{}", name(&file));
+            for step in &steps {
+                if let Step::Send(_, message) = step
+                    && let Ok((request, Some(decoded))) = ClientMessage::decode(message)
+                    // Nothing else is read if the version is not known
+                    && !matches!(&decoded, ClientMessage::Connect { versions: (2.., _), .. })
+                {
+                    let encoded = decoded.encode(request);
+                    assert!(
+                        message.starts_with(&encoded),
+                        "{}: {} is not {}",
+                        name(&file),
+                        hex(message),
+                        hex(&encoded)
+                    );
+                }
+            }
+        }
+    }
+}

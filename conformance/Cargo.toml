@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 binc = { path = "../binc" }
+binc-protocol = { path = "../protocol" }

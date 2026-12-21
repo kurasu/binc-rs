@@ -2,16 +2,17 @@
 
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
-use std::error::Error;
+use binc_conformance::exchange::{Exchange, bless as bless_exchange, check_server};
+use binc_conformance::{Result, files, name, parse_hex};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "Usage:
   binc-conformance check [--only <group>]... [--tree-only] [<command>...]
       Check an implementation, or binc-rs itself if there is no command
+  binc-conformance check-server <address> <directory>
+      Check a server for the live sync protocol. It has to be empty.
   binc-conformance bless
       Write the .binc files from the .hex files, and the expected results from binc-rs";
 
@@ -84,48 +85,14 @@ impl Implementation for External {
     }
 }
 
-fn vectors() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors")
-}
-
-/// All files with an extension, sorted by path
-fn files(extension: &str) -> Result<Vec<PathBuf>> {
-    let mut files = vec![];
-    for group in fs::read_dir(vectors())? {
-        let group = group?.path();
-        if group.is_dir() {
-            for file in fs::read_dir(group)? {
-                let file = file?.path();
-                if file.extension().is_some_and(|e| e == extension) {
-                    files.push(file);
-                }
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
-fn name(file: &Path) -> String {
-    let group = file.parent().and_then(Path::file_name).unwrap_or_default();
-    let stem = file.file_stem().unwrap_or_default();
-    format!("{}/{}", group.to_string_lossy(), stem.to_string_lossy())
-}
-
 /// The bytes in a .hex file. Everything from `#` to the end of a line is a comment.
 fn read_hex(file: &Path) -> Result<Vec<u8>> {
-    let mut digits = String::new();
-    for line in fs::read_to_string(file)?.lines() {
-        let code = line.split('#').next().unwrap_or_default();
-        digits.extend(code.split_whitespace());
-    }
-    if !digits.is_ascii() || !digits.len().is_multiple_of(2) {
-        return Err(format!("{}: not a whole number of bytes", file.display()).into());
-    }
-    (0..digits.len())
-        .step_by(2)
-        .map(|i| Ok(u8::from_str_radix(&digits[i..i + 2], 16)?))
-        .collect()
+    let text = fs::read_to_string(file)?;
+    let code = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or_default());
+    let code: Vec<&str> = code.collect();
+    parse_hex(&code.join(" ")).map_err(|e| format!("{}: {e}", file.display()).into())
 }
 
 fn compare(what: &str, actual: Result<String>, expected: &str) -> Option<String> {
@@ -183,6 +150,10 @@ fn bless() -> Result<()> {
         fs::write(file.with_extension("tree"), BincRs.tree(&file)?)?;
         fs::write(file.with_extension("info"), BincRs.info(&file)?)?;
     }
+    for file in files("exchange")? {
+        let text = fs::read_to_string(&file)?;
+        fs::write(&file, bless_exchange(&text)?)?;
+    }
     Ok(())
 }
 
@@ -190,6 +161,20 @@ fn run() -> Result<bool> {
     let mut args = std::env::args().skip(1).peekable();
     match args.next().as_deref() {
         Some("bless") => bless().map(|()| true),
+        Some("check-server") => {
+            let address = args.next().ok_or(USAGE)?.parse()?;
+            let directory = args.next().ok_or(USAGE)?;
+            let mut failed = 0;
+            for file in files("exchange")? {
+                let exchange = Exchange::parse(&fs::read_to_string(&file)?)?;
+                if let Err(e) = check_server(&exchange, address, Path::new(&directory)) {
+                    failed += 1;
+                    println!("FAILED {}\n  {e}", name(&file));
+                }
+            }
+            println!("{failed} failed");
+            Ok(failed == 0)
+        }
         Some("check") => {
             let mut groups = vec![];
             let mut tree_only = false;

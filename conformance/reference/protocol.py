@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Checks the recorded messages in vectors/protocol, without binc-rs.
+
+    protocol.py <file.exchange>...
+
+It decodes every message of the server as the protocol describes it, follows each open document from the
+`Appended` messages with the hash after each one, and compares the result with the file that is stored.
+"""
+
+import hashlib
+import sys
+
+from binc import HEADER, TRANSACTION, File, Reader
+
+
+def boolean(r):
+    value = r.bytes(1)[0]
+    assert value in (0, 1), "not a bool"
+    return bool(value)
+
+
+def varints(r):
+    return [r.varint() for _ in range(r.varint())]
+
+
+def data(r):
+    return r.bytes(r.varint())
+
+
+def optional(size):
+    def read(r):
+        value = data(r)
+        assert len(value) in (0, size), "wrong size"
+        return value
+
+    return read
+
+
+def entries(r):
+    return [(boolean(r), r.string()) for _ in range(r.varint())]
+
+
+number, string, uuid, digest = Reader.varint, Reader.string, optional(16), optional(32)
+CLIENT = {
+    1: ("Connect", number, number, string, string, uuid, number),
+    2: ("List", string),
+    3: ("Create", string, data),
+    4: ("Open", string, uuid, number, digest),
+    5: ("Submit", number, data, varints),
+    6: ("Close", number),
+}
+SERVER = {
+    65: ("Connected", number, string, number, varints),
+    66: ("Listing", entries),
+    67: ("Done",),
+    68: ("Opened", number, uuid, number, number),
+    69: ("Appended", number, number, digest, data),
+    70: ("Accepted", number, boolean, string),
+    71: ("Error", number, string),
+}
+CLOSING = {1, 2, 3, 4}
+
+
+def decode(types, message):
+    """Returns the name, the request id and the fields"""
+    r = Reader(message)
+    kind, request = r.varint(), r.varint()
+    if kind not in types:
+        return "unknown", request, []
+    name, *fields = types[kind]
+    return name, request, [field(r) for field in fields]
+
+
+def split(operations):
+    """Each operation as the bytes of its whole, and its number"""
+    r = Reader(operations)
+    while r.position < len(operations):
+        start = r.position
+        operation = r.varint(invert=0xFF)
+        content = Reader(data(r))
+        yield operation, operations[start : r.position], content
+
+
+class Copy:
+    """What a client has of a document"""
+
+    def __init__(self, operations):
+        self.operations = list(operations)
+        self.hash = hashlib.sha256(HEADER).digest()
+        for operation in self.operations:
+            self.add_hash(operation)
+
+    def add_hash(self, operation):
+        self.hash = hashlib.sha256(self.hash + operation).digest()
+
+    def append(self, operations):
+        for _, operation, _ in split(operations):
+            self.operations.append(operation)
+            self.add_hash(operation)
+
+
+def transactions(operations):
+    """The operations of each transaction, by its id"""
+    result = {}
+    for number, _, content in split(operations):
+        if number == TRANSACTION:
+            content.varint()
+            current = result.setdefault(data(content), [])
+        else:
+            current.append(number)
+    return result
+
+
+def check(path):
+    before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
+    submitted, appended, ended = {}, {}, set()
+    for line in open(path, encoding="utf-8"):
+        words = line.split("#")[0].split()
+        if not words:
+            continue
+        first, second, *rest = words
+        content = bytes.fromhex("".join(rest))
+        if first in ("file", "stored"):
+            (before if first == "file" else after)[second] = content
+        elif second == ">":
+            assert first not in ended, "a message after the end"
+            try:
+                name, request, fields = decode(CLIENT, content)
+            except Exception:
+                name, request, fields = "malformed", 0, []
+            requests[first, request] = name, fields
+        elif second == "closed":
+            assert last[first][0] == "Error" and last[first][2][0] in CLOSING, "closed without a reason"
+            ended.add(first)
+        else:
+            name, request, fields = last[first] = decode(SERVER, content)
+            asked = requests.get((first, request), ("", []))
+            if name == "Opened":
+                channel, _, start, current = fields
+                file = asked[1][0]
+                known = documents.get(file, before.get(file))
+                stored = [o for _, o, _ in split(File(known).data[8 : File(known).length])]
+                copy = copies[first, channel] = Copy(stored[:start])
+                assert start in (0, asked[1][2]), "an unexpected start"
+                assert start == 0 or copy.hash == asked[1][3], "a start with another hash"
+                assert current == len(stored), "wrong current revision"
+                copy.file = file
+            elif name == "Appended":
+                channel, revision, expected, operations = fields
+                copy = copies[first, channel]
+                copy.append(operations)
+                assert len(copy.operations) == revision, "wrong revision"
+                assert copy.hash == expected, "wrong hash"
+                documents[copy.file] = HEADER + b"".join(copy.operations)
+                appended.update(transactions(operations))
+            elif name == "Accepted":
+                assert asked[0] == "Submit"
+                sent = list(transactions(asked[1][1]).items())
+                count, rejected, _ = fields
+                assert rejected == (count < len(sent)), "nothing about some transactions"
+                for i, (identity, operations) in enumerate(sent):
+                    same = appended.get(identity) == operations
+                    assert same == (i < count), "accepted, but not appended, or the other way round"
+            elif name == "Listing":
+                assert asked[0] == "List"
+            elif name == "Done":
+                assert asked[0] in ("Create", "Close")
+                if asked[0] == "Create":
+                    documents[asked[1][0]] = HEADER + asked[1][1]
+    for file, content in after.items():
+        assert content == documents.get(file, before.get(file)), "not what the clients have"
+        if file in documents:
+            assert File(content).problem == "none", "the stored file has a problem"
+    assert set(before) | set(documents) == set(after), "other files are stored"
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    for path in sys.argv[1:]:
+        try:
+            check(path)
+        except Exception as e:
+            raise SystemExit(f"{path}: {type(e).__name__}: {e}")
+    print(f"{len(sys.argv) - 1} passed")
+
+
+if __name__ == "__main__":
+    main()

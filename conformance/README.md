@@ -80,6 +80,33 @@ The problem is the first of these that applies:
 | `torn` | The file ends in the middle of an operation or a transaction | Everything before that operation or transaction |
 | `none` | | Everything |
 
+## The protocol
+
+`vectors/protocol` has recorded messages of the [live sync protocol](../docs/spec-proposals/live-sync-protocol.md)
+between clients and a server. Each `.exchange` file is text, where `#` starts a comment:
+
+| Line | Meaning |
+|---|---|
+| `file <path> <bytes>` | A file on the server before |
+| `<n> > <message>` | A client sends a message on connection n |
+| `<n> < <message>` | The client on connection n gets a message |
+| `<n> closed` | The server closes connection n |
+| `stored <path> <bytes>` | A file on the server afterwards. There are no others. |
+
+Bytes are in hexadecimal. A connection starts with its first line. Lines of the same connection are in order.
+Between connections, only this order matters: a client sends a message after everything above it has arrived.
+
+The server has the token `secret`, and its largest message has 1000 bytes. These may differ from the recording:
+the name of the server, the list of operations it knows, and the texts of errors and of rejected transactions.
+
+To test a server, start it with an empty directory. Clients have to reach it by TCP:
+
+```bash
+cargo run -p binc-conformance -- check-server 127.0.0.1:2526 /path/of/the/directory
+```
+
+`cargo test` does that with `binc-server`. To test a client's decoder, `reference/protocol.py` shows what to check.
+
 ## Running the tests
 
 It is easy to write a test that reads the files and compares the text. There is also a program that
@@ -106,6 +133,13 @@ out `info` and `copy`. Without a command, it tests binc-rs, which `cargo test` d
 from the specification and the proposals, independently of binc-rs. As long as both give the same results,
 the expected results don't just repeat a mistake in one of them.
 
+`reference/protocol.py` does the same for the protocol: it decodes the recorded messages, follows the documents, and
+compares the hashes and the stored files.
+
+```bash
+python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
+```
+
 ## Adding a case
 
 1. Write a `.hex` file.
@@ -116,5 +150,7 @@ the expected results don't just repeat a mistake in one of them.
    ```
 3. Check that the reference reader agrees, with the command above.
 
-A change to an existing `.tree` or `.info` file means that files are read differently than before. That
+For the protocol, write the `file` and `>` lines of an `.exchange` file. `bless` adds the others.
+
+A change to an existing `.tree`, `.info` or `.exchange` file means that something works differently than before. That
 needs a decision by the spec owner.

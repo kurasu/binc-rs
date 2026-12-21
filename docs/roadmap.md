@@ -118,7 +118,8 @@ presence do not.
 
 The draft is in [spec-proposals/live-sync-protocol.md](spec-proposals/live-sync-protocol.md). It will
 come with **protocol test vectors**: recorded message exchanges and the
-expected resulting journals, so that other implementations can check themselves (phase 6).
+expected resulting journals, so that other implementations can check themselves. They are in
+[`conformance/`](../conformance/README.md#the-protocol).
 
 ## 6. Design decisions (binc-rs and framework)
 
@@ -227,8 +228,8 @@ user of `binc-repo` on wasm.
 | `binc-explorer` | Generic editor and developer tool. | `binc-repo` |
 | `examples/notes`, `examples/issues` | Example apps written only against `binc-repo`. | `binc-repo` |
 
-The old `binc/src/client.rs`, `network_protocol.rs` and the `cli` server go away at the end of
-phase 6.
+The web client still uses the old protocol, so `network_protocol.rs` and `binc ws-serve` stay until it has been
+moved to the new one.
 
 ## 8. Phases and exit criteria
 
@@ -243,7 +244,7 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **3. Conformance suite v0** | Test files with the expected tree in a canonical text dump, in [`conformance/`](../conformance/README.md): v1 files (one of them written by the Java implementation), invalid operations, transactions, and later extensions; an independent reference reader in Python; a runner for any implementation. **Done 2026-12-21.** | binc-rs, the Python reader and, for v1, the Java implementation pass; the dump format and vectors are documented. Where they live (spec repo or here) is the spec owner's choice. |
 | **4. Protocol and sync engine** | `binc-protocol`; the sans-IO engine (D2, D3, D7); deterministic simulator: seeded, simulated clock, latency, reordering, disconnects, conflicting edits, name races, lost replies. **Done 2026-12-21,** not used by the apps and the server yet. | 10k seeded runs with 8 clients converge to the server's state; every failure reproduces from its seed. |
 | **5. `binc-repo`, local backend** | `Repo`/`DocHandle` over files; port the explorer and the example apps to it, with no direct `Document` use. **Done 2026-12-21.** Documents on a server still use the old protocol. | All three apps run on the repo API only. |
-| **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
+| **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 
 ## 9. The explorer and the example apps

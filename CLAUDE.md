@@ -93,6 +93,12 @@ to `main`.
 web client: don't add native-only dependencies to `binc` without gating them on
 `cfg(not(target_arch = "wasm32"))`.
 
+## Plans
+
+`docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+`binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
+ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
+
 ## Conventions and gotchas
 
 - Development happens on `next`; `main` is the PR target.

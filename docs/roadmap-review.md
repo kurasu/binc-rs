@@ -2,6 +2,9 @@
 
 Reviewed Dec 2026 against the code on `next` (4976b34).
 
+> **Status:** this review covers roadmap revision 1. Its findings are incorporated into revision 2;
+> [roadmap.md, section 10](roadmap.md) maps each one to its resolution. Kept as the rationale for those changes.
+
 ## Verdict
 
 The overall direction holds up: a server-ordered log, a single owner task (actor) per document,

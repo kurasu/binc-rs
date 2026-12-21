@@ -319,6 +319,12 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 
 ## 11. Open questions for the spec owner
 
+- **24-bit integers.** binc-rs writes `SET_UINT24` and `SET_INT24` values with a length prefix (4 bytes
+  for 3 bytes of data), unlike the other fixed-width integers. Keep that layout, or drop the prefix
+  before these ops are proposed?
+- **Trailing bytes (SP3).** A reader skips fields it doesn't know in a known op. Should it also keep
+  them, so that an older tool can rewrite a newer file without losing data? binc-rs currently drops
+  them.
 - **Dense ids in other readers.** Does the Java implementation, or any reader, index nodes by id in
   an array? Leases make ids sparse (SP5).
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the

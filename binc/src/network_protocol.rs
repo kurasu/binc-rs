@@ -103,7 +103,7 @@ impl NetworkRequest {
                 from: from_revision,
                 path,
             } => {
-                w.write_length_vlq(*from_revision)?;
+                w.write_varint(*from_revision)?;
                 w.write_string(path)?;
             }
             NetworkRequest::CreateFile { path } => {
@@ -115,8 +115,8 @@ impl NetworkRequest {
                 path,
                 data,
             } => {
-                w.write_length_vlq(*from_revision)?;
-                w.write_length_vlq(*to_revision)?;
+                w.write_varint(*from_revision)?;
+                w.write_varint(*to_revision)?;
                 w.write_string(path)?;
                 w.write_bytes(data)?;
             }
@@ -139,8 +139,8 @@ impl NetworkResponse {
         let message_id = r.read_u8()?;
         match message_id {
             LIST_FILES => {
-                let length = r.read_length()? as usize;
-                let mut files = Vec::with_capacity(length);
+                let length = r.read_length()?;
+                let mut files = Vec::new(); // the length is untrusted, so don't reserve
                 for _ in 0..length {
                     files.push(match r.read_u8() {
                         Ok(0u8) => RemotePath::Directory(r.read_string()?),
@@ -222,8 +222,8 @@ impl NetworkResponse {
                 to: to_revision,
                 data,
             } => {
-                w.write_length_vlq(*from_revision)?;
-                w.write_length_vlq(*to_revision)?;
+                w.write_varint(*from_revision)?;
+                w.write_varint(*to_revision)?;
                 w.write_bytes(data)
             }
             NetworkResponse::CreateFile { result } => {

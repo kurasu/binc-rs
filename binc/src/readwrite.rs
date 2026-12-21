@@ -55,58 +55,12 @@ pub trait WriteExt: Write {
 
     /// Write a variable length integer value to the stream.
     fn write_length(&mut self, value: usize) -> io::Result<()> {
-        if value > usize::MAX {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "Value would extend native range",
-            ));
-        }
         self.write_varint(value as u64)
     }
 
     /// Write a variable length integer value to the stream. This version xor flips the bytes.
     fn write_length_flipped(&mut self, value: usize) -> io::Result<()> {
-        if value > usize::MAX {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "Value would extend native range",
-            ));
-        }
         self.write_varint_flipped(value as u64)
-    }
-
-    /// Write a variable length integer value to the stream.
-    fn write_length_vlq(&mut self, value: u64) -> io::Result<()> {
-        let mut wrote = false;
-        for i in 1..=9 {
-            let x = (value >> (7 * (10 - i))) & 0x7f;
-            if wrote || x != 0 {
-                let r = self.write_u8((x | 0x80) as u8);
-                if r.is_err() {
-                    return r;
-                }
-
-                wrote = true;
-            }
-        }
-        self.write_u8((value & 0x7f) as u8)
-    }
-
-    /// Write a variable length integer value to the stream. This version xor flips the bytes.
-    fn write_length_flipped_vlq(&mut self, value: u64) -> io::Result<()> {
-        let mut wrote = false;
-        for i in 1..=9 {
-            let x = (value >> (7 * (10 - i))) & 0x7f;
-            if wrote || x != 0 {
-                let r = self.write_u8((x | 0x80) as u8 ^ 0xFF);
-                if r.is_err() {
-                    return r;
-                }
-
-                wrote = true;
-            }
-        }
-        self.write_u8((value & 0x7f) as u8 ^ 0xFF)
     }
 
     fn write_varint(&mut self, value: u64) -> io::Result<()> {
@@ -157,7 +111,7 @@ pub trait WriteExt: Write {
             self.write_u8(254 ^ 0xFF)?;
             self.write_u32(value as u32 ^ 0xFFFFFFFF)?
         } else {
-            self.write_u8(255 ^ 0xFF)?;
+            self.write_u8(0)?; // 255 flipped
             self.write_u64(value ^ 0xFFFFFFFFFFFFFFFF)?
         }
         Ok(())
@@ -327,45 +281,6 @@ pub trait ReadExt: Read {
         }
     }
 
-    fn read_length_vlq(&mut self) -> io::Result<u64> {
-        let mut value: u64 = 0;
-        loop {
-            let x = self.read_u8()?;
-            value = value | u64::from(x & 0x7f);
-            if x & 0x80 == 0 {
-                return Ok(value);
-            }
-            if value & 0xFE00000000000000 != 0 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Value would extend 64-bit range",
-                ));
-            }
-
-            value = value << 7
-        }
-    }
-
-    /// Read a variable length integer value from the stream. This version xor flips the bytes.
-    fn read_length_u64_flipped(&mut self) -> io::Result<u64> {
-        let mut value: u64 = 0;
-        loop {
-            let x = self.read_u8()? ^ 0xFF;
-            value = value | u64::from(x & 0x7f);
-            if x & 0x80 == 0 {
-                return Ok(value);
-            }
-            if value & 0xFE00000000000000 != 0 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Value would extend 64-bit range",
-                ));
-            }
-
-            value = value << 7
-        }
-    }
-
     fn read_varint(&mut self) -> io::Result<u64> {
         const T1: u8 = 204;
         const T11: u8 = T1 + 1;
@@ -438,15 +353,25 @@ pub trait ReadExt: Read {
         }
     }
 
+    /// Read exactly `length` bytes. The length usually comes from the input and can't be trusted, so
+    /// memory is only allocated for bytes that actually arrive.
+    fn read_vec(&mut self, length: usize) -> io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        Read::take(&mut *self, length as u64).read_to_end(&mut buf)?;
+        if buf.len() < length {
+            return Err(Error::from(ErrorKind::UnexpectedEof));
+        }
+        Ok(buf)
+    }
+
     fn read_string(&mut self) -> io::Result<String> {
-        let length = self.read_length()? as usize;
-        let mut buf = vec![0; length];
-        self.read_exact(&mut buf)?;
+        let length = self.read_length()?;
+        let buf = self.read_vec(length)?;
         String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     fn read_id(&mut self) -> io::Result<NodeId> {
-        self.read_length().map(|id| NodeId { id: id as usize })
+        self.read_length().map(|id| NodeId { id })
     }
 
     fn read_uuid(&mut self) -> io::Result<Uuid> {
@@ -456,8 +381,8 @@ pub trait ReadExt: Read {
     }
 
     fn read_uuid_array(&mut self) -> io::Result<Vec<Uuid>> {
-        let length = self.read_length()? as usize;
-        let mut uuids = Vec::with_capacity(length);
+        let length = self.read_length()?;
+        let mut uuids = Vec::new(); // the length is untrusted, so don't reserve
         for _ in 0..length {
             uuids.push(self.read_uuid()?);
         }
@@ -465,8 +390,8 @@ pub trait ReadExt: Read {
     }
 
     fn read_string_array(&mut self) -> io::Result<Vec<String>> {
-        let length = self.read_length()? as usize;
-        let mut strings = Vec::with_capacity(length);
+        let length = self.read_length()?;
+        let mut strings = Vec::new(); // the length is untrusted, so don't reserve
         for _ in 0..length {
             strings.push(self.read_string()?);
         }
@@ -480,10 +405,8 @@ pub trait ReadExt: Read {
     }
 
     fn read_bytes(&mut self) -> io::Result<Vec<u8>> {
-        let length = self.read_length()? as usize;
-        let mut buf = vec![0; length];
-        self.read_exact(&mut buf)?;
-        Ok(buf)
+        let length = self.read_length()?;
+        self.read_vec(length)
     }
 }
 
@@ -505,7 +428,7 @@ mod tests {
         buffer.write_i32(-123456789).unwrap();
         buffer.write_u64(1234567890123456789).unwrap();
         buffer.write_i64(-1234567890123456789).unwrap();
-        buffer.write_f32(3.14).unwrap();
+        buffer.write_f32(1.25).unwrap();
         buffer.write_f64(std::f64::consts::PI).unwrap();
         buffer.write_bool(true).unwrap();
         buffer.write_bool(false).unwrap();
@@ -518,10 +441,10 @@ mod tests {
         assert_eq!(cursor.read_i32().unwrap(), -123456789);
         assert_eq!(cursor.read_u64().unwrap(), 1234567890123456789);
         assert_eq!(cursor.read_i64().unwrap(), -1234567890123456789);
-        assert!((cursor.read_f32().unwrap() - 3.14).abs() < f32::EPSILON);
+        assert!((cursor.read_f32().unwrap() - 1.25).abs() < f32::EPSILON);
         assert!((cursor.read_f64().unwrap() - std::f64::consts::PI).abs() < f64::EPSILON);
-        assert_eq!(cursor.read_bool().unwrap(), true);
-        assert_eq!(cursor.read_bool().unwrap(), false);
+        assert!(cursor.read_bool().unwrap());
+        assert!(!cursor.read_bool().unwrap());
     }
 
     #[test]
@@ -532,6 +455,18 @@ mod tests {
         // Read
         let mut cursor = &buffer[..];
         assert_eq!(cursor.read_string().unwrap(), "hello");
+    }
+
+    #[test]
+    fn test_huge_length_is_an_error() {
+        let mut w: Vec<u8> = Vec::new();
+        w.write_varint(u64::MAX).unwrap();
+        w.write_all(b"abc").unwrap();
+
+        assert!(w.as_slice().read_string().is_err());
+        assert!(w.as_slice().read_bytes().is_err());
+        assert!(w.as_slice().read_uuid_array().is_err());
+        assert!(w.as_slice().read_string_array().is_err());
     }
 
     #[test]
@@ -573,16 +508,6 @@ mod tests {
             let mut r = w.as_slice();
             assert_eq!(value, r.read_length().unwrap());
         }
-    }
-
-    fn test_length_128() {
-        let bytes = [0x81u8, 0];
-        assert_eq!(128, bytes.as_slice().read_length().unwrap());
-    }
-
-    fn test_length_flipped_128() {
-        let bytes = [0x7eu8, 0xffu8];
-        assert_eq!(128, bytes.as_slice().read_length_flipped().unwrap());
     }
 
     #[test]
@@ -730,7 +655,7 @@ mod tests {
             assert_eq!(value, r.read_varint().expect("Could not read varint"));
         }
 
-        for value in 0..200000 as u64 {
+        for value in 0..200000_u64 {
             w.clear();
             w.write_varint(value).unwrap();
 
@@ -760,7 +685,7 @@ mod tests {
             let mut w: Vec<u8> = Vec::new();
             w.write_varint(value).unwrap();
 
-            let mut r = w.as_slice();
+            let r = w.as_slice();
             assert_eq!(size, r.len(), "Size of varint {} is not {}", value, size);
         }
     }

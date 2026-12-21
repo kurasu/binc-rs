@@ -1,4 +1,4 @@
-use crate::importer::{Import, Importer, IMPORTERS};
+use crate::importer::{IMPORTERS, Import, Importer};
 use crate::persistent_client::PersistentClient;
 use binc::changes::Changes;
 use binc::document::Document;
@@ -7,7 +7,7 @@ use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::Operation;
 use eframe::egui;
-use eframe::egui::{Id, Modal, Sense, Ui, Widget};
+use eframe::egui::{Id, Modal, Ui};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
@@ -111,7 +111,7 @@ impl Application {
             self.client = Some(client);
             self.document = document;
         } else if let Err(error) = result {
-            let text = format!("Failed to connect to host\n\n{}", error.to_string());
+            let text = format!("Failed to connect to host\n\n{}", error);
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
                 .set_title("Error")
@@ -131,12 +131,8 @@ impl Application {
         if let Some(client) = &mut self.client {
             let result = client.check_for_updates(&mut self.document);
 
-            if result.is_err() {
-                let text = format!(
-                    "Failed to check for updates\n\n{}",
-                    result.unwrap_err().to_string()
-                );
-                log::error!("{}", text);
+            if let Err(error) = result {
+                log::error!("Failed to check for updates\n\n{}", error);
             }
         }
 
@@ -182,6 +178,12 @@ impl Application {
     }
 }
 
+impl Default for Application {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Application {
     pub fn new() -> Application {
         Application {
@@ -222,7 +224,7 @@ impl Application {
         let c1 = Operation::AddNode {
             id: child_id,
             node_type: 0,
-            parent: parent_id.clone(),
+            parent: *parent_id,
             index_in_parent: insertion_index,
         };
         self.document.add_and_apply(c1);
@@ -230,17 +232,15 @@ impl Application {
 
     pub fn move_node(&mut self, node_id: &NodeId, new_parent_id: &NodeId, insertion_index: usize) {
         let c = Operation::MoveNode {
-            id: node_id.clone(),
-            new_parent: new_parent_id.clone(),
+            id: *node_id,
+            new_parent: *new_parent_id,
             index_in_new_parent: insertion_index,
         };
         self.document.add_and_apply(c);
     }
 
     pub fn remove_node(&mut self, node_id: &NodeId) {
-        let c = Operation::RemoveNode {
-            id: node_id.clone(),
-        };
+        let c = Operation::RemoveNode { id: *node_id };
         self.document.add_and_apply(c);
         self.select_node(NodeId::NO_NODE);
         if !self.node_exists(self.ui.root) {
@@ -343,26 +343,26 @@ impl Application {
     }
 
     fn get_next_in_tree(&self, node_id: NodeId) -> Option<NodeId> {
-        if node_id.exists() {
-            if let Some(node) = self.get(node_id) {
-                if self.is_node_expanded(node_id) && !node.children.is_empty() {
-                    return self.get_first_child(node_id);
-                } else {
-                    return self.get_next_tail(node_id);
-                }
+        if node_id.exists()
+            && let Some(node) = self.get(node_id)
+        {
+            if self.is_node_expanded(node_id) && !node.children.is_empty() {
+                return self.get_first_child(node_id);
+            } else {
+                return self.get_next_tail(node_id);
             }
         }
         None
     }
 
     fn get_next_tail(&self, node_id: NodeId) -> Option<NodeId> {
-        if node_id.exists() {
-            if let Some(node) = self.get(node_id) {
-                if let Some(sibling) = self.get_next_sibling(node_id) {
-                    return Some(sibling);
-                } else if node.parent.exists() {
-                    return self.get_next_tail(node.parent);
-                }
+        if node_id.exists()
+            && let Some(node) = self.get(node_id)
+        {
+            if let Some(sibling) = self.get_next_sibling(node_id) {
+                return Some(sibling);
+            } else if node.parent.exists() {
+                return self.get_next_tail(node.parent);
             }
         }
         None
@@ -403,48 +403,47 @@ impl Application {
     }
 
     pub fn get_parent(&self, node_id: NodeId) -> Option<NodeId> {
-        if let Some(node) = self.get(node_id) {
-            if node.parent.exists() {
-                return Some(node.parent);
-            }
+        if let Some(node) = self.get(node_id)
+            && node.parent.exists()
+        {
+            return Some(node.parent);
         }
         None
     }
 
     pub fn select_parent(&mut self) {
         let selected_node = self.ui.selected_node;
-        if selected_node.exists() {
-            if let Some(node) = self.document.nodes.get(selected_node) {
-                if node.parent.exists() {
-                    self.select_node(node.parent);
-                }
-            }
+        if selected_node.exists()
+            && let Some(node) = self.document.nodes.get(selected_node)
+            && node.parent.exists()
+        {
+            self.select_node(node.parent);
         }
     }
 
     pub fn select_first_child(&mut self) {
         let selected_node = self.ui.selected_node;
-        if selected_node.exists() {
-            if let Some(first_child) = self.get_first_child(selected_node) {
-                self.select_node(first_child);
-            }
+        if selected_node.exists()
+            && let Some(first_child) = self.get_first_child(selected_node)
+        {
+            self.select_node(first_child);
         }
     }
 
     pub fn get_first_child(&self, node_id: NodeId) -> Option<NodeId> {
-        if let Some(node) = self.get(node_id) {
-            if !node.children.is_empty() {
-                return Some(node.children[0]);
-            }
+        if let Some(node) = self.get(node_id)
+            && !node.children.is_empty()
+        {
+            return Some(node.children[0]);
         }
         None
     }
 
     pub fn get_last_child(&self, node_id: NodeId) -> Option<NodeId> {
-        if let Some(node) = self.get(node_id) {
-            if !node.children.is_empty() {
-                return Some(node.children[node.children.len() - 1]);
-            }
+        if let Some(node) = self.get(node_id)
+            && !node.children.is_empty()
+        {
+            return Some(node.children[node.children.len() - 1]);
         }
         None
     }
@@ -504,10 +503,16 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
                 .button_with_enable("Save", can_save(&app.document))
                 .clicked()
             {
-                save_document(&mut app.document, app.document_path.clone());
+                show_error(
+                    save_document(&mut app.document, app.document_path.clone()),
+                    "Failed to save document",
+                );
             }
             if ui.button("Save as…").clicked() {
-                save_document(&mut app.document, None);
+                show_error(
+                    save_document(&mut app.document, None),
+                    "Failed to save document",
+                );
             }
 
             ui.separator();
@@ -580,7 +585,7 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
 
 pub fn show_error<T>(result: io::Result<T>, description: &str) {
     if let Err(error) = result {
-        let text = format!("{}\n\n{}", description.to_string(), error.to_string());
+        let text = format!("{}\n\n{}", description, error);
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Error")

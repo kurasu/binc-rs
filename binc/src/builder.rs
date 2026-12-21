@@ -64,17 +64,15 @@ impl NodeBuilder for Document {
     }
 
     fn set_node_type(&mut self, node_id: NodeId, type_name: &str) {
-        let t = self.nodes.type_names.get_index(type_name);
-
-        let t = if t.is_none() {
+        let t = if let Some(id) = self.nodes.type_names.get_index(type_name) {
+            id
+        } else {
             let new_id = self.nodes.type_names.len();
             self.add_and_apply(Operation::DefineTypeName {
                 id: new_id,
                 name: type_name.to_string(),
             });
             new_id
-        } else {
-            t.unwrap()
         };
 
         self.add_and_apply(Operation::SetType {
@@ -84,17 +82,15 @@ impl NodeBuilder for Document {
     }
 
     fn set_node_attribute_s(&mut self, node_id: NodeId, attribute: &str, name: &str) {
-        let attr = self.nodes.attribute_names.get_index(attribute);
-
-        let attr = if attr.is_none() {
+        let attr = if let Some(id) = self.nodes.attribute_names.get_index(attribute) {
+            id
+        } else {
             let new_id = self.nodes.attribute_names.len();
             self.add_and_apply(Operation::DefineAttributeName {
                 id: new_id,
                 name: attribute.to_string(),
             });
             new_id
-        } else {
-            attr.unwrap()
         };
 
         self.add_and_apply(Operation::SetAttribute {
@@ -105,17 +101,15 @@ impl NodeBuilder for Document {
     }
 
     fn set_node_tag(&mut self, node_id: NodeId, tag: &str) {
-        let t = self.nodes.tag_names.get_index(tag);
-
-        let t = if t.is_none() {
+        let t = if let Some(id) = self.nodes.tag_names.get_index(tag) {
+            id
+        } else {
             let new_id = self.nodes.tag_names.len();
             self.add_and_apply(Operation::DefineTagName {
                 id: new_id,
                 name: tag.to_string(),
             });
             new_id
-        } else {
-            t.unwrap()
         };
 
         self.add_and_apply(Operation::SetTag {

@@ -53,10 +53,7 @@ impl Changes {
     }
 
     pub fn set_type(&mut self, node: NodeId, type_id: usize) -> &mut Self {
-        self.operations.push(Operation::SetType {
-            node,
-            type_id: type_id,
-        });
+        self.operations.push(Operation::SetType { node, type_id });
         self
     }
 
@@ -94,14 +91,11 @@ impl Changes {
     fn get_or_add_attribute_id(&mut self, attribute_name: &str) -> usize {
         let mut next_id = 0;
         for c in &self.operations {
-            match c {
-                Operation::DefineAttributeName { id, name } => {
-                    if attribute_name == name {
-                        return *id;
-                    }
-                    next_id = *id + 1;
+            if let Operation::DefineAttributeName { id, name } = c {
+                if attribute_name == name {
+                    return *id;
                 }
-                _ => {}
+                next_id = *id + 1;
             }
         }
 
@@ -115,14 +109,11 @@ impl Changes {
     fn get_or_add_type_id(&mut self, type_name: &str) -> usize {
         let mut next_id = 0;
         for c in &self.operations {
-            match c {
-                Operation::DefineTypeName { id, name } => {
-                    if type_name == name {
-                        return *id;
-                    }
-                    next_id = *id + 1;
+            if let Operation::DefineTypeName { id, name } = c {
+                if type_name == name {
+                    return *id;
                 }
-                _ => {}
+                next_id = *id + 1;
             }
         }
 

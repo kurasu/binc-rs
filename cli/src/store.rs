@@ -16,7 +16,7 @@ impl Store {
     }
 
     fn translate_path(&self, path: &str) -> String {
-        self.root_dir.clone() + "/" + &path
+        self.root_dir.clone() + "/" + path
     }
 
     pub fn list_files(&self, path: String) -> io::Result<Vec<RemotePath>> {
@@ -62,12 +62,8 @@ impl Store {
 
         let mut data = vec![0; 0];
 
-        let mut index = 0;
-        for change in &repo.operations {
-            if index >= from {
-                change.write(&mut data)?;
-            }
-            index += 1;
+        for change in &repo.operations[from as usize..] {
+            change.write(&mut data)?;
         }
 
         Ok((from, to, data))
@@ -97,7 +93,7 @@ impl Store {
         }
 
         let mut file = OpenOptions::new().append(true).open(fs_path)?;
-        file.write(&data)?;
+        file.write_all(&data)?;
 
         Ok(())
     }

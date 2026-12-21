@@ -1,0 +1,29 @@
+[package]
+name = "binc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+binc = { path = "../binc" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzzing needs a nightly compiler, so this is kept out of the main workspace
+[workspace]

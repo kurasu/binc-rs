@@ -109,11 +109,9 @@ fn main() -> io::Result<()> {
             println!("Listing changes for store {}", store);
 
             let repo = Journal::read(&mut std::fs::File::open(store)?)?;
-            let mut index = 1;
 
-            for c in &repo.operations {
-                println!("{}: {}", index, c);
-                index += 1;
+            for (index, c) in repo.operations.iter().enumerate() {
+                println!("{}: {}", index + 1, c);
             }
 
             Ok(())
@@ -184,7 +182,7 @@ fn print_tree(document: &Document, id: NodeId, depth: i32, index_in_parent: usiz
         }
 
         print!("{}", label);
-        if node.attributes.len() > 0 {
+        if !node.attributes.is_empty() {
             print!(" (");
             let mut first = true;
             node.attributes.iter().for_each(|a| {
@@ -198,10 +196,8 @@ fn print_tree(document: &Document, id: NodeId, depth: i32, index_in_parent: usiz
         }
         println!();
 
-        let mut index = 0;
-        for child_id in children {
-            print_tree(document, child_id.clone(), depth + 1, index);
-            index += 1;
+        for (index, child_id) in children.iter().enumerate() {
+            print_tree(document, *child_id, depth + 1, index);
         }
     }
 }

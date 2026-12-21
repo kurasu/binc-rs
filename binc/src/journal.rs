@@ -5,6 +5,7 @@ use io::Write;
 use std::io;
 use std::io::Read;
 
+#[derive(Default)]
 pub struct Journal {
     pub operations: Vec<Operation>,
 }
@@ -22,9 +23,7 @@ impl Journal {
     pub const CONTAINER_VERSION: u32 = 1;
 
     pub fn new() -> Journal {
-        Journal {
-            operations: Vec::new(),
-        }
+        Journal::default()
     }
 
     pub fn add_operation(&mut self, change: Operation) {
@@ -52,9 +51,8 @@ impl Journal {
         let container_id = r.read_u32()?;
         let container_version = r.read_u32()?;
 
-        if container_id != Journal::CONTAINER_ID {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        } else if container_version != Journal::CONTAINER_VERSION {
+        if container_id != Journal::CONTAINER_ID || container_version != Journal::CONTAINER_VERSION
+        {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
 

@@ -31,7 +31,7 @@ impl FlatNodeStore {
     }
 
     pub fn find_roots(&self) -> &Vec<NodeId> {
-        let x = self.nodes.get(0).expect("Root node should exist");
+        let x = self.nodes.first().expect("Root node should exist");
         x.children.as_ref()
     }
 
@@ -60,11 +60,11 @@ impl FlatNodeStore {
         let p = parent.index();
 
         if i >= self.nodes.len() {
-            self.nodes.resize_with(i + 1, || Node::default());
+            self.nodes.resize_with(i + 1, Node::default);
         }
 
         self.nodes[i] = Node::new_with_id(id, node_type, parent);
-        self.nodes[p].children.insert(index_in_parent, id.clone());
+        self.nodes[p].children.insert(index_in_parent, id);
     }
 
     pub(crate) fn delete_recursive(&mut self, id: NodeId) {
@@ -98,8 +98,8 @@ impl FlatNodeStore {
         };
 
         self.nodes[p1].children.retain(|x| *x != id);
-        self.nodes[p2].children.insert(insert_index, id.clone());
-        self.nodes[i].parent = new_parent.clone();
+        self.nodes[p2].children.insert(insert_index, id);
+        self.nodes[i].parent = new_parent;
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
@@ -207,8 +207,8 @@ impl Node {
         self.attributes.get(key)
     }
 
-    pub fn set_string_attribute(&mut self, key: usize, value: &String) {
-        self.set_attribute(key, AttributeValue::String(value.clone()));
+    pub fn set_string_attribute(&mut self, key: usize, value: &str) {
+        self.set_attribute(key, AttributeValue::String(value.to_string()));
     }
 
     pub fn set_bool_attribute(&mut self, key: usize, value: bool) {
@@ -224,7 +224,7 @@ impl Node {
 
     pub fn get_bool_attribute(&self, key: usize) -> Option<bool> {
         match self.attributes.get(key) {
-            Some(AttributeValue::Bool(s)) => Some(s.clone()),
+            Some(AttributeValue::Bool(s)) => Some(*s),
             _ => None,
         }
     }
@@ -264,7 +264,7 @@ mod tests {
     fn test_set_and_get_attribute() {
         let mut node = Node::new_with_id(NodeId::new(1), 0, NodeId::ROOT_NODE);
         let key = 1;
-        node.set_string_attribute(key, &"value".to_string());
+        node.set_string_attribute(key, "value");
         assert_eq!(node.get_string_attribute(key), Some("value"));
     }
 

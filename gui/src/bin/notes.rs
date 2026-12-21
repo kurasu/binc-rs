@@ -5,9 +5,9 @@ use binc::builder::NodeBuilder;
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
-use bincgui::app::{create_toolbar, Application, GuiAction};
+use bincgui::app::{Application, GuiAction, create_toolbar};
 use eframe::egui::{ComboBox, Ui};
-use eframe::{egui, App, CreationContext, Storage};
+use eframe::{App, CreationContext, Storage, egui};
 use std::fs::File;
 
 fn main() -> eframe::Result {
@@ -30,16 +30,14 @@ struct NotesApp {
 
 impl NotesApp {
     fn new_or_from_storage(cc: &CreationContext) -> Box<dyn App> {
-        if let Some(storage) = cc.storage {
-            if let Some(path) = storage.get_string("document_path") {
-                if let Ok(mut file) = File::open(&path) {
-                    if let Ok(doc) = Document::read(&mut file) {
-                        let mut app = NotesApp::new();
-                        app.application.set_document(doc);
-                        return Box::new(app);
-                    }
-                }
-            }
+        if let Some(storage) = cc.storage
+            && let Some(path) = storage.get_string("document_path")
+            && let Ok(mut file) = File::open(&path)
+            && let Ok(doc) = Document::read(&mut file)
+        {
+            let mut app = NotesApp::new();
+            app.application.set_document(doc);
+            return Box::new(app);
         }
         Box::new(NotesApp::new())
     }
@@ -60,7 +58,7 @@ impl NotesApp {
 
     fn child_nodes(&self, ui: &mut Ui, node: &Node) {
         for n in &node.children {
-            self.node(ui, self.get_node(n.clone()));
+            self.node(ui, self.get_node(*n));
         }
     }
 
@@ -77,7 +75,7 @@ impl NotesApp {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.application.is_node_expanded(node.id), "");
                 let label = match node.get_name() {
-                    Some(name) => format!("{}", name),
+                    Some(name) => name.to_string(),
                     None => format!("ID{}", node.id),
                 };
                 ui.label(label);
@@ -129,7 +127,7 @@ impl eframe::App for NotesApp {
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            let root = self.application.root();
+            let _root = self.application.root();
 
             let f = egui::Frame::default()
                 .inner_margin(16.0)

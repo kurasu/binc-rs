@@ -10,7 +10,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | Crate | Path | What it is |
 |---|---|---|
 | `binc` | `binc/` | The library: format, document model, network protocol. Edition 2024. |
-| `cli` | `cli/` | `cli` binary: inspect files, and act as a toy server (TCP and WebSocket). Edition 2021. |
+| `cli` | `cli/` | `cli` binary: inspect files, and act as a toy server (TCP and WebSocket). Edition 2024. |
+| `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `gui` | `gui/` | Lib `bincgui` + bins `binc-explorer`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
 
 `server/` is an empty, untracked leftover — ignore it. `binc/src/util.rs` is empty.
@@ -38,8 +39,10 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   type/attribute/tag names on demand. `changes.rs` — `Changes`, a batch builder of raw operations.
 - `readwrite.rs` — `ReadExt`/`WriteExt` extension traits. Fixed-width ints are **big-endian**.
   `read/write_length` is a custom varint; operation IDs are written with the *flipped* variant
-  (`write_length_flipped`) for resilience. Operation framing: flipped id, length, payload — so unknown
-  ops round-trip as `UnknownOperation`.
+  (`write_length_flipped`) for resilience. Operation framing: flipped id, size, content — so unknown
+  ops round-trip as `UnknownOperation`. Known ops are parsed inside their size; extra bytes at the end
+  are skipped (and lost when the journal is written again). **Never allocate from a length in the
+  input:** use `read_vec`, and no `with_capacity`.
 - `network_protocol.rs` — `NetworkRequest`/`NetworkResponse` (Disconnect, ListFiles, CreateFile,
   GetFileData{from}, AppendFile), binary-encoded with the same traits. `client.rs` — blocking TCP
   `Client` (sends Disconnect on drop).
@@ -48,7 +51,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 
 Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant, `apply`, `read`,
 `write_content`, `operation_id`, `Display`, and `can_replace_last` if consecutive ops should collapse.
-Add a round-trip test. Changing the wire layout of v1 ops breaks compatibility with the spec and the
+Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip. Changing the wire layout of v1 ops breaks compatibility with the spec and the
 Java implementation — avoid unless asked.
 
 ## CLI / server (`cli/src`)
@@ -85,9 +88,23 @@ cargo test --workspace
 ```
 
 Tests: unit tests inside `binc` modules (`node_store`, `readwrite`, `operation`, …), integration
-tests in `binc/tests/tests.rs`, one XML import test in `gui`. All pass as of Dec 2026; the build has
-a handful of pre-existing warnings. CI (`.github/workflows/rust.yml`) runs build + test on pushes/PRs
-to `main`.
+tests in `binc/tests/tests.rs`, property tests in `binc/tests/properties.rs`, and `gui` tests for
+navigation and XML import. CI (`.github/workflows/rust.yml`) runs on pushes/PRs to `main` and `next`,
+and requires these to be clean as well:
+
+```bash
+cargo fmt --all --check
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+After changing a decoder, fuzz it (targets `journal` and `protocol`; needs nightly and `cargo-fuzz`):
+
+```bash
+cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
+```
 
 `binc` is meant to compile for `wasm32` (target-specific `uuid` features in `binc/Cargo.toml`) for a
 web client: don't add native-only dependencies to `binc` without gating them on
@@ -102,7 +119,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 ## Conventions and gotchas
 
 - Development happens on `next`; `main` is the PR target.
-- `Cargo.lock` is committed even though `.gitignore` lists it.
+- `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
+  dependencies on every run.
 - `apply` uses `expect("Node not found")` — an op that references a missing node panics. Ops in a
   journal must be valid in order.
 - Because `add_and_apply` collapses redundant consecutive ops, the journal can be shorter than the

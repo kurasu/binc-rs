@@ -2,7 +2,7 @@
 mod tests {
     use std::fs;
     use std::fs::File;
-    use std::io::{Cursor, Read, Write};
+    use std::io::{Cursor, Read};
 
     use binc::journal::*;
 
@@ -113,7 +113,8 @@ mod tests {
         buf
     }
 
-    //#[test]
+    #[test]
+    #[ignore = "test_data/checklistfile.binc is not in the repository"]
     fn load_existing_file() {
         let path = "test_data/checklistfile.binc";
         assert!(fs::metadata(path).is_ok());

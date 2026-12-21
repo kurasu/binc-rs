@@ -1,4 +1,4 @@
-use crate::attributes::{attribute_type, AttributeValue};
+use crate::attributes::{AttributeValue, attribute_type};
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::readwrite::{ReadExt, WriteExt};
@@ -135,6 +135,16 @@ pub enum Operation {
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
 
+/// 24-bit values are written with a length prefix, unlike the other fixed-width values
+fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
+    r.read_bytes()?.try_into().map_err(|data: Vec<u8>| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Expected 3 bytes, got {}", data.len()),
+        )
+    })
+}
+
 impl Operation {
     // This is an id used to locate checksums in the file. In case of corruption this can be used to
     // locate which ranges of the file are corrupted and automatically repair them using other sources.
@@ -148,7 +158,7 @@ impl Operation {
                 parent,
                 index_in_parent,
             } => {
-                nodes.add(*id, *node_type, *parent, *index_in_parent as usize);
+                nodes.add(*id, *node_type, *parent, *index_in_parent);
             }
             Operation::RemoveNode { id } => {
                 nodes.delete_recursive(*id);
@@ -158,7 +168,7 @@ impl Operation {
                 new_parent,
                 index_in_new_parent,
             } => {
-                nodes.move_node(*id, *new_parent, *index_in_new_parent as usize);
+                nodes.move_node(*id, *new_parent, *index_in_new_parent);
             }
             Operation::SetType { node, type_id: id } => {
                 let x = nodes.get_mut(*node).expect("Node not found");
@@ -223,6 +233,15 @@ impl Operation {
     pub(crate) fn read<T: Read>(r: &mut T) -> io::Result<Operation> {
         let operation = r.read_length_flipped()? as u64;
         let size = r.read_length()?;
+        let content = r.read_vec(size)?;
+        Self::read_content(operation, content)
+    }
+
+    /// Parse the content of an operation. Fields can't extend past the declared size of the
+    /// operation. Bytes after the known fields are ignored, so that a later version of the format
+    /// can add fields to an existing operation.
+    fn read_content(operation: u64, content: Vec<u8>) -> io::Result<Operation> {
+        let r = &mut content.as_slice();
         match operation {
             OperationIds::ADD_NODE => {
                 let id = r.read_id()?;
@@ -316,6 +335,16 @@ impl Operation {
                     value: AttributeValue::U16(value),
                 })
             }
+            OperationIds::SET_UINT24 => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let value = read_3_bytes(r)?;
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value: AttributeValue::U24(value),
+                })
+            }
             OperationIds::SET_UINT32 => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
@@ -354,6 +383,16 @@ impl Operation {
                     node,
                     attribute,
                     value: AttributeValue::I16(value),
+                })
+            }
+            OperationIds::SET_INT24 => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let value = read_3_bytes(r)?;
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value: AttributeValue::I24(value),
                 })
             }
             OperationIds::SET_INT32 => {
@@ -404,10 +443,7 @@ impl Operation {
             OperationIds::SET_TYPE => {
                 let node = r.read_id()?;
                 let type_id = r.read_length()?;
-                Ok(Operation::SetType {
-                    node,
-                    type_id: type_id,
-                })
+                Ok(Operation::SetType { node, type_id })
             }
             OperationIds::DEFINE_TYPE_NAME => {
                 let id = r.read_length()?;
@@ -436,11 +472,20 @@ impl Operation {
                     response_to,
                 })
             }
-            _ => {
-                let mut data = vec![0; size as usize];
-                r.read_exact(&mut data)?;
-                Ok(Operation::UnknownOperation { operation, data })
+            OperationIds::ADD_TAG => {
+                let node = r.read_id()?;
+                let tag = r.read_length()?;
+                Ok(Operation::SetTag { node, tag })
             }
+            OperationIds::REMOVE_TAG => {
+                let node = r.read_id()?;
+                let tag = r.read_length()?;
+                Ok(Operation::RemoveTag { node, tag })
+            }
+            _ => Ok(Operation::UnknownOperation {
+                operation,
+                data: content,
+            }),
         }
     }
 
@@ -736,11 +781,10 @@ impl Display for Operation {
                 if value.too_long_for_display() {
                     write!(
                         f,
-                        "Set{}({}, {} = {})",
+                        "Set{}({}, {} = <...>)",
                         attribute_type(value),
                         node,
-                        attribute,
-                        "<...>"
+                        attribute
                     )
                 } else {
                     write!(
@@ -769,6 +813,52 @@ impl Display for Operation {
                 "AddComment({}, '{}' by '{}' in response to {})",
                 node, comment, author, response_to
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(id: u64, content: &[u8]) -> Vec<u8> {
+        let mut w = vec![];
+        w.write_varint_flipped(id).unwrap();
+        w.write_bytes(content).unwrap();
+        w
+    }
+
+    #[test]
+    fn trailing_bytes_in_known_operation_are_skipped() {
+        let mut bytes = frame(OperationIds::REMOVE_NODE, &[7, 1, 2, 3]);
+        bytes.extend(frame(OperationIds::REMOVE_NODE, &[8]));
+
+        let mut r = bytes.as_slice();
+        for expected in [7, 8] {
+            match Operation::read(&mut r).unwrap() {
+                Operation::RemoveNode { id } => assert_eq!(id, NodeId::new(expected)),
+                other => panic!("Unexpected operation {}", other),
+            }
+        }
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn fields_cannot_extend_past_the_operation() {
+        // The name claims 5 bytes, but only 2 are left in the operation
+        let mut bytes = frame(OperationIds::SET_NAME, &[1, 5, b'a', b'b']);
+        bytes.extend(b"cde");
+        assert!(Operation::read(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn huge_size_is_an_error() {
+        for id in [OperationIds::SET_NAME, 0x1000] {
+            let mut bytes = vec![];
+            bytes.write_varint_flipped(id).unwrap();
+            bytes.write_varint(u64::MAX).unwrap();
+            bytes.extend([1, 2, 3]);
+            assert!(Operation::read(&mut bytes.as_slice()).is_err());
         }
     }
 }

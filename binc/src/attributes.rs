@@ -140,4 +140,8 @@ impl AttributeStore {
     pub fn len(&self) -> usize {
         self.attributes.len()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.attributes.is_empty()
+    }
 }

@@ -4,14 +4,12 @@
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::Operation;
-use bincgui::app::{create_toolbar, Application, GuiAction};
+use bincgui::app::{Application, GuiAction, create_toolbar};
 use bincgui::column::Columns;
 use bincgui::history::History;
 use bincgui::tree::NodeTree;
 use eframe::egui::{Context, Ui};
-use eframe::{egui, Frame};
-
-mod notes;
+use eframe::{Frame, egui};
 
 struct ExplorerApp {
     application: Application,
@@ -63,29 +61,27 @@ impl ExplorerApp {
                 on_action(GuiAction::SelectNextInTree);
             }
 
-            if !app.ui.is_editing {
-                if app.ui.selected_node.exists() {
-                    let node = app.ui.selected_node;
-                    if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                        if app.is_node_expanded(node) {
-                            on_action(GuiAction::SetNodeExpanded {
-                                node,
-                                expanded: false,
-                            });
-                        } else {
-                            on_action(GuiAction::SelectParent);
-                        }
+            if !app.ui.is_editing && app.ui.selected_node.exists() {
+                let node = app.ui.selected_node;
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                    if app.is_node_expanded(node) {
                         on_action(GuiAction::SetNodeExpanded {
                             node,
                             expanded: false,
                         });
+                    } else {
+                        on_action(GuiAction::SelectParent);
                     }
-                    if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                        on_action(GuiAction::SetNodeExpanded {
-                            node,
-                            expanded: true,
-                        });
-                    }
+                    on_action(GuiAction::SetNodeExpanded {
+                        node,
+                        expanded: false,
+                    });
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                    on_action(GuiAction::SetNodeExpanded {
+                        node,
+                        expanded: true,
+                    });
                 }
             }
         } else {
@@ -103,10 +99,8 @@ impl ExplorerApp {
             }
         }
 
-        if app.ui.is_editing {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                on_action(GuiAction::ToggleEditing);
-            }
+        if app.ui.is_editing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            on_action(GuiAction::ToggleEditing);
         }
 
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -177,7 +171,7 @@ impl eframe::App for ExplorerApp {
             actions.push(a);
         };
 
-        Self::check_keyboard(ctx, &mut self.application, self.use_tree, &mut on_action);
+        Self::check_keyboard(ctx, &self.application, self.use_tree, &mut on_action);
 
         let frame = egui::Frame::default()
             .inner_margin(8.0)

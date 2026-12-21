@@ -30,31 +30,25 @@ impl PersistentClient {
                         document,
                     ))
                 } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Other,
-                        "Failed to get file data",
-                    ))
+                    Err(io::Error::other("Failed to get file data"))
                 }
             } else {
-                Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    "Failed to connect to host",
-                ))
+                Err(io::Error::other("Failed to connect to host"))
             }
         } else {
-            Err(io::Error::new(io::ErrorKind::Other, "Invalid URL"))
+            Err(io::Error::other("Invalid URL"))
         }
     }
 
     pub fn check_for_updates(&mut self, document: &mut Document) -> io::Result<()> {
         if let Ok(response) = self.client.request(NetworkRequest::GetFileData {
             path: self.path.clone(),
-            from: self.current_pos as u64,
+            from: self.current_pos,
         }) {
             match response {
                 NetworkResponse::GetFileData { from, to, data } => {
                     if from != self.current_pos {
-                        return Err(io::Error::new(io::ErrorKind::Other, "Revision mismatch"));
+                        return Err(io::Error::other("Revision mismatch"));
                     }
                     if to > from {
                         document.append_and_apply(&mut data.as_slice())?;
@@ -63,13 +57,10 @@ impl PersistentClient {
 
                     Ok(())
                 }
-                _ => Err(io::Error::new(io::ErrorKind::Other, "Invalid response")),
+                _ => Err(io::Error::other("Invalid response")),
             }
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::Other,
-                "Failed to get file data",
-            ))
+            Err(io::Error::other("Failed to get file data"))
         }
     }
 
@@ -79,12 +70,8 @@ impl PersistentClient {
 
         if to > from {
             let mut data = vec![];
-            let mut index = 0;
-            for change in &document.journal.operations {
-                if index >= from as usize {
-                    change.write(&mut data)?;
-                }
-                index += 1;
+            for change in &document.journal.operations[from as usize..] {
+                change.write(&mut data)?;
             }
             let response = self.client.request(NetworkRequest::AppendFile {
                 from,
@@ -97,9 +84,9 @@ impl PersistentClient {
                     Ok(()) => {
                         self.current_pos = to;
                     }
-                    Err(e) => return Err(io::Error::new(io::ErrorKind::Other, e)),
+                    Err(e) => return Err(io::Error::other(e)),
                 },
-                _ => return Err(io::Error::new(io::ErrorKind::Other, "Invalid response")),
+                _ => return Err(io::Error::other("Invalid response")),
             }
         }
 

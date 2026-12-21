@@ -4,14 +4,18 @@ use eframe::egui::Ui;
 
 pub struct History {
     pub show_history: bool,
-    snapshot_message: String,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl History {
     pub fn new() -> Self {
         Self {
             show_history: false,
-            snapshot_message: String::new(),
         }
     }
 

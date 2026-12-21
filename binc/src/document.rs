@@ -85,7 +85,7 @@ impl Document {
         if self.undo_revision.is_some() {
             self.journal
                 .operations
-                .truncate(self.undo_revision.unwrap() as usize);
+                .truncate(self.undo_revision.unwrap());
             self.undo_revision = None;
         }
 
@@ -117,7 +117,7 @@ impl Document {
         let to = self.num_operations();
 
         for i in from..to {
-            let change = &self.journal.operations[i as usize];
+            let change = &self.journal.operations[i];
             change.apply(&mut self.nodes);
         }
 

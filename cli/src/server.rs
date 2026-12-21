@@ -35,8 +35,7 @@ pub(crate) fn server(store: String, port: u16) {
 }
 
 pub(crate) fn ws_server(store: String, port: u16) {
-    use std::io::{Read, Write};
-    use tungstenite::{accept, Message};
+    use tungstenite::{Message, accept};
 
     let addr = format!("0.0.0.0:{}", port);
     let listener = TcpListener::bind(addr).unwrap();
@@ -187,10 +186,7 @@ impl<T: ReadExt + WriteExt> Connection<T> {
                     if disconnect {
                         return Ok(());
                     } else {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Other,
-                            "Request handling error",
-                        ));
+                        return Err(io::Error::other("Request handling error"));
                     }
                 }
             }

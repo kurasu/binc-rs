@@ -14,14 +14,18 @@ enum DragDropPayload {
 }
 
 pub struct Columns {
-    root_node: NodeId,
     expanded_columns: Vec<NodeId>,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Columns {
     pub fn new() -> Self {
         Columns {
-            root_node: NodeId::ROOT_NODE,
             expanded_columns: vec![],
         }
     }
@@ -36,7 +40,7 @@ impl Columns {
 
         ui.horizontal(|ui| {
             for node in &self.expanded_columns {
-                self.create_column(app, node.clone(), on_action, ui);
+                self.create_column(app, *node, on_action, ui);
             }
         });
     }
@@ -224,22 +228,15 @@ impl Columns {
         }
     }
 
-    fn is_hovering(&self, ui: &Ui, node_id: NodeId) -> bool {
-        if let Some(r) = ui.ctx().read_response(Id::new(node_id)) {
-            r.hovered()
-        } else {
-            false
-        }
-    }
-
-    pub fn dnd_area<R>(
+    #[allow(clippy::too_many_arguments)]
+    fn dnd_area<R>(
         &self,
         ui: &mut Ui,
         app: &Application,
         node: &Node,
         index_in_parent: usize,
         payload: DragDropPayload,
-        on_action: impl FnOnce(GuiAction) -> (),
+        on_action: impl FnOnce(GuiAction),
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<R> {
         let node_id = node.id;
@@ -289,7 +286,7 @@ impl Columns {
                 } else {
                     visuals.error_fg_color
                 };
-                let stroke = egui::Stroke::new(1.0, color);
+                let stroke = egui::Stroke::new(1.0_f32, color);
                 let (target, insert_idx) = if pointer.y < y1 {
                     // Above us
                     ui.painter().hline(rect.x_range(), rect.top(), stroke);
@@ -304,26 +301,25 @@ impl Columns {
                     (parent_id, index_in_parent + 1)
                 };
 
-                if allowed {
-                    if let Some(dragged_payload) = response.dnd_release_payload::<DragDropPayload>()
-                    {
-                        // The user dropped onto this item.
-                        let d = dragged_payload.as_ref();
-                        match d {
-                            DragDropPayload::WithNode(node) => {
-                                on_action(GuiAction::MoveNode {
-                                    node: *node,
-                                    new_parent: target,
-                                    index_in_new_parent: insert_idx,
-                                });
-                            }
-                        };
-                    }
+                if allowed
+                    && let Some(dragged_payload) = response.dnd_release_payload::<DragDropPayload>()
+                {
+                    // The user dropped onto this item.
+                    let d = dragged_payload.as_ref();
+                    match d {
+                        DragDropPayload::WithNode(node) => {
+                            on_action(GuiAction::MoveNode {
+                                node: *node,
+                                new_parent: target,
+                                index_in_new_parent: insert_idx,
+                            });
+                        }
+                    };
                 }
             }
 
             // Check for drags:
-            let mut small_rect = response.rect.clone();
+            let mut small_rect = response.rect;
             small_rect.set_width(20f32);
             let dnd_response = ui
                 .interact(small_rect, id, Sense::drag())

@@ -188,6 +188,11 @@ impl Client {
         }
     }
 
+    /// Use another token from the next connection on
+    pub fn set_token(&mut self, token: &str) {
+        self.token = token.to_string();
+    }
+
     pub fn session(&self) -> Uuid {
         self.session
     }

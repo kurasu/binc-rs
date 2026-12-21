@@ -5,11 +5,17 @@ edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
-sha2 = "0.10"
-uuid = "1.18.1"
-
-# There is no network in the browser yet
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 binc-protocol = { path = "../protocol", features = ["transport"] }
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "sync"] }
 uuid = { version = "1.18.1", features = ["v4"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+gloo-timers = { version = "0.3", features = ["futures"] }
+uuid = { version = "1.18.1", features = ["js"] }
+wasm-bindgen-futures = "0.4"
+web-time = "1"

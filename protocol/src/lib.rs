@@ -9,6 +9,7 @@ pub mod client;
 pub mod frame;
 pub mod message;
 pub mod server;
-#[cfg(all(feature = "transport", not(target_arch = "wasm32")))]
+#[cfg(feature = "transport")]
+#[cfg_attr(target_arch = "wasm32", path = "transport_web.rs")]
 pub mod transport;
 pub mod url;

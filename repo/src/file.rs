@@ -57,7 +57,7 @@ pub(crate) fn lock(file: &File) -> Result<(), Error> {
 }
 
 /// Read a document, and as much as possible of a damaged one
-fn read(bytes: &[u8]) -> Result<(Document, Option<Notice>), Error> {
+pub(crate) fn read(bytes: &[u8]) -> Result<(Document, Option<Notice>), Error> {
     let loaded = Document::load(&mut &bytes[..])?;
     let notice = match loaded.problem {
         None => None,

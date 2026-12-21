@@ -1,8 +1,11 @@
-//! A document on a server. A thread keeps the connection, so everything else works without waiting for it.
+//! A document on a server. A thread keeps the connection, or in a browser a task, so everything else works
+//! without waiting for it.
 
 use crate::cache::{Cache, Pending};
 use crate::events::Subscribers;
 use crate::handle::lock;
+#[cfg(target_arch = "wasm32")]
+use crate::time::{Instant, sleep_until, timeout};
 use crate::{Error, Event, Notice};
 use binc::document::Document;
 use binc::replica::Replica;
@@ -12,10 +15,10 @@ use binc_protocol::transport::{self, Reader, Received, SILENCE, Writer};
 use binc_protocol::url::DocumentUrl;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::time::{Instant, sleep_until, timeout};
 use uuid::Uuid;
 
@@ -28,6 +31,8 @@ const FIRST_DELAY: Duration = Duration::from_millis(500);
 const LAST_DELAY: Duration = Duration::from_secs(30);
 /// Changes are stored on this computer after this time, if the server has not confirmed them by then
 const SAVE_DELAY: Duration = Duration::from_millis(200);
+/// How long to wait for the server when a document is closed
+const LAST_WAIT: Duration = Duration::from_secs(2);
 /// The copy of the document is only there to save time later
 const SAVE_DOCUMENT_DELAY: Duration = Duration::from_secs(5);
 
@@ -112,12 +117,14 @@ struct Shared {
     wake: Notify,
     stop: Notify,
     /// For those who wait for something. Used with `state`.
-    changed: Condvar,
+    #[cfg(not(target_arch = "wasm32"))]
+    changed: std::sync::Condvar,
 }
 
 pub(crate) struct Remote {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Remote {
@@ -160,24 +167,33 @@ impl Remote {
             state: Mutex::new(state),
             wake: Notify::new(),
             stop: Notify::new(),
-            changed: Condvar::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            changed: std::sync::Condvar::new(),
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
         let worker = Worker {
             shared: shared.clone(),
             cache,
             save_at: None,
             save_document_at: None,
         };
-        let thread = std::thread::Builder::new()
-            .name("binc".to_string())
-            .spawn(move || runtime.block_on(worker.run()))?;
-        Ok(Remote {
-            shared,
-            thread: Some(thread),
-        })
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(worker.run());
+            Ok(Remote { shared })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let thread = std::thread::Builder::new()
+                .name("binc".to_string())
+                .spawn(move || runtime.block_on(worker.run()))?;
+            Ok(Remote {
+                shared,
+                thread: Some(thread),
+            })
+        }
     }
 
     pub fn url(&self) -> &DocumentUrl {
@@ -206,6 +222,11 @@ impl Remote {
         subscribe(&mut lock(&self.shared.state).subscribers);
     }
 
+    /// Use another token from the next connection on
+    pub fn set_token(&self, token: &str) {
+        lock(&self.shared.state).client.set_token(token);
+    }
+
     pub fn retry(&self) {
         let mut state = lock(&self.shared.state);
         let id = state.id;
@@ -218,6 +239,7 @@ impl Remote {
     }
 
     /// Wait until the document is here, and everything has been sent. Fails at once if there is no connection.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self, limit: Duration) -> Result<(), Error> {
         let is_waiting = |state: &mut State| match state.status() {
             ServerStatus::Opening => true,
@@ -242,11 +264,8 @@ impl Remote {
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        // The last change may have been made just now
-        if self.read(|s| s.status() == ServerStatus::Live) {
-            let _ = self.wait(Duration::from_secs(2));
-        }
         self.shared.stop.notify_one();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(thread) = self.thread.take()
             // The last handle can be in a callback, which this thread runs
             && thread.thread().id() != std::thread::current().id()
@@ -271,12 +290,27 @@ struct Worker {
     save_document_at: Option<Instant>,
 }
 
+impl Shared {
+    /// Returns when nobody uses the document any more, and the last changes have been sent if possible
+    async fn stopped(&self) {
+        self.stop.notified().await;
+        let start = Instant::now();
+        let is_sending = || {
+            let state = lock(&self.state);
+            state.status() == ServerStatus::Live && state.replica().drafts().len() > 0
+        };
+        while is_sending() && start.elapsed() < LAST_WAIT {
+            sleep_until(Instant::now() + Duration::from_millis(5)).await;
+        }
+    }
+}
+
 impl Worker {
     async fn run(mut self) {
         let shared = self.shared.clone();
         tokio::select! {
             () = self.stay_connected() => {}
-            () = shared.stop.notified() => {}
+            () = shared.stopped() => {}
         }
         self.save(true);
     }
@@ -289,6 +323,7 @@ impl Worker {
         if state.status() != before {
             state.subscribers.send(&Event::Status);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.shared.changed.notify_all();
     }
 
@@ -361,6 +396,7 @@ impl Worker {
         }
         let mut was_live = false;
         let mut last_received = Instant::now();
+        let mut asked = None;
         loop {
             loop {
                 let message = lock(&self.shared.state).client.next_message();
@@ -368,7 +404,8 @@ impl Worker {
                     break;
                 };
                 match timeout(PATIENCE, writer.send(message)).await {
-                    Ok(Ok(())) => {}
+                    // All messages of a client have an answer
+                    Ok(Ok(())) => asked = Some(Instant::now()),
                     Ok(Err(e)) => {
                         // The server may have said why it closed the connection
                         if let Some(end) = self.last_words(&mut reader).await {
@@ -382,9 +419,15 @@ impl Worker {
             was_live |= lock(&self.shared.state).status() == ServerStatus::Live;
             self.plan_saving();
             let time_to_save = self.next_save();
+            let deadline = match asked {
+                // Without pings, only a missing answer tells that the connection is lost
+                Some(time) if !reader.has_pings() => time + SILENCE,
+                _ => last_received + SILENCE,
+            };
             tokio::select! {
                 received = reader.receive() => {
                     last_received = Instant::now();
+                    asked = None;
                     match received {
                         Ok(Some(Received::Message(message))) => {
                             if let Some(end) = self.receive(&message) {
@@ -399,7 +442,7 @@ impl Worker {
                     }
                 }
                 () = self.shared.wake.notified() => {}
-                () = sleep_until(last_received + SILENCE), if reader.has_pings() => {
+                () = sleep_until(deadline), if reader.has_pings() || asked.is_some() => {
                     return (End::Lost("the server is silent".into()), was_live);
                 }
                 () = sleep_until(time_to_save.unwrap_or_else(Instant::now)),
@@ -501,60 +544,63 @@ impl Worker {
     }
 }
 
-/// Connect, do one thing, and wait for the result
-fn request<R: Send + 'static>(
-    url: &DocumentUrl,
-    token: &str,
-    start: impl FnOnce(&mut Client) -> Result<(), Error> + Send + 'static,
-    mut finish: impl FnMut(client::Event) -> Option<Result<R, Error>> + Send + 'static,
+/// Connect, do one thing, and return the result
+async fn request<R>(
+    url: DocumentUrl,
+    token: String,
+    start: impl FnOnce(&mut Client) -> Result<(), Error>,
+    mut finish: impl FnMut(client::Event) -> Option<Result<R, Error>>,
 ) -> Result<R, Error> {
     let server = |e: &dyn ToString| Error::Server(e.to_string());
-    let mut client = Client::new(NAME, token, Uuid::new_v4());
-    let url = url.clone();
-    let talk = async move {
-        let connection = timeout(PATIENCE, transport::connect(&url)).await;
-        let connection = connection.map_err(|_| server(&"the server doesn't answer"))?;
-        let (mut reader, mut writer) = connection.map_err(|e| server(&e))?;
-        client.connected();
-        let mut start = Some(start);
-        loop {
-            while let Some(message) = client.next_message() {
-                writer.send(message).await.map_err(|e| server(&e))?;
-            }
-            let received = timeout(SILENCE, reader.receive()).await;
-            let received = received.map_err(|_| server(&"the server doesn't answer"))?;
-            match received.map_err(|e| server(&e))? {
-                None => return Err(server(&"the server closed the connection")),
-                Some(Received::Ping) => {}
-                Some(Received::Message(message)) => {
-                    client.receive(&message).map_err(|e| match e {
-                        client::ConnectionError::Refused(e) => server(&e.text),
-                        e => server(&e),
-                    })?;
-                }
-            }
-            while let Some(event) = client.next_event() {
-                if matches!(event, client::Event::Connected)
-                    && let Some(start) = start.take()
-                {
-                    start(&mut client)?;
-                } else if let Some(result) = finish(event) {
-                    writer.close().await;
-                    return result;
-                }
+    let mut client = Client::new(NAME, &token, Uuid::new_v4());
+    let connection = timeout(PATIENCE, transport::connect(&url)).await;
+    let connection = connection.map_err(|_| server(&"the server doesn't answer"))?;
+    let (mut reader, mut writer) = connection.map_err(|e| server(&e))?;
+    client.connected();
+    let mut start = Some(start);
+    loop {
+        while let Some(message) = client.next_message() {
+            writer.send(message).await.map_err(|e| server(&e))?;
+        }
+        let received = timeout(SILENCE, reader.receive()).await;
+        let received = received.map_err(|_| server(&"the server doesn't answer"))?;
+        match received.map_err(|e| server(&e))? {
+            None => return Err(server(&"the server closed the connection")),
+            Some(Received::Ping) => {}
+            Some(Received::Message(message)) => {
+                client.receive(&message).map_err(|e| match e {
+                    client::ConnectionError::Refused(e) => server(&e.text),
+                    e => server(&e),
+                })?;
             }
         }
-    };
+        while let Some(event) = client.next_event() {
+            if matches!(event, client::Event::Connected)
+                && let Some(start) = start.take()
+            {
+                start(&mut client)?;
+            } else if let Some(result) = finish(event) {
+                writer.close().await;
+                return result;
+            }
+        }
+    }
+}
+
+/// Wait for a request to end
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn block_on<R: Send>(
+    request: impl Future<Output = Result<R, Error>> + Send,
+) -> Result<R, Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     // An application that uses tokio itself can't start another runtime on the same thread
-    let thread = std::thread::spawn(move || runtime.block_on(talk));
-    let failed = |_| Error::Server("the request failed because of a bug".to_string());
-    thread.join().map_err(failed)?
+    let result = std::thread::scope(|s| s.spawn(|| runtime.block_on(request)).join());
+    result.map_err(|_| Error::Server("the request failed because of a bug".to_string()))?
 }
 
-pub(crate) fn list(url: &DocumentUrl, token: &str) -> Result<Vec<Entry>, Error> {
+pub(crate) async fn list(url: DocumentUrl, token: String) -> Result<Vec<Entry>, Error> {
     let path = url.path.trim_matches('/').to_string();
     let start = move |client: &mut Client| {
         client.list(&path);
@@ -564,9 +610,14 @@ pub(crate) fn list(url: &DocumentUrl, token: &str) -> Result<Vec<Entry>, Error> 
         client::Event::Listing { result, .. } => Some(result.map_err(|e| Error::Server(e.text))),
         _ => None,
     })
+    .await
 }
 
-pub(crate) fn upload(url: &DocumentUrl, token: &str, mut document: Document) -> Result<(), Error> {
+pub(crate) async fn upload(
+    url: DocumentUrl,
+    token: String,
+    mut document: Document,
+) -> Result<(), Error> {
     let path = url.path.clone();
     let start = move |client: &mut Client| {
         client.create(&path, &mut document)?;
@@ -581,4 +632,5 @@ pub(crate) fn upload(url: &DocumentUrl, token: &str, mut document: Document) -> 
         })),
         _ => None,
     })
+    .await
 }

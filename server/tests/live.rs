@@ -316,12 +316,15 @@ fn not_let_in() {
     assert_eq!(status(&doc), ServerStatus::Failed("wrong token".into()));
     let edit = doc.transact(|tx| tx.add_node("a", ROOT));
     assert!(matches!(edit, Err(Error::NotReceived)));
-    drop(doc);
 
+    // Also while the document is still open with the old token
     repo.set_token("secret");
     let doc = repo.open(&url).unwrap();
     assert!(doc.wait(LIMIT).is_err());
-    assert!(matches!(status(&doc), ServerStatus::Failed(_)));
+    let ServerStatus::Failed(reason) = status(&doc) else {
+        panic!("there is no document yet");
+    };
+    assert_ne!(reason, "wrong token");
     repo.create().upload(&url).unwrap();
     doc.retry();
     doc.wait(LIMIT).unwrap();

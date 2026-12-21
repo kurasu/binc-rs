@@ -25,20 +25,19 @@
 //! # }
 //! ```
 
-#[cfg(not(target_arch = "wasm32"))]
 mod cache;
 mod events;
 mod file;
 mod handle;
-#[cfg(not(target_arch = "wasm32"))]
 mod remote;
+#[cfg(target_arch = "wasm32")]
+mod time;
 mod view;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use binc_protocol::message::Entry;
+pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Location, Repo};
-#[cfg(not(target_arch = "wasm32"))]
 pub use remote::ServerStatus;
 pub use view::View;
 
@@ -58,8 +57,6 @@ pub enum Error {
     InUse,
     /// Another program has changed the file since it was opened
     ChangedOnDisk,
-    /// Documents on a server can't be opened in a browser yet
-    ServerNotSupported,
     /// The address of a document on a server is invalid
     Address(String),
     /// What the server said, or why there is no connection
@@ -79,9 +76,6 @@ impl Display for Error {
                 f,
                 "another program has changed the file, so saving would lose those changes"
             ),
-            Error::ServerNotSupported => {
-                write!(f, "documents on a server can't be opened in a browser yet")
-            }
             Error::Address(text) | Error::Server(text) => write!(f, "{text}"),
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")

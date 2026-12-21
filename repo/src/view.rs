@@ -13,7 +13,6 @@ pub struct View(pub(crate) Source);
 #[derive(Clone)]
 pub(crate) enum Source {
     Document(Arc<Document>),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Nodes(Arc<NodeStore>),
 }
 

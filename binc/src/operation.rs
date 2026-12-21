@@ -625,10 +625,9 @@ impl Operation {
                     Operation::SetName { node: node2, .. },
                 ) => node1 == node2,
 
-                // MoveNode: last move wins for the same node
-                (Operation::MoveNode { id: id1, .. }, Operation::MoveNode { id: id2, .. }) => {
-                    id1 == id2
-                }
+                // MoveNode is deliberately not coalesced: within the same parent the target
+                // index is interpreted relative to the node's current position, so replaying
+                // only the last move from the original position can land somewhere else.
 
                 // SetType: last type wins for the same node
                 (

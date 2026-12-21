@@ -9,6 +9,7 @@ mod tests {
     use binc::changes::Changes;
     use binc::document::*;
     use binc::node_id::{NodeId, NodeIdGenerator};
+    use binc::operation::Operation;
 
     #[test]
     fn test_create_example_document() {
@@ -52,6 +53,57 @@ mod tests {
         assert_eq!(repo.operations.len(), repo2.operations.len());
         let doc = Document::new(repo2);
         assert_eq!(doc.find_roots().len(), 1)
+    }
+
+    fn reload(doc: &Document) -> Document {
+        let mut buf = Vec::<u8>::new();
+        doc.write(&mut buf).unwrap();
+        Document::read(&mut Cursor::new(buf)).unwrap()
+    }
+
+    fn document_with_root_children(count: usize) -> (Document, Vec<NodeId>) {
+        let mut doc = Document::default();
+        let ids: Vec<NodeId> = (0..count).map(|_| doc.next_id()).collect();
+        for (index, id) in ids.iter().enumerate() {
+            doc.add_and_apply(Operation::AddNode {
+                id: *id,
+                node_type: 0,
+                parent: NodeId::ROOT_NODE,
+                index_in_parent: index,
+            });
+        }
+        (doc, ids)
+    }
+
+    #[test]
+    fn consecutive_moves_survive_save_and_reload() {
+        let (mut doc, ids) = document_with_root_children(4);
+        let move_to = |index| Operation::MoveNode {
+            id: ids[0],
+            new_parent: NodeId::ROOT_NODE,
+            index_in_new_parent: index,
+        };
+        doc.add_and_apply(move_to(3));
+        doc.add_and_apply(move_to(1));
+
+        assert_eq!(doc.find_roots(), &vec![ids[1], ids[0], ids[2], ids[3]]);
+        assert_eq!(reload(&doc).find_roots(), doc.find_roots());
+    }
+
+    #[test]
+    fn consecutive_set_name_is_coalesced() {
+        let (mut doc, ids) = document_with_root_children(1);
+        let before = doc.num_operations();
+        for name in ["a", "b"] {
+            doc.add_and_apply(Operation::SetName {
+                node: ids[0],
+                name: name.to_string(),
+            });
+        }
+
+        assert_eq!(doc.num_operations(), before + 1);
+        let reloaded = reload(&doc);
+        assert_eq!(reloaded.nodes.get(ids[0]).unwrap().get_name(), Some("b"));
     }
 
     fn read_file(path: &str) -> Vec<u8> {

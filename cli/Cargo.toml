@@ -7,7 +7,6 @@ edition = "2024"
 binc = { path = "../binc" }
 binc-repo = { path = "../repo" }
 clap = { version = "4.5.28", features = ["derive"] }
-tungstenite = "0.30"
 
 [dev-dependencies]
 binc-server = { path = "../server" }

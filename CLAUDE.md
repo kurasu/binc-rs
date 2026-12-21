@@ -13,7 +13,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. WebSocket and TCP with the feature `transport`. |
 | `binc-server` | `server/` | The server: `binc-server <dir>`. |
 | `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`, for files and for documents on a server. |
-| `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. Also serves the old protocol. |
+| `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `gui` | `gui/` | Lib `bincgui` + bins `binc-explorer`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
@@ -58,8 +58,6 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   ops round-trip as `UnknownOperation`. Known ops are parsed inside their size; extra bytes at the end
   are ignored, but kept by the journal. **Never allocate from a length in the
   input:** use `read_vec`, and no `with_capacity`.
-- `network_protocol.rs` — the old protocol. Only `../binc-leptos` still uses it, through `binc ws-serve`; both go away
-  when that is ported.
 
 ### Adding or changing an operation
 
@@ -73,7 +71,7 @@ Java implementation — avoid unless asked.
 Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait. `frame.rs` and `transport.rs` carry messages, for the server and
-`binc-repo`; the latter is not built for wasm.
+`binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures
 and crashes. `cargo test` tries 100 seeds. After a change to the engines, `Replica` or `accept`, run 10000 (30 s),
@@ -92,6 +90,9 @@ appends when it can, otherwise replaces the file, and never overwrites a damaged
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
 twice after a crash.
+
+In a browser there are no threads, and nothing may block: the connection is a task, `time.rs` has the timers, `wait` doesn't
+exist, and `list` and `upload` are `list_async` and `upload_async`. Changes that were not sent are only in memory there.
 
 ## Server (`server/src`)
 
@@ -112,8 +113,8 @@ cargo run -p binc-server -- some/directory
 
 ## CLI (`cli/src`)
 
-`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `validate`, `repair`, `ws-serve`, `conformance`.
-Documents are paths or addresses; the token comes from `BINC_TOKEN`. `old_server.rs` and `store.rs` are for `ws-serve`.
+`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `validate`, `repair`, `conformance`.
+Documents are paths or addresses; the token comes from `BINC_TOKEN`.
 
 ```bash
 cargo run -p binc-cli -- tree binc://localhost/name.binc
@@ -164,15 +165,20 @@ cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
 python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
 ```
 
-After changing a decoder, fuzz it (targets `journal`, `protocol` for the old protocol, and `sync`; needs nightly and `cargo-fuzz`):
+After changing a decoder, fuzz it (targets `journal` and `sync`; needs nightly and `cargo-fuzz`):
 
 ```bash
 cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
 ```
 
-`binc` is meant to compile for `wasm32` (target-specific `uuid` features in `binc/Cargo.toml`) for a
-web client: don't add native-only dependencies to `binc` without gating them on
-`cfg(not(target_arch = "wasm32"))`.
+`binc`, `binc-protocol` and `binc-repo` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
+them without `cfg(not(target_arch = "wasm32"))`. Tests only run natively, so after a change to `repo/src/remote.rs` or
+`transport_web.rs`, try the web client (`trunk serve` in `../binc-leptos`) with a `binc-server` that is stopped and
+started again:
+
+```bash
+cargo clippy --target wasm32-unknown-unknown -p binc-repo -- -D warnings
+```
 
 ## Plans
 
@@ -182,8 +188,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 
 ## Conventions and gotchas
 
-- The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses the `binc`
-  crate by path) and `../pbinc` (Python) are separate repositories. Check format changes against them.
+- The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
+  `binc-repo` by path) and `../pbinc` (Python) are separate repositories. Check format changes against them.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the GUI are
   gaps between the current children; `Application::move_node` converts them.
 - Development happens on `next`; `main` is the PR target.

@@ -24,7 +24,6 @@ pub mod dump;
 pub mod error;
 pub mod journal;
 pub mod name_dictionary;
-pub mod network_protocol;
 pub mod node_id;
 pub mod node_store;
 pub mod operation;

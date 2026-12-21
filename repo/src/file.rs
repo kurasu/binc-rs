@@ -251,6 +251,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], old: Option<File>) -> io::Resul
     };
     let result = write().and_then(|file| {
         // Windows doesn't replace a file that is locked
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
         drop(old);
         fs::rename(&temporary, path)?;
         Ok(file)

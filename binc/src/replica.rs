@@ -554,8 +554,9 @@ mod tests {
 
         let start = Instant::now();
         replica.update_view();
-        // It takes a few milliseconds, and minutes if it starts again for each one
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // It takes 2 s in a debug build, more when the computer is busy, and much longer if it starts again for
+        // each one
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
         assert_eq!(replica.nodes().len(), 2);
         let last = replica.nodes().get(NodeId::new(COUNT)).unwrap();
         assert_eq!(last.get_name(), Some("a"));

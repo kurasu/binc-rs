@@ -27,12 +27,5 @@ test = false
 doc = false
 bench = false
 
-[[bin]]
-name = "protocol"
-path = "fuzz_targets/protocol.rs"
-test = false
-doc = false
-bench = false
-
 # Fuzzing needs a nightly compiler, so this is kept out of the main workspace
 [workspace]

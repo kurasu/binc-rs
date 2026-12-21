@@ -5,7 +5,6 @@ use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::Journal;
-use binc::network_protocol::{NetworkRequest, NetworkResponse, RemotePath};
 use binc::node_id::NodeId;
 use binc::node_store::FIRST_ALIAS;
 use binc::operation::{Operation, TransactionInfo};
@@ -478,48 +477,9 @@ proptest! {
         }
     }
 
-    #[test]
-    fn requests_round_trip(from in any::<u64>(), to in any::<u64>(), path in any::<String>(), data in vec(any::<u8>(), 0..64)) {
-        for request in [
-            NetworkRequest::Disconnect,
-            NetworkRequest::ListFiles { path: path.clone() },
-            NetworkRequest::CreateFile { path: path.clone() },
-            NetworkRequest::GetFileData { from, path: path.clone() },
-            NetworkRequest::AppendFile { from, to, path: path.clone(), data: data.clone() },
-        ] {
-            let mut bytes = vec![];
-            request.write(&mut bytes).unwrap();
-            let mut r = bytes.as_slice();
-            let copy = NetworkRequest::read(&mut r).unwrap();
-            prop_assert_eq!(copy.to_string(), request.to_string());
-            prop_assert!(r.is_empty());
-        }
-    }
-
-    #[test]
-    fn responses_round_trip(from in any::<u64>(), to in any::<u64>(), text in any::<String>(), data in vec(any::<u8>(), 0..64)) {
-        for response in [
-            NetworkResponse::ListFiles { files: vec![RemotePath::File(text.clone()), RemotePath::Directory(text.clone())] },
-            NetworkResponse::CreateFile { result: Ok(()) },
-            NetworkResponse::CreateFile { result: Err(text.clone()) },
-            NetworkResponse::GetFileData { from, to, data: data.clone() },
-            NetworkResponse::AppendFile { result: Ok(()) },
-            NetworkResponse::AppendFile { result: Err(text.clone()) },
-        ] {
-            let mut bytes = vec![];
-            response.write(&mut bytes).unwrap();
-            let mut r = bytes.as_slice();
-            let copy = NetworkResponse::read(&mut r).unwrap();
-            prop_assert_eq!(copy.to_string(), response.to_string());
-            prop_assert!(r.is_empty());
-        }
-    }
-
     /// Damaged input may be rejected, but must never panic.
     #[test]
     fn decoders_survive_random_bytes(bytes in vec(any::<u8>(), 0..200)) {
-        let _ = NetworkRequest::read(&mut bytes.as_slice());
-        let _ = NetworkResponse::read(&mut bytes.as_slice());
         let mut file = b"binc\0\0\0\x01".to_vec();
         file.extend(bytes);
         let _ = Document::load(&mut file.as_slice());

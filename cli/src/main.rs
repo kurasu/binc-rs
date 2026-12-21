@@ -1,6 +1,3 @@
-mod old_server;
-mod store;
-
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
 use binc::error::Problem;
@@ -58,9 +55,6 @@ enum Commands {
 
     /// Rewrite a file from an earlier version that is no longer valid. The original is not changed.
     Repair { path: String, output: String },
-
-    /// Serve a directory with the old protocol, for the web client. Use binc-server for everything else.
-    WsServe { path: String, port: u16 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -178,7 +172,6 @@ fn run() -> Result<()> {
             repaired.document.write(&mut file)?;
             println!("Wrote {}", output);
         }
-        Commands::WsServe { path, port } => old_server::ws_server(path, port),
     }
     Ok(())
 }

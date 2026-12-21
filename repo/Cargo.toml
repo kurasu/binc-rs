@@ -1,0 +1,8 @@
+[package]
+name = "binc-repo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+binc = { path = "../binc" }
+sha2 = "0.10"

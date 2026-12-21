@@ -20,6 +20,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        NetworkRequest::Disconnect.write(&mut self.stream).unwrap();
+        // The server may be gone already
+        let _ = NetworkRequest::Disconnect.write(&mut self.stream);
     }
 }

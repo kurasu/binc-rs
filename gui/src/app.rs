@@ -1,17 +1,15 @@
 use crate::importer::{IMPORTERS, Import, Importer};
-use crate::persistent_client::PersistentClient;
-use binc::document::Document;
-use binc::error::{Error, Problem};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
-use binc::repair::repair;
+use binc_repo::{DocHandle, Error, Event, Location, Repo, View};
 use eframe::egui;
 use eframe::egui::{Id, Modal, Ui};
 use std::collections::HashSet;
 use std::fs::File;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::uiext::UiExt;
 
@@ -83,61 +81,59 @@ impl Default for UiState {
 }
 
 pub struct Application {
-    pub document: Document,
+    repo: Repo,
+    doc: DocHandle,
+    /// The document as it is shown now. See `edit_document`.
+    view: View,
+    events: Receiver<Event>,
     pub ui: UiState,
-    pub document_path: Option<PathBuf>,
-    client: Option<PersistentClient>,
-    last_update: SystemTime,
 }
 
 impl Application {
     pub fn root(&self) -> &Node {
-        self.document
-            .nodes
-            .get(self.ui.root)
-            .expect("Root node should exist")
+        self.get(self.ui.root).expect("Root node should exist")
     }
 
-    pub fn new_with_document(document: Document) -> Application {
-        let mut application = Application::new();
-        application.set_document(document);
-        application
+    pub fn doc(&self) -> &DocHandle {
+        &self.doc
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
     }
 
     pub(crate) fn connect_to_url(&mut self, url: &str) {
-        let result = PersistentClient::connect_to_document(url);
-        if let Ok((client, document)) = result {
-            self.set_document(document);
-            self.client = Some(client);
-        } else if let Err(error) = result {
-            let text = format!("Failed to connect to host\n\n{}", error);
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("Error")
-                .set_description(text)
-                .show();
+        match self.repo.open_old_server(url) {
+            Ok(doc) => self.set_document(doc),
+            Err(error) => show_error::<()>(Err(error), "Failed to connect to host"),
         }
     }
 
-    /// Exchange changes with the server every few seconds, if there is one
-    pub(crate) fn sync(&mut self) {
-        let now = SystemTime::now();
-        let elapsed = now.duration_since(self.last_update).unwrap();
+    /// Show changes that were not made through `edit_document`
+    pub fn refresh(&mut self) {
+        self.view = self.doc.view();
+        self.check_nodes();
+    }
 
-        if elapsed.as_secs() < 5 {
-            return;
+    /// All changes go through here, because the document would be copied if the old view was kept
+    fn edit_document<R>(&mut self, edit: impl FnOnce(&DocHandle) -> R) -> R {
+        self.view = View::default();
+        let result = edit(&self.doc);
+        self.refresh();
+        result
+    }
+
+    /// Exchange changes with the server, if there is one, and show what others changed
+    fn update(&mut self, ctx: &egui::Context) {
+        if matches!(self.doc.location(), Location::Server { .. })
+            && let Some(delay) = self.edit_document(DocHandle::poll)
+        {
+            // Without this, nothing is sent or received while the user does nothing
+            ctx.request_repaint_after(delay);
         }
-
-        if let Some(client) = &mut self.client {
-            let result = client.sync(&mut self.document);
-
-            if let Err(error) = result {
-                log::error!("Failed to sync with the server\n\n{}", error);
-            }
-            self.check_nodes();
+        if self.events.try_iter().any(|e| e == Event::Changed) {
+            self.refresh();
         }
-
-        self.last_update = now;
     }
 }
 
@@ -172,7 +168,7 @@ impl Application {
 
 impl Application {
     pub fn get_selected_node(&self) -> Option<&Node> {
-        self.document.nodes.get(self.ui.selected_node?)
+        self.get(self.ui.selected_node?)
     }
 }
 
@@ -183,47 +179,87 @@ impl Default for Application {
 }
 
 impl Application {
+    /// With an example document
     pub fn new() -> Application {
+        let mut application = Self::empty();
+        application.new_document();
+        application
+    }
+
+    pub fn empty() -> Application {
+        let repo = Repo::new();
+        let doc = repo.create();
         Application {
-            document: new_document(),
+            repo,
+            view: doc.view(),
+            events: doc.subscribe(),
+            doc,
             ui: UiState::default(),
-            document_path: None,
-            client: None,
-            last_update: SystemTime::now(),
         }
     }
 
-    pub fn set_document(&mut self, document: Document) {
-        self.document = document;
-        self.document_path = None;
-        self.client = None;
+    pub fn set_document(&mut self, doc: DocHandle) {
+        self.events = doc.subscribe();
+        self.view = doc.view();
+        self.doc = doc;
         self.ui.root = NodeId::ROOT_NODE;
+        self.ui.expanded_nodes.clear();
         self.select_node(None);
+    }
+
+    fn new_document(&mut self) {
+        let doc = self.repo.create();
+        doc.transact(|tx| {
+            for name in ["First", "Second", "Third"] {
+                let node = tx.add_node("", NodeId::ROOT_NODE)?;
+                tx.set_name(node, name)?;
+            }
+            Ok(())
+        })
+        .expect("the example is valid");
+        self.set_document(doc);
     }
 
     /// Open a file, and show an error if that fails
     pub fn open_path(&mut self, path: PathBuf) {
-        match load_document(&path) {
-            Ok(opened) => {
-                self.set_document(opened.document);
-                if let Some(message) = &opened.message {
-                    show_warning(message);
+        match self.repo.open(&path) {
+            Ok(doc) => {
+                if let Some(notice) = doc.notice() {
+                    show_warning(&notice.to_string());
                 }
-                if opened.can_overwrite {
-                    self.document_path = Some(path);
-                }
+                self.set_document(doc);
             }
             Err(error) => show_error::<()>(Err(error), "Failed to open document"),
         }
     }
 
-    /// Save to a known path, or ask for one
-    fn save(&mut self, path: Option<PathBuf>) {
-        match save_document(&mut self.document, path) {
-            Ok(Some(path)) => self.document_path = Some(path),
-            Ok(None) => {}
-            Err(error) => show_error::<()>(Err(error), "Failed to save document"),
+    /// Save to the file that the document is from, or ask for one
+    fn save(&mut self, ask: bool) {
+        let result = if ask || !self.doc.can_save() {
+            let path = rfd::FileDialog::new()
+                .add_filter("BINC files", &["binc"])
+                .save_file();
+            match path {
+                Some(path) => self.doc.save_as(path),
+                None => return,
+            }
+        } else {
+            self.doc.save()
+        };
+        show_error(result, "Failed to save document");
+    }
+
+    fn import(&mut self, importer: &Importer) -> Result<(), Error> {
+        let extensions = importer.file_extensions();
+        let path = rfd::FileDialog::new()
+            .add_filter(importer.get_name(), &extensions)
+            .pick_file();
+        if let Some(path) = path {
+            let doc = self.repo.create();
+            importer.import(&mut File::open(path)?, &doc)?;
+            self.set_document(doc);
         }
+        Ok(())
     }
 
     pub fn select_node(&mut self, node_id: Option<NodeId>) {
@@ -231,24 +267,21 @@ impl Application {
         let name = self
             .ui
             .selected_node
-            .and_then(|id| self.document.string_attribute(id, "name"));
+            .and_then(|id| self.view.string_attribute(id, "name"));
         self.ui.selected_node_name = name.unwrap_or("").to_string();
     }
 
     fn edit(&mut self, operation: Operation) {
-        let result = self.document.apply(operation);
+        let result = self.edit_document(|doc| doc.transact(|tx| tx.apply(operation)));
         show_error(result, "The change was not possible");
-        self.check_nodes();
     }
 
     pub fn undo(&mut self) {
-        self.document.undo();
-        self.check_nodes();
+        self.edit_document(DocHandle::undo);
     }
 
     pub fn redo(&mut self) {
-        self.document.redo();
-        self.check_nodes();
+        self.edit_document(DocHandle::redo);
     }
 
     /// Nodes that the UI refers to may be gone after a change
@@ -267,7 +300,7 @@ impl Application {
 
     pub fn add_child(&mut self, parent_id: &NodeId, insertion_index: usize) {
         self.edit(Operation::AddNode {
-            id: self.document.nodes.next_node_id(),
+            id: self.view.nodes().next_node_id(),
             node_type: 0,
             parent: *parent_id,
             index_in_parent: insertion_index,
@@ -297,7 +330,7 @@ impl Application {
     }
 
     fn node_exists(&self, id: NodeId) -> bool {
-        self.document.nodes.exists(id)
+        self.view.nodes().exists(id)
     }
 
     pub fn get_author() -> String {
@@ -307,12 +340,13 @@ impl Application {
     pub fn commit(&mut self, message: &str) {
         if !message.is_empty() {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let result = self.document.add_label(TransactionInfo {
+            let info = TransactionInfo {
                 author: Self::get_author(),
                 message: message.to_string(),
                 time: now.map_or(0, |t| t.as_millis() as u64),
                 id: None,
-            });
+            };
+            let result = self.edit_document(|doc| doc.transact_with(info, |_| Ok(())));
             show_error(result, "Failed to commit");
         }
     }
@@ -421,7 +455,7 @@ impl Application {
     }
 
     pub fn get(&self, node_id: NodeId) -> Option<&Node> {
-        self.document.nodes.get(node_id)
+        self.view.get(node_id)
     }
 
     pub fn toggle_editing(&mut self) {
@@ -430,17 +464,12 @@ impl Application {
 }
 
 pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mut Ui)) {
-    // HACK, find a better place for a timer
-    app.sync();
-    if app.client.is_some() {
-        // Without this, nothing is sent or received while the user does nothing
-        ui.ctx().request_repaint_after(Duration::from_secs(5));
-    }
+    app.update(ui.ctx());
 
     ui.horizontal(|ui| {
         ui.menu_button("File", |ui| {
             if ui.button("New").clicked() {
-                app.set_document(new_document());
+                app.new_document();
             }
             if ui.button("Open…").clicked() {
                 let path = rfd::FileDialog::new()
@@ -455,13 +484,13 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
             }
 
             if ui
-                .button_with_enable("Save", can_save(&app.document))
+                .button_with_enable("Save", !app.view.operations().is_empty())
                 .clicked()
             {
-                app.save(app.document_path.clone());
+                app.save(false);
             }
             if ui.button("Save as…").clicked() {
-                app.save(None);
+                app.save(true);
             }
 
             ui.separator();
@@ -469,12 +498,8 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
             ui.menu_button("Import…", |ui| {
                 for importer in IMPORTERS {
                     if ui.button(importer.get_name()).clicked() {
-                        let result = import_document_from_file(&importer);
-                        if let Ok(Some(result)) = result {
-                            app.set_document(result);
-                        } else {
-                            show_error(result, "Failed to import document");
-                        }
+                        let result = app.import(&importer);
+                        show_error(result, "Failed to import document");
                     }
                 }
             });
@@ -482,17 +507,11 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
 
         ui.separator();
 
-        if ui
-            .button_with_enable("↺", app.document.can_undo())
-            .clicked()
-        {
+        if ui.button_with_enable("↺", app.doc.can_undo()).clicked() {
             app.undo();
         }
 
-        if ui
-            .button_with_enable("↻", app.document.can_redo())
-            .clicked()
-        {
+        if ui.button_with_enable("↻", app.doc.can_redo()).clicked() {
             app.redo();
         }
 
@@ -513,6 +532,7 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
         }
 
         extra(ui);
+        document_status(app, ui);
     });
 
     if app.ui.show_connect_dialog {
@@ -551,106 +571,25 @@ fn show_warning(text: &str) {
         .show();
 }
 
-/// A document from a file that may have had problems
-struct Opened {
-    document: Document,
-    /// What the user should know about the file
-    message: Option<String>,
-    /// False if saving over the file could lose something
-    can_overwrite: bool,
-}
-
-fn load_document(path: &Path) -> Result<Opened, Error> {
-    let loaded = Document::load(&mut File::open(path)?)?;
-    let Some(problem) = loaded.problem else {
-        return Ok(Opened {
-            document: loaded.document,
-            message: None,
-            can_overwrite: true,
-        });
-    };
-
-    if matches!(problem, Problem::Invalid { .. })
-        && let Ok(repaired) = repair(&mut File::open(path)?)
-    {
-        let message = "This file is from an earlier version and has been converted. Save it as a new \
-            file to keep the conversion.";
-        return Ok(Opened {
-            document: repaired.document,
-            message: Some(message.to_string()),
-            can_overwrite: false,
-        });
-    }
-
-    let is_torn = problem == Problem::Torn;
-    let message = match is_torn {
-        true => {
-            "The last change in this file was not completely saved and has been left out.".into()
+/// Where the document is, and a dot if it has unsaved changes
+fn document_status(app: &Application, ui: &mut Ui) {
+    let (text, problem) = match app.doc.location() {
+        Location::Memory => ("Not saved".to_string(), None),
+        Location::File(path) => {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            (name.to_string_lossy().into_owned(), None)
         }
-        false => format!(
-            "This file has a problem: {problem}.\n\nYou see as much of it as could be read. Saving asks \
-            for a new file, so that nothing is lost."
-        ),
+        Location::Server { address, problem } => (address, problem),
     };
-    Ok(Opened {
-        document: loaded.document,
-        message: Some(message),
-        can_overwrite: is_torn,
-    })
-}
-
-pub fn import_document_from_file(importer: &Importer) -> Result<Option<Document>, Error> {
-    let extensions = importer.file_extensions();
-    let path = rfd::FileDialog::new()
-        .add_filter(importer.get_name(), &extensions)
-        .pick_file();
-
-    if let Some(path) = path {
-        let mut file = File::open(path)?;
-        return Ok(Some(importer.import(&mut file)?));
+    let dot = match app.doc.has_unsaved_changes() {
+        true => " •",
+        false => "",
+    };
+    ui.weak(format!("{text}{dot}"));
+    if let Some(problem) = problem {
+        ui.colored_label(ui.visuals().error_fg_color, "Not synchronised")
+            .on_hover_text(problem);
     }
-
-    Ok(None)
-}
-
-pub fn can_save(document: &Document) -> bool {
-    document.num_operations() > 0
-}
-
-pub fn save_document(
-    document: &mut Document,
-    known_path: Option<PathBuf>,
-) -> Result<Option<PathBuf>, Error> {
-    if let Some(path) = known_path {
-        let mut file = File::create(path.clone())?;
-        document.write(&mut file)?;
-        return Ok(Some(path));
-    }
-
-    let path = rfd::FileDialog::new()
-        .add_filter("BINC files", &["binc"])
-        .save_file();
-
-    if let Some(path) = path {
-        let mut file = File::create(path.clone())?;
-        document.write(&mut file)?;
-        return Ok(Some(path));
-    }
-    Ok(None)
-}
-
-pub fn new_document() -> Document {
-    let mut document = Document::default();
-    document
-        .transact(|tx| {
-            for name in ["First", "Second", "Third"] {
-                let node = tx.add_node("", NodeId::ROOT_NODE)?;
-                tx.set_name(node, name)?;
-            }
-            Ok(())
-        })
-        .expect("the example is valid");
-    document
 }
 
 #[cfg(test)]
@@ -660,15 +599,16 @@ mod tests {
 
     /// 1 and 2 in the root, and 3 in 1
     fn setup_app() -> Application {
-        let mut document = Document::default();
-        document
+        let mut app = Application::empty();
+        app.doc
             .transact(|tx| {
                 let first = tx.add_node("", NodeId::ROOT_NODE)?;
                 tx.add_node("", NodeId::ROOT_NODE)?;
                 tx.add_node("", first)
             })
             .unwrap();
-        Application::new_with_document(document)
+        app.refresh();
+        app
     }
 
     #[test]
@@ -682,16 +622,77 @@ mod tests {
         ] {
             let mut app = Application::new(); // has three nodes
             app.move_node(&NodeId::new(1), &NodeId::ROOT_NODE, gap);
-            assert_eq!(app.document.find_roots(), &expected.map(NodeId::new));
+            assert_eq!(&app.view.root().children, &expected.map(NodeId::new));
         }
+    }
+
+    /// The text on the screen after drawing the toolbar, history, tree and columns without a window
+    fn draw(app: &mut Application) -> String {
+        fn collect(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    text.push_str(t.galley.text());
+                    text.push('\n');
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, text)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        // Some widgets only appear in the second frame
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    create_toolbar(app, ui, |_| {});
+                    crate::history::History::new().create_history(ui, app.view(), &mut |_| {});
+                    crate::tree::NodeTree::new().create_tree(ui, app, &mut |_| {});
+                    crate::column::Columns::new().create_columns(ui, app, &mut |_| {});
+                });
+            });
+            text.clear();
+            output
+                .shapes
+                .iter()
+                .for_each(|s| collect(&s.shape, &mut text));
+        }
+        text
+    }
+
+    #[test]
+    fn shows_the_document() {
+        let folder = std::env::temp_dir().join(format!("binc-gui-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = Application::new();
+        let text = draw(&mut app);
+        assert!(
+            text.contains("0: First") && text.contains("Not saved •"),
+            "{text}"
+        );
+
+        app.doc.save_as(folder.join("a.binc")).unwrap();
+        let text = draw(&mut app);
+        assert!(text.contains("a.binc") && !text.contains('•'), "{text}");
+
+        // Not through the application, so only the event tells that something changed
+        app.doc
+            .clone()
+            .transact(|tx| tx.set_name(NodeId::new(1), "Renamed"))
+            .unwrap();
+        let text = draw(&mut app);
+        assert!(
+            text.contains("0: Renamed") && text.contains("a.binc •"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn selecting_does_not_change_the_document() {
         let mut app = setup_app();
-        let before = app.document.num_operations();
+        let before = app.view.operations().len();
         app.select_node(Some(NodeId::new(1)));
-        assert_eq!(app.document.num_operations(), before);
+        assert_eq!(app.view.operations().len(), before);
     }
 
     #[test]

@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 #![allow(rustdoc::missing_crate_level_docs)]
 
-use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
+use binc_repo::Location;
 use bincgui::app::{Application, GuiAction, create_toolbar};
 use eframe::egui::{ComboBox, Ui};
 use eframe::{App, CreationContext, Storage, egui};
@@ -40,8 +40,9 @@ impl NotesApp {
     }
 
     fn new() -> Self {
-        let mut d = Document::default();
-        let l1 = d
+        let mut application = Application::empty();
+        let list = application
+            .doc()
             .transact(|tx| {
                 let list = tx.add_node("list", NodeId::ROOT_NODE)?;
                 tx.set_name(list, "My List")?;
@@ -51,11 +52,9 @@ impl NotesApp {
             })
             .expect("the example is valid");
 
-        let mut app = Self {
-            application: Application::new_with_document(d),
-        };
-        app.application.ui.root = l1;
-        app
+        application.refresh();
+        application.ui.root = list;
+        Self { application }
     }
 
     fn child_nodes(&self, ui: &mut Ui, node: &Node) {
@@ -93,7 +92,7 @@ impl NotesApp {
 
     fn get_lists(&self) -> Vec<NodeId> {
         // None if no list was ever added, and then nothing matches
-        let list_type = self.application.document.nodes.type_names.get_index("list");
+        let list_type = self.application.view().nodes().type_names.get_index("list");
 
         let mut lists = self
             .application
@@ -163,8 +162,8 @@ impl eframe::App for NotesApp {
     }
 
     fn save(&mut self, storage: &mut dyn Storage) {
-        if let Some(path) = &self.application.document_path {
-            storage.set_string("document_path", path.to_str().unwrap().to_string());
+        if let Location::File(path) = self.application.doc().location() {
+            storage.set_string("document_path", path.to_string_lossy().into_owned());
         }
     }
 }

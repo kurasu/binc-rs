@@ -114,6 +114,11 @@ impl<'a> Transaction<'a> {
         self.nodes
     }
 
+    /// Whether nothing has been changed so far
+    pub fn is_empty(&self) -> bool {
+        self.operations.is_empty()
+    }
+
     pub fn apply(&mut self, mut operation: Operation) -> Result<()> {
         self.nodes.resolve_operation(&mut operation);
         if !operation.is_edit() {

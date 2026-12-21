@@ -11,6 +11,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 |---|---|---|
 | `binc` | `binc/` | The library: format, document model, network protocol. Edition 2024. |
 | `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. Nothing uses it yet. |
+| `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`. Local files, and the old server protocol until phase 6. |
 | `cli` | `cli/` | `cli` binary: inspect files, and act as a toy server (TCP and WebSocket). Edition 2024. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
@@ -83,6 +84,14 @@ and repeat a failure with `BINC_SEED`:
 BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --nocapture
 ```
 
+## Application API (`repo/src`)
+
+`handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
+snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
+this and `binc`'s types for nodes and operations, never `Document`. `file.rs` locks files while they are open, only
+appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
+`old_server.rs` is the client of the old protocol, driven by `DocHandle::poll`.
+
 ## CLI / server (`cli/src`)
 
 `main.rs` (clap): `list`, `create-file`, `history`, `tree`, `validate`, `repair`, `serve <dir> <port>`,
@@ -98,10 +107,9 @@ cargo run -p cli -- serve . 2525
 
 ## GUI (`gui/src`)
 
-`app.rs`: `Application` wraps a `Document` + UI state; UI widgets emit `GuiAction`s handled by
+`app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. `tree.rs` and `column.rs` are the two tree views, `history.rs` the journal view,
-`importer.rs` imports XML into a journal, `persistent_client.rs` syncs a document with a server
-(`host:port/path`). Bins live in `src/bin/`.
+`importer.rs` imports XML into a document. "Connect…" takes `host:port/path`. Bins live in `src/bin/`.
 
 ```bash
 cargo run -p gui --bin binc-explorer

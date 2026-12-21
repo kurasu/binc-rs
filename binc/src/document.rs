@@ -11,7 +11,7 @@ use uuid::Uuid;
 /// A journal together with the tree of nodes that it builds.
 ///
 /// The journal of a document only has valid operations. All edits go through `transact`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Document {
     /// All operations, including those that have been undone
     pub journal: Journal,
@@ -23,7 +23,7 @@ pub struct Document {
     shared: Option<Shared>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Shared {
     /// The operations up to this revision may be known elsewhere, so they are never replaced
     fixed: usize,
@@ -139,8 +139,9 @@ impl Document {
         }
     }
 
-    /// Bring the nodes back in line with the journal, after a change that was given up
-    pub(crate) fn recompute(&mut self) {
+    /// Bring the nodes back in line with the journal, after a change that was given up. Only needed if the
+    /// function passed to `transact` panicked.
+    pub fn recompute(&mut self) {
         self.nodes = compute_nodes(&self.journal, self.revision());
     }
 

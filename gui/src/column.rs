@@ -84,7 +84,7 @@ impl Columns {
                 table = table.sense(Sense::click());
 
                 let mut index: usize = 0;
-                let children = &app.document.nodes.get(node_id).expect("").children;
+                let children = &app.get(node_id).expect("").children;
 
                 table
                     /*.header(22.0, |mut header| {
@@ -137,7 +137,7 @@ impl Columns {
         index_in_parent: usize,
         on_action: &mut impl FnMut(GuiAction),
     ) {
-        let node = app.document.nodes.get(node_id).expect("");
+        let node = app.get(node_id).expect("");
         let node_name = self.get_label(node, index_in_parent);
         let node_id = node.id;
         let mut gui_action: Option<GuiAction> = None;
@@ -213,7 +213,7 @@ impl Columns {
                 ui.close_menu()
             }
             for tag in node.tags.iter() {
-                let name = app.document.nodes.tag_names.get(*tag);
+                let name = app.view().nodes().tag_names.get(*tag);
                 match name {
                     Some(name) => ui.label(name),
                     None => ui.label(format!("tag-{}", tag)),
@@ -271,7 +271,7 @@ impl Columns {
                 let allowed = match hovered_payload.as_ref() {
                     DragDropPayload::WithNode(hovered_node_id) => {
                         // Don't allow dropping onto self or children of self:
-                        !app.document.nodes.is_in_subtree(node_id, *hovered_node_id)
+                        !app.view().nodes().is_in_subtree(node_id, *hovered_node_id)
                     }
                 };
 

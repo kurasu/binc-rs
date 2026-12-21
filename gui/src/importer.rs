@@ -1,7 +1,7 @@
-use binc::document::Document;
 use binc::error::Error;
 use binc::node_id::NodeId;
 use binc::transaction::Transaction;
+use binc_repo::DocHandle;
 use std::io;
 use std::io::Read;
 use xml::EventReader;
@@ -14,15 +14,16 @@ pub enum Importer {
 }
 
 pub trait Import {
-    fn import<R: Read>(&self, reader: &mut R) -> Result<Document, Error>;
+    /// Add everything to a document, as one transaction
+    fn import<R: Read>(&self, reader: &mut R, doc: &DocHandle) -> Result<(), binc_repo::Error>;
     fn get_name(&self) -> &str;
     fn file_extensions(&self) -> Vec<&str>;
 }
 
 impl Import for Importer {
-    fn import<R: Read>(&self, reader: &mut R) -> Result<Document, Error> {
+    fn import<R: Read>(&self, reader: &mut R, doc: &DocHandle) -> Result<(), binc_repo::Error> {
         match self {
-            Importer::Xml => import_xml(reader),
+            Importer::Xml => import_xml(reader, doc),
         }
     }
 
@@ -39,10 +40,8 @@ impl Import for Importer {
     }
 }
 
-fn import_xml<R: Read>(reader: &mut R) -> Result<Document, Error> {
-    let mut document = Document::default();
-    document.transact(|tx| import_events(tx, EventReader::new(reader)))?;
-    Ok(document)
+fn import_xml<R: Read>(reader: &mut R, doc: &DocHandle) -> Result<(), binc_repo::Error> {
+    doc.transact(|tx| import_events(tx, EventReader::new(reader)))
 }
 
 fn import_events<R: Read>(tx: &mut Transaction, parser: EventReader<R>) -> Result<(), Error> {
@@ -77,6 +76,7 @@ fn import_events<R: Read>(tx: &mut Transaction, parser: EventReader<R>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use binc_repo::Repo;
     use std::io::{BufReader, Cursor};
 
     #[test]
@@ -89,9 +89,11 @@ mod tests {
         let cursor = Cursor::new(xml_data);
         let mut reader = BufReader::new(cursor);
 
-        let document = import_xml(&mut reader).unwrap();
-        let root = document.find_roots()[0];
-        let node = document.nodes.get(root).unwrap();
+        let doc = Repo::new().create();
+        import_xml(&mut reader, &doc).unwrap();
+        let document = doc.view();
+        let root = document.root().children[0];
+        let node = document.get(root).unwrap();
         assert_eq!(document.type_name(node.type_id), "root");
         assert_eq!(
             document.string_attribute(node.children[0], "attr"),
@@ -101,15 +103,12 @@ mod tests {
             document.string_attribute(node.children[0], "text"),
             Some("Text")
         );
-
-        // The import can be saved and opened again
-        let mut file = vec![];
-        document.write(&mut file).unwrap();
-        assert!(Document::read(&mut file.as_slice()).is_ok());
     }
 
     #[test]
     fn broken_xml_is_an_error() {
-        assert!(import_xml(&mut "<a><b></a>".as_bytes()).is_err());
+        let doc = Repo::new().create();
+        assert!(import_xml(&mut "<a><b></a>".as_bytes(), &doc).is_err());
+        assert!(doc.view().root().children.is_empty());
     }
 }

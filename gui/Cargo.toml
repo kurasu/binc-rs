@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
+binc-repo = { path = "../repo" }
 egui_extras = "0.31.0"
 env_logger = "0.11.6"
 rfd = "0.15.2"

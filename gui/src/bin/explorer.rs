@@ -36,7 +36,7 @@ impl ExplorerApp {
 
     fn node_type(&self, id: NodeId) -> String {
         match self.get_node(id).type_id {
-            Some(id) => self.application.document.type_name(Some(id)),
+            Some(id) => self.application.view().type_name(Some(id)),
             None => format!("Type #{}", id),
         }
     }
@@ -150,7 +150,7 @@ impl ExplorerApp {
                         ui.end_row();
 
                         for at in node.attributes.iter() {
-                            ui.label(self.application.document.attribute_name(at.key));
+                            ui.label(self.application.view().attribute_name(at.key));
                             ui.label(format!("{}", at.value));
                             ui.end_row();
                         }
@@ -202,7 +202,7 @@ impl eframe::App for ExplorerApp {
                         .show(ui, |ui| {
                             self.history.create_history(
                                 ui,
-                                &self.application.document,
+                                self.application.view(),
                                 &mut on_action,
                             );
                         });

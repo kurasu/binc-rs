@@ -1,7 +1,7 @@
 use crate::app::{Application, GuiAction};
-use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
+use binc_repo::View;
 use eframe::egui::StrokeKind::Inside;
 use eframe::egui::{
     CursorIcon, DragAndDrop, Frame, Id, InnerResponse, LayerId, Order, Sense, Ui, UiBuilder,
@@ -46,8 +46,8 @@ impl NodeTree {
         index_in_parent: usize,
         on_action: &mut impl FnMut(GuiAction),
     ) {
-        let node = app.document.nodes.get(node_id).expect("");
-        let node_name = self.get_label(&app.document, node, index_in_parent);
+        let node = app.get(node_id).expect("");
+        let node_name = self.get_label(app.view(), node, index_in_parent);
 
         let id = ui.make_persistent_id(node_id);
         let id2 = ui.make_persistent_id(node_id.index() + 100000000);
@@ -107,7 +107,7 @@ impl NodeTree {
             if has_children && is_expanded {
                 ui.indent(id2, |ui| {
                     ui.vertical(|ui| {
-                        let children = &app.document.nodes.get(node_id).expect("").children;
+                        let children = &app.get(node_id).expect("").children;
                         for (index, child_id) in children.iter().enumerate() {
                             self.create_node(ui, app, *child_id, index, on_action);
                         }
@@ -173,7 +173,7 @@ impl NodeTree {
                 let allowed = match hovered_payload.as_ref() {
                     DragDropPayload::WithNode(hovered_node_id) => {
                         // Don't allow dropping onto self or children of self:
-                        !app.document.nodes.is_in_subtree(node_id, *hovered_node_id)
+                        !app.view().nodes().is_in_subtree(node_id, *hovered_node_id)
                     }
                 };
 
@@ -248,14 +248,14 @@ impl NodeTree {
             ui.close_menu()
         }
         for tag in node.tags.iter() {
-            ui.label(app.document.tag_name(*tag));
+            ui.label(app.view().tag_name(*tag));
         }
     }
 
-    fn get_label(&self, document: &Document, node: &Node, index_in_parent: usize) -> String {
+    fn get_label(&self, view: &View, node: &Node, index_in_parent: usize) -> String {
         let name = node.get_name();
         let type_id = node.get_type();
-        let type_name = document.type_name(type_id);
+        let type_name = view.type_name(type_id);
 
         if let Some(name) = name {
             if let Some(_t) = type_id {

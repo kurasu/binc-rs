@@ -2,6 +2,7 @@
 #![allow(rustdoc::missing_crate_level_docs)]
 
 use binc::node_id::NodeId;
+use binc_repo::Location;
 use bincgui::app::{Application, create_toolbar};
 use eframe::{App, CreationContext, Storage, egui};
 use std::path::PathBuf;
@@ -59,20 +60,20 @@ impl IssuesApp {
 
             if let Some(issue_id) = self
                 .application
-                .document
-                .nodes
+                .view()
+                .nodes()
                 .type_names
                 .get_index("issue")
             {
                 let mut issues = vec![];
                 let summary_id = self
                     .application
-                    .document
-                    .nodes
+                    .view()
+                    .nodes()
                     .attribute_names
                     .get_index("summary");
 
-                for node in self.application.document.nodes.nodes().rev() {
+                for node in self.application.view().nodes().nodes().rev() {
                     if Some(issue_id) == node.type_id
                         && let Some(summary) =
                             summary_id.and_then(|id| node.get_string_attribute(id))
@@ -105,29 +106,29 @@ impl eframe::App for IssuesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let summary_id = self
             .application
-            .document
-            .nodes
+            .view()
+            .nodes()
             .attribute_names
             .get_index("summary")
             .unwrap_or(0);
         let permalink_id = self
             .application
-            .document
-            .nodes
+            .view()
+            .nodes()
             .attribute_names
             .get_index("permalink")
             .unwrap_or(0);
         let assignee_id = self
             .application
-            .document
-            .nodes
+            .view()
+            .nodes()
             .attribute_names
             .get_index("assignee")
             .unwrap_or(0);
         let status_id = self
             .application
-            .document
-            .nodes
+            .view()
+            .nodes()
             .attribute_names
             .get_index("status")
             .unwrap_or(0);
@@ -157,9 +158,12 @@ impl eframe::App for IssuesApp {
                     .stroke(ctx.style().visuals.widgets.noninteractive.bg_stroke);
 
                 for id in &self.found_issues {
+                    // It may be from another document, or have been removed since the search
+                    let Some(node) = self.application.get(*id) else {
+                        continue;
+                    };
                     f.show(ui, |ui| {
                         ui.horizontal_top(|ui| {
-                            let node = self.application.document.nodes.get(*id).unwrap();
                             let key = node.get_name().unwrap_or("?");
                             let label = node.get_string_attribute(summary_id).unwrap_or("?");
                             let status = node
@@ -185,8 +189,8 @@ impl eframe::App for IssuesApp {
     }
 
     fn save(&mut self, storage: &mut dyn Storage) {
-        if let Some(path) = &self.application.document_path {
-            storage.set_string("document_path", path.to_str().unwrap().to_string());
+        if let Location::File(path) = self.application.doc().location() {
+            storage.set_string("document_path", path.to_string_lossy().into_owned());
         }
     }
 }

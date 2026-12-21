@@ -33,16 +33,6 @@ All ids up to 204 take one byte.
 
 Assigned so far: 160 is a transaction (SP1), 161 a checksum (SP4).
 
-## New operations
-
-*Added after the review of the live sync protocol, for the spec owner to confirm.*
-
-**Only `Add Node` and the `Define … Name` operations create ids.** No later operation creates a node, and one that
-defines another kind of name gives those ids a dictionary of their own. A new field of an existing operation doesn't create ids either.
-
-Otherwise a server that doesn't know the operation would give the same id to the next new node. A program that does
-know it would then find that node invalid, and could never open the document again.
-
 ## Effect on binc-rs
 
 binc-rs has been using ids from 0x10 to 0x6F for its experiments (tags, comments, snapshot, checksum,

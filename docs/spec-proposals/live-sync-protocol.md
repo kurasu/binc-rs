@@ -198,8 +198,6 @@ server. But it can't replace aliases in them. So the client compares them with t
 one that has an alias once the real id is known. If that is not possible, because the same transaction adds the node,
 it treats the transaction as rejected.
 
-This also relies on a [rule for new operations](sp8-operation-ids.md#new-operations): they don't create ids.
-
 Only one `Submit` at a time per document. A second one could otherwise be accepted although it builds on
 a rejected one.
 
@@ -230,7 +228,9 @@ each connection.
 - Presence: who else has the document open, and what they have selected (phase 7).
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
-  one on a node that it moved.
+  one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
+  same id to something else. Clients that know the operation then can't open the document any more. A rule that
+  only `Add Node` and `Define … Name` create ids would prevent that, but it is too early to decide on one.
 - Uploading a file that is larger than the largest message.
 - Telling the user when a server lost confirmed changes, for example because of a restored backup.
 - Finding out quickly that a connection is dead. Browsers can't send WebSocket pings.
@@ -257,5 +257,5 @@ And these came from the review of the first complete text:
 8. **A range of versions** in `Connect`.
 9. **The addresses**: the schemes, the WebSocket path and subprotocol, and the default ports. 2525 is only what
    binc-rs has been using in its examples; it is not registered.
-10. **The list of known operations** in `Connected`, and the rule in SP8 that new operations don't create ids.
+10. **The list of known operations** in `Connected`.
 11. **A client gives up** on a document after failing twice.

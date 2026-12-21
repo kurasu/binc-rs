@@ -430,32 +430,18 @@ impl Document {
     }
 
     pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
-        let key = self.nodes.attribute_names.get_index(attribute)?;
-        self.nodes.get(node)?.get_string_attribute(key)
+        self.nodes.string_attribute(node, attribute)
     }
 
     pub fn type_name(&self, id: Option<usize>) -> String {
-        if let Some(id) = id {
-            match self.nodes.type_names.get(id) {
-                Some(name) => name.to_string(),
-                None => format!("Type #{}", id),
-            }
-        } else {
-            "None".to_string()
-        }
+        self.nodes.type_name(id)
     }
 
     pub fn attribute_name(&self, id: usize) -> String {
-        match self.nodes.attribute_names.get(id) {
-            Some(name) => name.to_string(),
-            None => format!("Attribute #{}", id),
-        }
+        self.nodes.attribute_name(id)
     }
 
     pub fn tag_name(&self, id: usize) -> String {
-        match self.nodes.tag_names.get(id) {
-            Some(name) => name.to_string(),
-            None => format!("Tag #{}", id),
-        }
+        self.nodes.tag_name(id)
     }
 }

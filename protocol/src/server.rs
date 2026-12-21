@@ -14,6 +14,9 @@ use std::io;
 use std::ops::Range;
 use uuid::Uuid;
 
+/// Clients can show progress, and react to other things, between the parts of a large document
+const CHUNK_SIZE: usize = 1 << 18;
+
 /// Where the documents are stored. Paths have been checked: they consist of names separated by `/`, and none
 /// of them is empty, `.` or `..`.
 pub trait Storage {
@@ -473,6 +476,7 @@ impl Chunk {
 /// Split operations into messages. Each has at least one whole transaction, and ends before it gets much
 /// larger than `size`.
 fn appended(journal: &Journal, range: Range<usize>, hash: Option<Hash>, size: usize) -> Vec<Chunk> {
+    let size = size.min(CHUNK_SIZE);
     let mut hash = hash.unwrap_or_else(|| journal.hash_at(range.start));
     let mut chunks: Vec<Chunk> = vec![];
     for transaction in journal.transactions_from(range.start) {

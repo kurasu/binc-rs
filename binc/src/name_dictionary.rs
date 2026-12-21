@@ -12,6 +12,14 @@ impl NameDictionary {
         self.names.insert(id, name.to_string());
     }
 
+    /// Go back to an earlier name, or none
+    pub(crate) fn restore(&mut self, id: usize, name: Option<String>) {
+        match name {
+            Some(name) => _ = self.names.insert(id, name),
+            None => _ = self.names.remove(&id),
+        }
+    }
+
     pub fn get(&self, id: usize) -> Option<&str> {
         self.names.get(&id).map(String::as_str)
     }

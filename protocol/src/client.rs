@@ -179,6 +179,24 @@ impl Client {
         }
     }
 
+    /// Continue as a client that was stored, with its session and the number of connections it had. That number
+    /// must have been stored before the last connection was made.
+    pub fn resume(name: &str, token: &str, session: Uuid, connections: u64) -> Client {
+        Client {
+            connections,
+            ..Client::new(name, token, session)
+        }
+    }
+
+    pub fn session(&self) -> Uuid {
+        self.session
+    }
+
+    /// The number of connections so far
+    pub fn connections(&self) -> u64 {
+        self.connections
+    }
+
     /// The next message to send to the server
     pub fn next_message(&mut self) -> Option<Vec<u8>> {
         self.messages.pop_front()
@@ -279,14 +297,19 @@ impl Client {
 
     /// Follow a document. It is empty until `Event::Changed`.
     pub fn open(&mut self, path: &str) -> DocumentId {
-        self.last_document += 1;
-        let id = DocumentId(self.last_document);
         // Every replica needs its own session
         let session = u128::from_be_bytes(*self.session.as_bytes());
-        let session = Uuid::from_u128(session.wrapping_add(u128::from(self.last_document)));
+        let session = Uuid::from_u128(session.wrapping_add(u128::from(self.last_document + 1)));
+        self.open_replica(path, Replica::new(session))
+    }
+
+    /// Follow a document of which there is a copy already, see `Replica::resume`
+    pub fn open_replica(&mut self, path: &str, replica: Replica) -> DocumentId {
+        self.last_document += 1;
+        let id = DocumentId(self.last_document);
         let open = OpenDocument {
             path: path.to_string(),
-            replica: Replica::new(session),
+            replica,
             state: State::Offline,
             submitted: None,
             failures: 0,

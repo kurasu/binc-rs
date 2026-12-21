@@ -1,11 +1,13 @@
 //! Property tests for the codec and for replaying journals.
 
+use binc::alias::AliasMap;
 use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::Journal;
 use binc::network_protocol::{NetworkRequest, NetworkResponse, RemotePath};
 use binc::node_id::NodeId;
+use binc::node_store::FIRST_ALIAS;
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
 use proptest::collection::vec;
@@ -132,6 +134,41 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         1 => operation(),
     ]
+}
+
+/// Change the ids and indexes of nodes, so that the operation is nearly always valid
+fn fit(mut operation: Operation, doc: &Document) -> Operation {
+    let ids: Vec<NodeId> = doc.nodes.nodes().map(|n| n.id).collect();
+    let pick = |id: &mut NodeId| *id = ids[id.index() % ids.len()];
+    let count = |id: NodeId| doc.nodes.get(id).unwrap().children.len();
+    match &mut operation {
+        Operation::AddNode {
+            id,
+            parent,
+            index_in_parent,
+            ..
+        } => {
+            *id = doc.nodes.next_node_id();
+            pick(parent);
+            *index_in_parent %= count(*parent) + 1;
+        }
+        Operation::MoveNode {
+            id,
+            new_parent,
+            index_in_new_parent,
+        } => {
+            pick(id);
+            pick(new_parent);
+            *index_in_new_parent %= count(*new_parent).max(1);
+        }
+        Operation::RemoveNode { id } => pick(id),
+        Operation::SetName { node, .. }
+        | Operation::SetType { node, .. }
+        | Operation::SetAttribute { node, .. }
+        | Operation::SetTag { node, .. } => pick(node),
+        _ => {}
+    }
+    operation
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +416,47 @@ proptest! {
         prop_assert_eq!(Some(length), expected);
         prop_assert_eq!(loaded.problem, (length < cut).then_some(Problem::Torn));
         prop_assert_eq!(&save(&loaded.document)[..], &bytes[..length]);
+    }
+
+    /// A server goes on with the document after rejecting a transaction, so nothing of it may remain
+    #[test]
+    fn rejecting_changes_nothing(
+        before in vec(likely_operation(), 0..40),
+        operations in vec(likely_operation(), 1..12),
+    ) {
+        let mut doc = Document::default();
+        for operation in before {
+            let _ = doc.apply(fit(operation, &doc));
+        }
+        // So that it gets to the end
+        let mut copy = doc.clone();
+        let mut possible = vec![];
+        for operation in operations {
+            let mut operation = fit(operation, &copy);
+            if copy.apply(operation.clone()).is_ok() {
+                // New nodes need an alias, but later operations can already use the real id
+                if let Operation::AddNode { id, .. } = &mut operation {
+                    *id = NodeId::new(FIRST_ALIAS + id.index());
+                }
+                possible.push(operation);
+            }
+        }
+        let operations = possible;
+        let mut bytes = vec![];
+        let info = TransactionInfo::default();
+        let count = operations.len() + 1;
+        Operation::Transaction { count, info }.write(&mut bytes).unwrap();
+        for operation in &operations {
+            operation.write(&mut bytes).unwrap();
+        }
+        // Always fails, but only at the end
+        Operation::RemoveNode { id: NodeId::new(0) }.write(&mut bytes).unwrap();
+        let journal = Journal::parse_operations(&bytes).unwrap();
+        let before = (format!("{:?}", doc.nodes), save(&doc));
+        let mut places = std::iter::empty();
+        let result = doc.accept(&journal, 0..journal.len(), &mut AliasMap::default(), &mut places);
+        prop_assert!(result.is_err());
+        prop_assert_eq!(before, (format!("{:?}", doc.nodes), save(&doc)));
     }
 
     /// Any sequence of operations can be opened without a panic, and what is left is valid.

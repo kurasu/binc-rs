@@ -1,9 +1,10 @@
-use crate::alias::{Aliases, IdKind};
+use crate::alias::{Aliases, IdKind, defined_name};
 use crate::attributes::{AttributeStore, AttributeValue};
 use crate::comments::Comments;
 use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
+use crate::operation::Operation;
 use std::collections::BTreeMap;
 
 /// The first id that is an alias (SP5). Aliases are never used in a document.
@@ -30,6 +31,17 @@ impl Default for NodeStore {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// What some operations changed, to go back to how it was before them
+#[derive(Default)]
+pub(crate) struct Backup {
+    /// The nodes that were changed or removed, or `None` for those that didn't exist
+    nodes: BTreeMap<NodeId, Option<Node>>,
+    /// In the order in which they were defined
+    names: Vec<(IdKind, usize, Option<String>)>,
+    /// The next node id, and whether the document was complete
+    state: Option<(usize, bool)>,
 }
 
 fn check_index(index: usize, count: usize) -> Result {
@@ -124,6 +136,101 @@ impl NodeStore {
         } else {
             Err(InvalidOperation::IdOutOfRange(id))
         }
+    }
+
+    /// Remember what an operation is about to change. Only for a store without aliases.
+    pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
+        backup
+            .state
+            .get_or_insert((self.next_node_id, self.is_complete));
+        let mut keep = |id: NodeId| {
+            let node = || self.nodes.get(&id).cloned();
+            backup.nodes.entry(id).or_insert_with(node);
+        };
+        match operation {
+            Operation::AddNode { id, parent, .. } => {
+                keep(*id);
+                keep(*parent);
+            }
+            Operation::MoveNode { id, new_parent, .. } => {
+                keep(*id);
+                keep(*new_parent);
+                self.get(*id).and_then(|n| n.parent).map(keep);
+            }
+            Operation::RemoveNode { id } => {
+                self.get(*id).and_then(|n| n.parent).map(&mut keep);
+                let mut below = vec![*id];
+                while let Some(id) = below.pop() {
+                    keep(id);
+                    below.extend(self.get(id).iter().flat_map(|n| &n.children));
+                }
+            }
+            Operation::SetType { node, .. }
+            | Operation::SetName { node, .. }
+            | Operation::SetAttribute { node, .. }
+            | Operation::SetTag { node, .. }
+            | Operation::RemoveTag { node, .. }
+            | Operation::AddComment { node, .. } => keep(*node),
+            Operation::DefineTypeName { .. }
+            | Operation::DefineAttributeName { .. }
+            | Operation::DefineTagName { .. } => {
+                if let Some((kind, id, _)) = defined_name(operation) {
+                    let old = self.names(kind).and_then(|n| n.get(id));
+                    backup.names.push((kind, id, old.map(str::to_string)));
+                }
+            }
+            Operation::Transaction { .. }
+            | Operation::Checksum { .. }
+            | Operation::Snapshot { .. }
+            | Operation::UnknownOperation { .. } => {}
+        }
+    }
+
+    /// Go back to how everything was before the operations of the backup
+    pub(crate) fn restore(&mut self, backup: Backup) {
+        for (id, node) in backup.nodes {
+            match node {
+                Some(node) => _ = self.nodes.insert(id, node),
+                None => _ = self.nodes.remove(&id),
+            }
+        }
+        for (kind, id, name) in backup.names.into_iter().rev() {
+            let names = match kind {
+                IdKind::Node => continue,
+                IdKind::Type => &mut self.type_names,
+                IdKind::Attribute => &mut self.attribute_names,
+                IdKind::Tag => &mut self.tag_names,
+            };
+            names.restore(id, name);
+        }
+        if let Some((next_node_id, is_complete)) = backup.state {
+            self.next_node_id = next_node_id;
+            self.is_complete = is_complete;
+        }
+    }
+
+    pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
+        let key = self.attribute_names.get_index(attribute)?;
+        self.get(node)?.get_string_attribute(key)
+    }
+
+    /// The name of a type, or a description if it has none
+    pub fn type_name(&self, id: Option<usize>) -> String {
+        let Some(id) = id else {
+            return "None".to_string();
+        };
+        let name = self.type_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Type #{id}"))
+    }
+
+    pub fn attribute_name(&self, id: usize) -> String {
+        let name = self.attribute_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Attribute #{id}"))
+    }
+
+    pub fn tag_name(&self, id: usize) -> String {
+        let name = self.tag_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Tag #{id}"))
     }
 
     /// Don't use an id for something new again

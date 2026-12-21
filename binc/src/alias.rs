@@ -5,7 +5,7 @@ use crate::error::{Error, InvalidOperation};
 use crate::journal::Journal;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
-use crate::node_store::{FIRST_ALIAS, NodeStore};
+use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::Operation;
 use crate::place::{Place, has_place, set_index};
 use std::collections::BTreeMap;
@@ -167,6 +167,7 @@ impl Document {
     ) -> Result<(), Error> {
         let mut new_aliases = aliases.clone();
         let mut bytes = vec![];
+        let mut backup = Backup::default();
         let result = transaction.clone().try_for_each(|index| {
             let original = &journal.operations()[index];
             if matches!(
@@ -180,8 +181,6 @@ impl Document {
             let place = has_place(&operation).then(|| places.next()).flatten();
             let place = place.map(|p| new_aliases.resolve_place(p));
             set_index(&mut operation, place, &self.nodes);
-            operation.apply(&mut self.nodes)?;
-
             // Keep the original bytes if possible
             let encoded = journal.encoded(index);
             if operation.encode() == original.encode() {
@@ -191,19 +190,21 @@ impl Document {
                 let malformed = |e: std::io::Error| InvalidOperation::Malformed(e.to_string());
                 bytes.extend(encoded.map_err(malformed)?);
             }
-            Ok(())
+            // The last operation changes nothing if it fails
+            if index + 1 < transaction.end {
+                self.nodes.back_up(&operation, &mut backup);
+            }
+            operation.apply(&mut self.nodes)
         });
-        match result {
-            Ok(()) => {
-                self.journal.append(Journal::parse_operations(&bytes)?);
-                *aliases = new_aliases;
-                Ok(())
-            }
-            Err(reason) => {
-                self.recompute();
-                Err(reason.into())
-            }
+        if let Err(reason) = result {
+            // The journal may be long, so don't replay it
+            self.nodes.restore(backup);
+            return Err(reason.into());
         }
+        let accepted = Journal::parse_operations(&bytes).expect("the operations were just encoded");
+        self.journal.append(accepted);
+        *aliases = new_aliases;
+        Ok(())
     }
 }
 

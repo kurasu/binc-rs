@@ -3,7 +3,7 @@
 use crate::alias::{AliasMap, Aliases, defined_name};
 use crate::document::Document;
 use crate::error::{Error, InvalidOperation};
-use crate::journal::Hash;
+use crate::journal::{Hash, Journal};
 use crate::node_store::{FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
@@ -11,6 +11,7 @@ use crate::reverse::Step;
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A transaction that the server has not confirmed yet
@@ -41,6 +42,24 @@ impl Draft {
         operations.any(|o| !is_known(o.operation_id()) && has_alias(o))
     }
 
+    /// The opposite of `encode`. The transaction must have an id.
+    pub fn decode(transaction: &[u8], places: Vec<Place>) -> Result<Draft, Error> {
+        let journal = Journal::parse_operations(transaction)?;
+        let is_one = journal.transactions().count() == 1;
+        match journal.operations().split_first() {
+            Some((Operation::Transaction { info, .. }, operations))
+                if is_one && info.id.is_some() =>
+            {
+                Ok(Draft {
+                    info: info.clone(),
+                    operations: operations.to_vec(),
+                    places,
+                })
+            }
+            _ => Err(std::io::Error::other("not a transaction with an id").into()),
+        }
+    }
+
     /// As it is sent to the server, together with the places
     pub fn encode(&self) -> Vec<u8> {
         let info = self.info.clone();
@@ -60,7 +79,7 @@ pub struct Replica {
     confirmed: Document,
     hash: Hash,
     /// The view: the confirmed nodes with the drafts applied
-    nodes: NodeStore,
+    nodes: Arc<NodeStore>,
     drafts: VecDeque<Draft>,
     /// Whether operations have been received that are not in the view yet
     is_stale: bool,
@@ -83,7 +102,7 @@ impl Replica {
         let confirmed = Document::default();
         let mut replica = Replica {
             hash: confirmed.hash(),
-            nodes: NodeStore::new(),
+            nodes: Arc::default(),
             confirmed,
             drafts: VecDeque::new(),
             is_stale: false,
@@ -95,14 +114,57 @@ impl Replica {
             undo: vec![],
             redo: vec![],
         };
-        replica.nodes.aliases = Some(Aliases::default());
+        Arc::make_mut(&mut replica.nodes).aliases = Some(Aliases::default());
         replica
+    }
+
+    /// Continue with a document and drafts that were stored. The session has to be a new one, or transactions
+    /// would get the same ids as earlier ones.
+    pub fn resume(session: Uuid, confirmed: Document, drafts: Vec<Draft>) -> Replica {
+        let mut replica = Replica::new(session);
+        replica.hash = confirmed.hash();
+        replica.confirmed = confirmed;
+        let mut aliases = Aliases::default();
+        for operation in drafts.iter().flat_map(|d| &d.operations) {
+            operation.clone().for_each_id(|kind, _, id| {
+                if *id >= FIRST_ALIAS {
+                    let next = &mut aliases.next[kind as usize];
+                    *next = (*id + 1).max(*next);
+                }
+            });
+        }
+        Arc::make_mut(&mut replica.nodes).aliases = Some(aliases);
+        replica.sent = drafts.len();
+        replica.drafts = drafts.into();
+        replica.update_view();
+        replica
+    }
+
+    /// The confirmed document with all drafts that are possible, for storing it elsewhere. New things get
+    /// their real ids, which may be others than on the server.
+    pub fn to_document(&self) -> Document {
+        let mut document = self.confirmed.clone();
+        let mut aliases = AliasMap::default();
+        for draft in &self.drafts {
+            let journal = Journal::parse_operations(&draft.encode());
+            let journal = journal.expect("a draft is a transaction");
+            let mut places = draft.places.iter().copied();
+            // One that is not possible is not shown to the user either
+            let _ = document.accept(&journal, 0..journal.len(), &mut aliases, &mut places);
+        }
+        document
     }
 
     /// What the user sees. `NodeStore::get` also takes an alias, but use `NodeStore::resolve` before
     /// comparing ids.
     pub fn nodes(&self) -> &NodeStore {
         &self.nodes
+    }
+
+    /// What the user sees now, which doesn't change later. The next edit has to copy the nodes if this still
+    /// exists.
+    pub fn snapshot(&self) -> Arc<NodeStore> {
+        self.nodes.clone()
     }
 
     /// The document as it is on the server, as far as this copy knows
@@ -142,7 +204,7 @@ impl Replica {
             return Err(Error::ReadOnly);
         }
         let backup = self.is_stale.then(|| self.nodes.clone());
-        let mut transaction = Transaction::new(&mut self.nodes, true);
+        let mut transaction = Transaction::new(Arc::make_mut(&mut self.nodes), true);
         let result = edit(&mut transaction);
         let places = transaction.take_places();
         let (operations, reverse) = transaction.into_parts();
@@ -194,7 +256,7 @@ impl Replica {
 
     /// Give up the edits that were just made. Usually that is computing the view again, but not when it would
     /// show a document that is only partly received.
-    fn restore(&mut self, backup: Option<NodeStore>) {
+    fn restore(&mut self, backup: Option<Arc<NodeStore>>) {
         match backup {
             Some(nodes) => self.nodes = nodes,
             None => self.update_view(),
@@ -292,7 +354,8 @@ impl Replica {
     /// is received at once, it is enough to call this at the end.
     pub fn update_view(&mut self) {
         self.is_stale = false;
-        let next = self.nodes.aliases.take().unwrap_or_default().next;
+        let next = self.nodes.aliases.as_ref();
+        let next = next.map_or_else(|| Aliases::default().next, |a| a.next);
         let mut skip = BTreeSet::new();
         'again: loop {
             let mut nodes = self.confirmed.nodes.clone();
@@ -326,7 +389,7 @@ impl Replica {
                     }
                 }
             }
-            self.nodes = nodes;
+            self.nodes = Arc::new(nodes);
             return;
         }
     }
@@ -366,7 +429,7 @@ impl Replica {
     /// others made it impossible
     fn apply_steps(&mut self, steps: Vec<Step>) -> Option<(Uuid, Option<Vec<Step>>)> {
         let backup = self.is_stale.then(|| self.nodes.clone());
-        let mut transaction = Transaction::new(&mut self.nodes, true);
+        let mut transaction = Transaction::new(Arc::make_mut(&mut self.nodes), true);
         let result = steps
             .into_iter()
             .try_for_each(|step| transaction.apply_step(step));

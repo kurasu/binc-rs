@@ -2,7 +2,6 @@
 #![allow(rustdoc::missing_crate_level_docs)]
 
 use binc::node_id::NodeId;
-use binc_repo::Location;
 use bincgui::app::{Application, create_toolbar};
 use eframe::{App, CreationContext, Storage, egui};
 use std::path::PathBuf;
@@ -43,7 +42,7 @@ impl IssuesApp {
 impl IssuesApp {
     fn new() -> Self {
         Self {
-            application: Application::new(),
+            application: Application::new().with_storage("Got issues"),
             search_string: String::new(),
             found_issues: vec![],
         }
@@ -189,8 +188,8 @@ impl eframe::App for IssuesApp {
     }
 
     fn save(&mut self, storage: &mut dyn Storage) {
-        if let Location::File(path) = self.application.doc().location() {
-            storage.set_string("document_path", path.to_string_lossy().into_owned());
+        if let Some(address) = self.application.address() {
+            storage.set_string("document_path", address);
         }
     }
 }

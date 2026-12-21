@@ -1,5 +1,5 @@
 use crate::app::GuiAction;
-use binc_repo::View;
+use binc_repo::DocHandle;
 use eframe::egui::Ui;
 
 pub struct History {
@@ -19,17 +19,22 @@ impl History {
         }
     }
 
-    pub fn create_history(&self, ui: &mut Ui, view: &View, _on_action: &mut impl FnMut(GuiAction)) {
-        let (done, undone) = view.operations().split_at(view.revision());
+    pub fn create_history(
+        &self,
+        ui: &mut Ui,
+        doc: &DocHandle,
+        _on_action: &mut impl FnMut(GuiAction),
+    ) {
+        let binc_repo::History { done, undone } = doc.history(100);
 
         if !undone.is_empty() {
-            undone.iter().rev().take(30).for_each(|change| {
+            undone.iter().take(30).rev().for_each(|change| {
                 ui.weak(change.to_string());
             });
             ui.separator();
         }
 
-        done.iter().rev().take(100).for_each(|change| {
+        done.iter().rev().for_each(|change| {
             ui.label(change.to_string());
         });
     }

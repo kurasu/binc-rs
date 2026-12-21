@@ -3,7 +3,6 @@
 
 use binc::node_id::NodeId;
 use binc::node_store::Node;
-use binc_repo::Location;
 use bincgui::app::{Application, GuiAction, create_toolbar};
 use eframe::egui::{ComboBox, Ui};
 use eframe::{App, CreationContext, Storage, egui};
@@ -40,7 +39,7 @@ impl NotesApp {
     }
 
     fn new() -> Self {
-        let mut application = Application::empty();
+        let mut application = Application::empty().with_storage("Notes");
         let list = application
             .doc()
             .transact(|tx| {
@@ -162,8 +161,8 @@ impl eframe::App for NotesApp {
     }
 
     fn save(&mut self, storage: &mut dyn Storage) {
-        if let Location::File(path) = self.application.doc().location() {
-            storage.set_string("document_path", path.to_string_lossy().into_owned());
+        if let Some(address) = self.application.address() {
+            storage.set_string("document_path", address);
         }
     }
 }

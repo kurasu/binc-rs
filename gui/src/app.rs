@@ -2,12 +2,12 @@ use crate::importer::{IMPORTERS, Import, Importer};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
-use binc_repo::{DocHandle, Error, Event, Location, Repo, View};
+use binc_repo::{DocHandle, Error, Event, Location, Repo, ServerStatus, View};
 use eframe::egui;
-use eframe::egui::{Id, Modal, Ui};
+use eframe::egui::{Id, Modal, TextEdit, Ui};
 use std::collections::HashSet;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,8 +62,11 @@ pub struct UiState {
     pub selected_node_name: String,
     expanded_nodes: HashSet<NodeId>,
     pub is_editing: bool,
-    host_address: String,
+    address: String,
+    token: String,
     show_connect_dialog: bool,
+    /// What the user should know, until it is closed
+    messages: Vec<String>,
 }
 
 impl Default for UiState {
@@ -74,8 +77,10 @@ impl Default for UiState {
             selected_node_name: String::new(),
             expanded_nodes: HashSet::new(),
             is_editing: false,
-            host_address: "".to_string(),
+            address: "binc://localhost/".to_string(),
+            token: String::new(),
             show_connect_dialog: false,
+            messages: vec![],
         }
     }
 }
@@ -86,6 +91,8 @@ pub struct Application {
     /// The document as it is shown now. See `edit_document`.
     view: View,
     events: Receiver<Event>,
+    /// Whether the document can wake up the user interface
+    is_connected: bool,
     pub ui: UiState,
 }
 
@@ -102,11 +109,14 @@ impl Application {
         &self.view
     }
 
-    pub(crate) fn connect_to_url(&mut self, url: &str) {
-        match self.repo.open_old_server(url) {
-            Ok(doc) => self.set_document(doc),
-            Err(error) => show_error::<()>(Err(error), "Failed to connect to host"),
+    /// Open the document at the address in the dialog, after putting the current one there if `upload` is set
+    fn connect(&mut self, upload: bool) -> Result<(), Error> {
+        self.repo.set_token(&self.ui.token);
+        let url = self.ui.address.trim().to_string();
+        if upload {
+            self.doc.upload(&url)?;
         }
+        self.open(url)
     }
 
     /// Show changes that were not made through `edit_document`
@@ -123,16 +133,22 @@ impl Application {
         result
     }
 
-    /// Exchange changes with the server, if there is one, and show what others changed
+    /// Show what others changed, and what happened to the document
     fn update(&mut self, ctx: &egui::Context) {
-        if matches!(self.doc.location(), Location::Server { .. })
-            && let Some(delay) = self.edit_document(DocHandle::poll)
-        {
-            // Without this, nothing is sent or received while the user does nothing
-            ctx.request_repaint_after(delay);
+        if !self.is_connected {
+            let ctx = ctx.clone();
+            self.doc.on_event(move || ctx.request_repaint());
+            self.is_connected = true;
         }
-        if self.events.try_iter().any(|e| e == Event::Changed) {
+        let events: Vec<Event> = self.events.try_iter().collect();
+        if events.contains(&Event::Changed) {
             self.refresh();
+        }
+        for event in events {
+            if let Event::Rejected { reason } = event {
+                let text = format!("One of your changes was not possible any more: {reason}");
+                self.ui.messages.push(text);
+            }
         }
     }
 }
@@ -193,13 +209,33 @@ impl Application {
             repo,
             view: doc.view(),
             events: doc.subscribe(),
+            is_connected: false,
             doc,
             ui: UiState::default(),
         }
     }
 
+    /// Keep documents of servers in the folder of the application, for working without a connection
+    #[must_use]
+    pub fn with_storage(mut self, name: &str) -> Application {
+        if let Some(folder) = eframe::storage_dir(name) {
+            self.repo = self.repo.with_storage(folder.join("documents"));
+        }
+        self
+    }
+
+    /// What `open_path` needs to open the document again, if it is stored somewhere
+    pub fn address(&self) -> Option<String> {
+        match self.doc.location() {
+            Location::Memory => None,
+            Location::File(path) => Some(path.to_string_lossy().into_owned()),
+            Location::Server { url, .. } => Some(url),
+        }
+    }
+
     pub fn set_document(&mut self, doc: DocHandle) {
         self.events = doc.subscribe();
+        self.is_connected = false;
         self.view = doc.view();
         self.doc = doc;
         self.ui.root = NodeId::ROOT_NODE;
@@ -220,17 +256,19 @@ impl Application {
         self.set_document(doc);
     }
 
-    /// Open a file, and show an error if that fails
+    /// Open a file or a document on a server, and show an error if that fails
     pub fn open_path(&mut self, path: PathBuf) {
-        match self.repo.open(&path) {
-            Ok(doc) => {
-                if let Some(notice) = doc.notice() {
-                    show_warning(&notice.to_string());
-                }
-                self.set_document(doc);
-            }
-            Err(error) => show_error::<()>(Err(error), "Failed to open document"),
+        let result = self.open(&path);
+        show_error(result, "Failed to open document");
+    }
+
+    fn open(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let doc = self.repo.open(path)?;
+        if let Some(notice) = doc.notice() {
+            self.ui.messages.push(notice.to_string());
         }
+        self.set_document(doc);
+        Ok(())
     }
 
     /// Save to the file that the document is from, or ask for one
@@ -286,6 +324,12 @@ impl Application {
 
     /// Nodes that the UI refers to may be gone after a change
     fn check_nodes(&mut self) {
+        // A new node gets its real id when the server has confirmed it
+        let view = &self.view;
+        self.ui.selected_node = self.ui.selected_node.map(|id| view.resolve(id));
+        self.ui.root = view.resolve(self.ui.root);
+        let expanded = self.ui.expanded_nodes.drain();
+        self.ui.expanded_nodes = expanded.map(|id| view.resolve(id)).collect();
         if self
             .ui
             .selected_node
@@ -299,26 +343,25 @@ impl Application {
     }
 
     pub fn add_child(&mut self, parent_id: &NodeId, insertion_index: usize) {
-        self.edit(Operation::AddNode {
-            id: self.view.nodes().next_node_id(),
-            node_type: 0,
-            parent: *parent_id,
-            index_in_parent: insertion_index,
-        });
+        let add =
+            |doc: &DocHandle| doc.transact(|tx| tx.insert_node("", *parent_id, insertion_index));
+        let result = self.edit_document(add);
+        show_error(result, "The change was not possible");
     }
 
     /// `insertion_index` is a gap between the current children, such as where a node was dropped.
     /// The operation wants the final position, which is one less if the node leaves an earlier place
     /// in the same parent.
     pub fn move_node(&mut self, node_id: &NodeId, new_parent_id: &NodeId, insertion_index: usize) {
+        let node_id = self.view.resolve(*node_id);
         let siblings = self.get(*new_parent_id).map(|parent| &parent.children);
-        let old_index = siblings.and_then(|s| s.iter().position(|id| id == node_id));
+        let old_index = siblings.and_then(|s| s.iter().position(|id| *id == node_id));
         let index_in_new_parent = match old_index {
             Some(old_index) if old_index < insertion_index => insertion_index - 1,
             _ => insertion_index,
         };
         self.edit(Operation::MoveNode {
-            id: *node_id,
+            id: node_id,
             new_parent: *new_parent_id,
             index_in_new_parent,
         });
@@ -467,6 +510,7 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
     app.update(ui.ctx());
 
     ui.horizontal(|ui| {
+        let is_on_server = matches!(app.doc.location(), Location::Server { .. });
         ui.menu_button("File", |ui| {
             if ui.button("New").clicked() {
                 app.new_document();
@@ -483,10 +527,7 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
                 app.ui.show_connect_dialog = true;
             }
 
-            if ui
-                .button_with_enable("Save", !app.view.operations().is_empty())
-                .clicked()
-            {
+            if ui.button_with_enable("Save", !is_on_server).clicked() {
                 app.save(false);
             }
             if ui.button("Save as…").clicked() {
@@ -535,20 +576,58 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
         document_status(app, ui);
     });
 
-    if app.ui.show_connect_dialog {
-        Modal::new(Id::new("Connect")).show(ui.ctx(), |ui| {
-            ui.set_width(200.0);
-            ui.heading("Connect to host");
+    let mut closed = None;
+    for (i, message) in app.ui.messages.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("✖").clicked() {
+                closed = Some(i);
+            }
+            ui.colored_label(ui.visuals().warn_fg_color, message);
+        });
+    }
+    if let Some(i) = closed {
+        app.ui.messages.remove(i);
+    }
 
-            ui.text_edit_singleline(&mut app.ui.host_address)
-                .on_hover_text("Host address");
-            ui.add_space(8.0);
-            if ui.button("Connect").clicked() {
-                let url = app.ui.host_address.clone();
-                app.connect_to_url(&url);
+    if app.ui.show_connect_dialog {
+        connect_dialog(app, ui);
+    }
+}
+
+fn connect_dialog(app: &mut Application, ui: &mut Ui) {
+    let modal = Modal::new(Id::new("Connect")).show(ui.ctx(), |ui| {
+        ui.set_width(320.0);
+        ui.heading("Document on a server");
+        ui.label("Address");
+        ui.add(TextEdit::singleline(&mut app.ui.address).desired_width(f32::INFINITY))
+            .on_hover_text("Such as binc://host/folder/name.binc");
+        ui.label("Token");
+        ui.add(
+            TextEdit::singleline(&mut app.ui.token)
+                .password(true)
+                .desired_width(f32::INFINITY),
+        )
+        .on_hover_text("Leave this empty if the server doesn't need one");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let open = ui.button("Open").clicked();
+            let upload = ui
+                .button("Upload this document")
+                .on_hover_text("Put a copy of the current document at this address, and open it")
+                .clicked();
+            if open || upload {
+                match app.connect(upload) {
+                    Ok(()) => app.ui.show_connect_dialog = false,
+                    Err(error) => show_error::<()>(Err(error), "Failed to open the document"),
+                }
+            }
+            if ui.button("Cancel").clicked() {
                 app.ui.show_connect_dialog = false;
             }
         });
+    });
+    if modal.should_close() {
+        app.ui.show_connect_dialog = false;
     }
 }
 
@@ -563,32 +642,44 @@ pub fn show_error<T>(result: Result<T, Error>, description: &str) {
     }
 }
 
-fn show_warning(text: &str) {
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("Warning")
-        .set_description(text)
-        .show();
-}
-
 /// Where the document is, and a dot if it has unsaved changes
 fn document_status(app: &Application, ui: &mut Ui) {
-    let (text, problem) = match app.doc.location() {
+    let (text, status) = match app.doc.location() {
         Location::Memory => ("Not saved".to_string(), None),
         Location::File(path) => {
             let name = path.file_name().unwrap_or(path.as_os_str());
             (name.to_string_lossy().into_owned(), None)
         }
-        Location::Server { address, problem } => (address, problem),
+        Location::Server {
+            url,
+            status,
+            pending,
+        } => (url, Some((status, pending))),
     };
     let dot = match app.doc.has_unsaved_changes() {
         true => " •",
         false => "",
     };
     ui.weak(format!("{text}{dot}"));
-    if let Some(problem) = problem {
-        ui.colored_label(ui.visuals().error_fg_color, "Not synchronised")
-            .on_hover_text(problem);
+    let Some((status, pending)) = status else {
+        return;
+    };
+    let (text, reason) = match status {
+        ServerStatus::Live => return,
+        ServerStatus::Opening => {
+            ui.weak("Opening…");
+            return;
+        }
+        ServerStatus::Offline(reason) if pending > 0 => {
+            (format!("Offline, {pending} changes to send"), reason)
+        }
+        ServerStatus::Offline(reason) => ("Offline".to_string(), reason),
+        ServerStatus::Failed(reason) => (format!("Can't be opened: {reason}"), reason),
+    };
+    ui.colored_label(ui.visuals().warn_fg_color, text)
+        .on_hover_text(reason);
+    if ui.button("Try again").clicked() {
+        app.doc.retry();
     }
 }
 
@@ -645,7 +736,7 @@ mod tests {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     create_toolbar(app, ui, |_| {});
-                    crate::history::History::new().create_history(ui, app.view(), &mut |_| {});
+                    crate::history::History::new().create_history(ui, app.doc(), &mut |_| {});
                     crate::tree::NodeTree::new().create_tree(ui, app, &mut |_| {});
                     crate::column::Columns::new().create_columns(ui, app, &mut |_| {});
                 });
@@ -690,9 +781,9 @@ mod tests {
     #[test]
     fn selecting_does_not_change_the_document() {
         let mut app = setup_app();
-        let before = app.view.operations().len();
+        let before = app.doc.history(usize::MAX).done.len();
         app.select_node(Some(NodeId::new(1)));
-        assert_eq!(app.view.operations().len(), before);
+        assert_eq!(app.doc.history(usize::MAX).done.len(), before);
     }
 
     #[test]
@@ -760,5 +851,52 @@ mod tests {
             app.select_node(id);
             app.select_first_child();
         }
+    }
+
+    #[test]
+    fn two_applications_edit_one_document() {
+        let folder = std::env::temp_dir().join(format!("binc-gui-server-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let address = ([127, 0, 0, 1], 0).into();
+        let server = binc_server::start(binc_server::Config::new(&folder, address)).unwrap();
+
+        let mut first = Application::new();
+        first.ui.address = format!("binc://{}/a.binc", server.address);
+        first.connect(true).unwrap();
+        let mut second = Application::new();
+        second.ui.address = first.ui.address.clone();
+        second.connect(false).unwrap();
+        let wait = |app: &Application| app.doc.wait(std::time::Duration::from_secs(20)).unwrap();
+        wait(&first);
+        wait(&second);
+        assert!(draw(&mut second).contains("2: Third"));
+
+        // The id of the new node is temporary at first, but it stays selected
+        first.add_child(&NodeId::ROOT_NODE, 0);
+        let new = first.get_first_child(NodeId::ROOT_NODE).unwrap();
+        first.select_node(Some(new));
+        wait(&first);
+        draw(&mut first);
+        assert_eq!(first.ui.selected_node, Some(NodeId::new(4)));
+        first.edit(Operation::SetName {
+            node: new,
+            name: "New".to_string(),
+        });
+        first.move_node(&new, &NodeId::ROOT_NODE, 2);
+        wait(&first);
+
+        let start = std::time::Instant::now();
+        while !draw(&mut second).contains("1: New") {
+            assert!(start.elapsed().as_secs() < 20);
+        }
+        let text = draw(&mut second);
+        assert!(!text.contains("Offline") && !text.contains('•'), "{text}");
+        drop(server);
+        while !draw(&mut second).contains("Offline") {
+            assert!(start.elapsed().as_secs() < 20);
+        }
+        second.remove_node(&NodeId::new(1));
+        assert!(draw(&mut second).contains("Offline, 1 changes to send"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

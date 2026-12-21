@@ -108,6 +108,8 @@ impl Store {
         }
 
         let mut file = OpenOptions::new().append(true).open(fs_path)?;
+        // The new server and applications lock the files that they write to
+        file.try_lock()?;
         if problem.is_some() {
             file.set_len(length)?;
         }

@@ -1,45 +1,53 @@
-mod server;
+mod old_server;
 mod store;
 
-use crate::store::Store;
-use binc::client::Client;
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
 use binc::error::Problem;
-use binc::network_protocol::{NetworkRequest, NetworkResponse, RemotePath};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::repair::repair;
+use binc_repo::{DocHandle, Repo, View};
 use clap::{Parser, Subcommand};
-use std::fs::{File, OpenOptions};
+use std::error::Error;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
-/// A simple command line tool for creating, manipulating, viewing and serving BINC documents
+/// Create, view, check and copy binc documents.
+///
+/// A document is a file, or an address on a server such as binc://host/path. Set BINC_TOKEN if the server needs
+/// a token.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(name = "binc", version)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
-
-    /// Remote server to connect to
-    #[arg(short, long)]
-    remote: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// List the contents of the path
+    /// List the contents of a directory, which can be on a server
     List { path: String },
 
-    /// Create a new file
-    CreateFile { path: String },
+    /// Create an empty document
+    Create { document: String },
 
-    /// Print the history of the document
-    History { store: String },
+    /// Copy a document. The copy is never written over something else.
+    Copy { from: String, to: String },
 
-    /// Print the document tree
-    Tree { path: String },
+    /// Print what was done with a document
+    History {
+        document: String,
+        /// Only print this many operations
+        #[arg(long)]
+        last: Option<usize>,
+    },
+
+    /// Print the nodes of a document
+    Tree { document: String },
 
     /// Check a file for problems
     Validate { path: String },
@@ -51,10 +59,7 @@ enum Commands {
     /// Rewrite a file from an earlier version that is no longer valid. The original is not changed.
     Repair { path: String, output: String },
 
-    /// Serve the contents of the directory over a TCP socket
-    Serve { path: String, port: u16 },
-
-    /// Serve the contents of the directory over Websocket
+    /// Serve a directory with the old protocol, for the web client. Use binc-server for everything else.
     WsServe { path: String, port: u16 },
 }
 
@@ -80,94 +85,86 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> io::Result<()> {
-    let matches = Cli::parse();
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-    if let Some(remote) = matches.remote {
-        println!("Connecting to remote server {}", remote);
+const PATIENCE: Duration = Duration::from_secs(30);
 
-        let mut client = Client::new(&remote)?;
+fn is_address(document: &str) -> bool {
+    document.contains("://")
+}
 
-        match matches.command {
-            Commands::List { path } => {
-                if let NetworkResponse::ListFiles { files } =
-                    client.request(NetworkRequest::ListFiles { path })?
-                {
-                    list_files(files);
-                }
-            }
-            Commands::CreateFile { path } => {
-                if let NetworkResponse::CreateFile { result } =
-                    client.request(NetworkRequest::CreateFile { path })?
-                {
-                    match result {
-                        Ok(()) => println!("File created"),
-                        Err(e) => println!("Error: {}", e),
-                    }
-                }
-            }
-            Commands::Tree { path } => {
-                println!("Printing document tree for {}", path);
-                if let Ok(repo) = client
-                    .request(NetworkRequest::GetFileData { from: 0, path })?
-                    .as_journal()
-                {
-                    let document = Document::new(repo)?;
-                    print_tree(&document, NodeId::ROOT_NODE, 0, 0);
-                }
-            }
-            Commands::History { store: path } => {
-                println!("Listing revisions for {}", path);
-                if let Ok(repo) = client
-                    .request(NetworkRequest::GetFileData { from: 0, path })?
-                    .as_journal()
-                {
-                    repo.operations().iter().for_each(|c| {
-                        println!(" * {}", c);
-                    });
-                }
-            }
-            _ => {
-                println!("Command not supported for remote server");
-            }
-        }
-        return Ok(());
+/// Open a document as far as possible, and print a warning if there is a problem with it
+fn open(repo: &Repo, document: &str) -> Result<DocHandle> {
+    let doc = repo.open(document)?;
+    doc.wait(PATIENCE)?;
+    if let Some(notice) = doc.notice()
+        && !notice.can_overwrite()
+    {
+        eprintln!("Warning: {notice}");
     }
+    Ok(doc)
+}
 
-    let store = Store::new(".");
+/// Put a document in a new file or on a server
+fn store(doc: &DocHandle, to: &str) -> Result<()> {
+    if is_address(to) {
+        doc.upload(to)?;
+    } else if Path::new(to).exists() {
+        return Err(format!("{to} exists already").into());
+    } else {
+        doc.save_as(to)?;
+    }
+    println!("Created {to}");
+    Ok(())
+}
 
-    match matches.command {
-        Commands::CreateFile { path: filename } => {
-            println!("Creating file {}", filename);
-            store.create_file(filename)
-        }
-        Commands::History { store } => {
-            println!("Listing changes for store {}", store);
-
-            let document = open(&store)?;
-
-            for (index, c) in document.journal.operations().iter().enumerate() {
-                println!("{}: {}", index + 1, c);
+fn list(repo: &Repo, path: &str) -> Result<()> {
+    let mut names = vec![];
+    if is_address(path) {
+        let entries = repo.list(path)?.into_iter();
+        names.extend(entries.map(|e| (e.name, e.is_directory)));
+    } else {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with('.') {
+                names.push((name, entry.path().is_dir()));
             }
-
-            Ok(())
         }
-        Commands::List { path } => {
-            println!("Listing directory {}", path);
-            list_files(Store::new(path.as_str()).list_files("".to_string())?);
-            Ok(())
+    }
+    names.sort();
+    for (name, is_directory) in names {
+        println!("{name}{}", if is_directory { "/" } else { "" });
+    }
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let repo = Repo::new();
+    if let Ok(token) = std::env::var("BINC_TOKEN") {
+        repo.set_token(&token);
+    }
+    match Cli::parse().command {
+        Commands::List { path } => list(&repo, &path)?,
+        Commands::Create { document } => {
+            let doc = repo.create();
+            let id = Document::default().get_or_assign_id()?.to_string();
+            doc.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, &id))?;
+            store(&doc, &document)?;
         }
-        Commands::Tree { path: store } => {
-            println!("Printing store {}", store);
-
-            let document = open(&store)?;
-
-            print_tree(&document, NodeId::ROOT_NODE, 0, 0);
-
-            Ok(())
+        Commands::Copy { from, to } => store(&open(&repo, &from)?, &to)?,
+        Commands::History { document, last } => {
+            let history = open(&repo, &document)?.history(last.unwrap_or(usize::MAX));
+            for operation in history.done {
+                println!("{operation}");
+            }
         }
-        Commands::Validate { path } => validate(&path),
-        Commands::Conformance(command) => conformance(command),
+        Commands::Tree { document } => {
+            let view = open(&repo, &document)?.view();
+            print_tree(&view);
+        }
+        Commands::Validate { path } => validate(&path)?,
+        Commands::Conformance(command) => conformance(command)?,
         Commands::Repair { path, output } => {
             let repaired = repair(&mut File::open(path)?)?;
             for change in &repaired.changes {
@@ -180,28 +177,10 @@ fn run() -> io::Result<()> {
                 .open(&output)?;
             repaired.document.write(&mut file)?;
             println!("Wrote {}", output);
-            Ok(())
         }
-        Commands::Serve { path: store, port } => {
-            println!("Serving store {} on port {}", store, port);
-            server::server(store, port);
-            Ok(())
-        }
-        Commands::WsServe { path: store, port } => {
-            println!("Serving store {} on port {} using Websocket", store, port);
-            server::ws_server(store, port);
-            Ok(())
-        }
+        Commands::WsServe { path, port } => old_server::ws_server(path, port),
     }
-}
-
-/// Open a document as far as possible, and print a warning if there is a problem with it
-fn open(path: &str) -> io::Result<Document> {
-    let loaded = Document::load(&mut File::open(path)?)?;
-    if let Some(problem) = &loaded.problem {
-        eprintln!("Warning: {}", problem);
-    }
-    Ok(loaded.document)
+    Ok(())
 }
 
 fn validate(path: &str) -> io::Result<()> {
@@ -247,60 +226,31 @@ fn conformance(command: Conformance) -> io::Result<()> {
     Ok(())
 }
 
-fn list_files(files: Vec<RemotePath>) {
-    for f in files {
-        match f {
-            RemotePath::File(file) => println!("{}", file),
-            RemotePath::Directory(path) => println!("{}/", path),
-        }
+fn label(view: &View, node: &Node) -> String {
+    let mut parts = vec![];
+    if node.type_id.is_some() {
+        parts.push(format!("[{}]", view.type_name(node.type_id)));
     }
+    parts.extend(node.name.clone());
+    if parts.is_empty() {
+        parts.push(format!("ID{}", node.id));
+    }
+    let attributes = node.attributes.iter();
+    let attributes = attributes.map(|a| format!("{}: {}", view.attribute_name(a.key), a.value));
+    let attributes: Vec<String> = attributes.collect();
+    if !attributes.is_empty() {
+        parts.push(format!("({})", attributes.join(", ")));
+    }
+    parts.join(" ")
 }
 
-fn get_label(node: &Node, index_in_parent: usize) -> String {
-    let name = node.get_name();
-    let type_name = node.get_type();
-
-    if let Some(name) = name {
-        if let Some(t) = type_name {
-            return format!("{}: [{}] {}", index_in_parent, t, name);
-        } else {
-            return format!("{}: {}", index_in_parent, name);
-        }
-    }
-
-    if let Some(t) = type_name {
-        return format!("{}: [{}]", index_in_parent, t);
-    }
-
-    format!("{}: ID{}", index_in_parent, node.id.index())
-}
-
-fn print_tree(document: &Document, id: NodeId, depth: i32, index_in_parent: usize) {
-    if let Some(node) = document.nodes.get(id) {
-        let children = &node.children;
-        let label = get_label(node, index_in_parent);
-
-        for _ in 0..depth {
-            print!("  ");
-        }
-
-        print!("{}", label);
-        if !node.attributes.is_empty() {
-            print!(" (");
-            let mut first = true;
-            node.attributes.iter().for_each(|a| {
-                if !first {
-                    print!(", ");
-                }
-                print!("{}: {}", a.key, a.value);
-                first = false;
-            });
-            print!(")");
-        }
-        println!();
-
-        for (index, child_id) in children.iter().enumerate() {
-            print_tree(document, *child_id, depth + 1, index);
+fn print_tree(view: &View) {
+    // Not recursive, since the tree can be deeper than the stack
+    let mut nodes = vec![(NodeId::ROOT_NODE, 0)];
+    while let Some((id, depth)) = nodes.pop() {
+        if let Some(node) = view.get(id) {
+            println!("{}{}", "  ".repeat(depth), label(view, node));
+            nodes.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
         }
     }
 }

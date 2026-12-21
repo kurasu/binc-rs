@@ -22,7 +22,7 @@ struct ExplorerApp {
 impl ExplorerApp {
     fn new() -> Self {
         Self {
-            application: Application::new(),
+            application: Application::new().with_storage("BINC Explorer"),
             history: History::new(),
             tree: NodeTree::new(),
             columns: Columns::new(),
@@ -200,11 +200,8 @@ impl eframe::App for ExplorerApp {
                     egui::ScrollArea::vertical()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            self.history.create_history(
-                                ui,
-                                self.application.view(),
-                                &mut on_action,
-                            );
+                            self.history
+                                .create_history(ui, self.application.doc(), &mut on_action);
                         });
                 });
         }

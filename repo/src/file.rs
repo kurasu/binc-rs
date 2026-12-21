@@ -48,7 +48,7 @@ pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn lock(file: &File) -> Result<(), Error> {
+pub(crate) fn lock(file: &File) -> Result<(), Error> {
     match file.try_lock() {
         Err(TryLockError::WouldBlock) => Err(Error::InUse),
         // Not every file system has locks
@@ -225,7 +225,7 @@ fn read_contents(path: &Path, file: &mut File) -> io::Result<Vec<u8>> {
 
 /// Write a file next to the old one and then exchange them, so that there is a complete one at any time.
 /// Returns the new file, which is locked.
-fn replace(path: &Path, bytes: &[u8], old: Option<File>) -> io::Result<File> {
+pub(crate) fn replace(path: &Path, bytes: &[u8], old: Option<File>) -> io::Result<File> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut temporary = std::ffi::OsString::from(".");
     temporary.push(name);

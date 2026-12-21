@@ -1,59 +1,71 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::{Node, NodeStore};
-use binc::operation::Operation;
 use std::sync::Arc;
 
 /// A document at one moment. It doesn't change when the document does, so get a new one after an edit.
 ///
 /// Getting one is cheap. But an edit has to copy the document as long as there is a view of it, so don't keep
 /// one for longer than needed.
-#[derive(Clone, Default)]
-pub struct View {
-    pub(crate) document: Arc<Document>,
+#[derive(Clone)]
+pub struct View(pub(crate) Source);
+
+#[derive(Clone)]
+pub(crate) enum Source {
+    Document(Arc<Document>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Nodes(Arc<NodeStore>),
+}
+
+impl Default for View {
+    /// A view of an empty document
+    fn default() -> Self {
+        View(Source::Document(Arc::default()))
+    }
 }
 
 impl View {
     pub fn nodes(&self) -> &NodeStore {
-        &self.document.nodes
+        match &self.0 {
+            Source::Document(document) => &document.nodes,
+            Source::Nodes(nodes) => nodes,
+        }
     }
 
     pub fn root(&self) -> &Node {
         self.nodes().root()
     }
 
+    /// A new node of a document on a server has a temporary id, which stays valid. Its `Node::id` changes when
+    /// the server has confirmed it, so use `resolve` before comparing ids.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes().get(id)
     }
 
+    /// The id that a node has now, see `get`
+    pub fn resolve(&self, id: NodeId) -> NodeId {
+        self.nodes().resolve(id)
+    }
+
     pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
-        self.document.string_attribute(node, attribute)
+        self.nodes().string_attribute(node, attribute)
     }
 
     /// The name of a type, or a description if it has none
     pub fn type_name(&self, id: Option<usize>) -> String {
-        self.document.type_name(id)
+        self.nodes().type_name(id)
     }
 
     pub fn attribute_name(&self, id: usize) -> String {
-        self.document.attribute_name(id)
+        self.nodes().attribute_name(id)
     }
 
     pub fn tag_name(&self, id: usize) -> String {
-        self.document.tag_name(id)
-    }
-
-    /// The history of the document, including what has been undone after `revision`
-    pub fn operations(&self) -> &[Operation] {
-        self.document.journal.operations()
-    }
-
-    pub fn revision(&self) -> usize {
-        self.document.revision()
+        self.nodes().tag_name(id)
     }
 
     /// False if the document has operations from a later version. It can't be edited then.
     pub fn can_edit(&self) -> bool {
-        self.document.is_complete()
+        self.nodes().is_complete()
     }
 }

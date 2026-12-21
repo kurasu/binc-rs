@@ -1,46 +1,61 @@
+use crate::events::{Event, Subscribers};
 use crate::file::{OpenFile, canonical};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::old_server::OldServer;
+use crate::remote::{self, Remote, ServerStatus};
+use crate::view::Source;
 use crate::{Error, Notice, View};
 use binc::document::Document;
-use binc::operation::TransactionInfo;
+use binc::operation::{Operation, TransactionInfo};
 use binc::transaction::Transaction;
+#[cfg(not(target_arch = "wasm32"))]
+use binc_protocol::{message::Entry, url::DocumentUrl};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 /// Gives access to documents. A program usually has one.
 #[derive(Clone, Default)]
 pub struct Repo {
+    shared: Arc<Mutex<Shared>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    storage: Option<PathBuf>,
+    token: String,
     /// The documents in files that are open now, by canonical path
-    files: Arc<Mutex<HashMap<PathBuf, Weak<Mutex<State>>>>>,
+    files: HashMap<PathBuf, Weak<Mutex<State>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remotes: HashMap<String, Weak<Remote>>,
 }
 
 /// A document that is open. Copies of a handle are for the same document.
 ///
-/// All methods return at once, except those that use a file or a server. Don't call any inside of
+/// All methods return at once, except those that use a file, and `wait` and `upload`. Don't call any inside of
 /// [`DocHandle::transact`]: use the transaction there.
 #[derive(Clone)]
 pub struct DocHandle {
     repo: Repo,
-    state: Arc<Mutex<State>>,
+    inner: Inner,
 }
 
+#[derive(Clone)]
+enum Inner {
+    Local(Arc<Mutex<State>>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Remote(Arc<Remote>),
+}
+
+/// A document that is not on a server
 struct State {
     document: Arc<Document>,
-    place: Place,
+    file: Option<OpenFile>,
     notice: Option<Notice>,
     is_changed: bool,
-    subscribers: Vec<Sender<Event>>,
-}
-
-enum Place {
-    Memory,
-    File(OpenFile),
-    #[cfg(not(target_arch = "wasm32"))]
-    OldServer(Box<OldServer>),
+    subscribers: Subscribers,
 }
 
 /// Where a document is stored
@@ -49,23 +64,32 @@ pub enum Location {
     /// Nowhere yet
     Memory,
     File(PathBuf),
-    /// The address, and why the last exchange of changes failed, if it did
+    #[cfg(not(target_arch = "wasm32"))]
     Server {
-        address: String,
-        problem: Option<String>,
+        url: String,
+        status: ServerStatus,
+        /// The number of transactions that the server has not confirmed
+        pending: usize,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    /// The document has changed, through any handle or by others
-    Changed,
-    Saved,
+/// What was done with a document, see `DocHandle::history`
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    /// The operations up to now. The last one is the newest.
+    pub done: Vec<Operation>,
+    /// The operations that can be redone, starting with the next one
+    pub undone: Vec<Operation>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // After a panic in the function of a transaction, the document is as it was before. See `State::change`.
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_url(url: &str) -> Result<DocumentUrl, Error> {
+    DocumentUrl::parse(url).map_err(|e| Error::Address(e.to_string()))
 }
 
 impl Repo {
@@ -73,52 +97,90 @@ impl Repo {
         Repo::default()
     }
 
-    fn handle(&self, document: Document, place: Place, notice: Option<Notice>) -> DocHandle {
-        let state = State {
+    /// Store documents of servers in this folder, so that they can be edited without a connection, and changes
+    /// are not lost when the program ends before they have been sent. Affects those that are opened later.
+    #[must_use]
+    pub fn with_storage(self, folder: impl Into<PathBuf>) -> Repo {
+        lock(&self.shared).storage = Some(folder.into());
+        self
+    }
+
+    /// The token for servers, for documents that are opened later
+    pub fn set_token(&self, token: &str) {
+        lock(&self.shared).token = token.to_string();
+    }
+
+    fn local(&self, document: Document) -> State {
+        State {
             document: Arc::new(document),
-            place,
-            notice,
+            file: None,
+            notice: None,
             is_changed: false,
-            subscribers: vec![],
-        };
-        DocHandle {
-            repo: self.clone(),
-            state: Arc::new(Mutex::new(state)),
+            subscribers: Subscribers::default(),
         }
+    }
+
+    fn handle(&self, inner: Inner) -> DocHandle {
+        let repo = self.clone();
+        DocHandle { repo, inner }
     }
 
     /// Make an empty document, which is not saved anywhere yet
     pub fn create(&self) -> DocHandle {
-        self.handle(Document::default(), Place::Memory, None)
+        let state = self.local(Document::default());
+        self.handle(Inner::Local(Arc::new(Mutex::new(state))))
     }
 
-    /// Open a file. If it is already open, this is another handle for the same document. Look at
-    /// `DocHandle::notice` afterwards, because a damaged file is opened as far as possible.
+    /// Open a file, or a document on a server by its address, such as `binc://host/path`. If it is already open,
+    /// this is another handle for the same document. Look at `DocHandle::notice` afterwards.
+    ///
+    /// A damaged file is opened as far as possible. A document from a server is empty until it has been
+    /// received, unless there is a copy on this computer. Use `DocHandle::wait` or `subscribe` for that.
     pub fn open(&self, path: impl AsRef<Path>) -> Result<DocHandle, Error> {
         let path = path.as_ref();
-        let is_url = |p: &str| p.starts_with("binc://") || p.starts_with("bincs://");
-        if path.to_str().is_some_and(is_url) {
-            return Err(Error::ServerNotSupported);
+        if let Some(url) = path.to_str().filter(|p| p.contains("://")) {
+            return self.open_url(url);
         }
         let path = canonical(path)?;
-        let mut files = lock(&self.files);
-        if let Some(state) = files.get(&path).and_then(Weak::upgrade) {
-            let repo = self.clone();
-            return Ok(DocHandle { repo, state });
+        let mut shared = lock(&self.shared);
+        if let Some(state) = shared.files.get(&path).and_then(Weak::upgrade) {
+            return Ok(self.handle(Inner::Local(state)));
         }
         let (file, document, notice) = OpenFile::open(path.clone())?;
-        let handle = self.handle(document, Place::File(file), notice);
-        files.retain(|_, state| state.strong_count() > 0);
-        files.insert(path, Arc::downgrade(&handle.state));
-        Ok(handle)
+        let state = Arc::new(Mutex::new(State {
+            file: Some(file),
+            notice,
+            ..self.local(document)
+        }));
+        shared.files.retain(|_, state| state.strong_count() > 0);
+        shared.files.insert(path, Arc::downgrade(&state));
+        Ok(self.handle(Inner::Local(state)))
     }
 
-    /// Open a document on a server with the old protocol, by an address of the form `host:port/path`. The
-    /// application has to call `DocHandle::poll` regularly.
+    #[cfg(target_arch = "wasm32")]
+    fn open_url(&self, _: &str) -> Result<DocHandle, Error> {
+        Err(Error::ServerNotSupported)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_old_server(&self, address: &str) -> Result<DocHandle, Error> {
-        let (server, document) = OldServer::open(address)?;
-        Ok(self.handle(document, Place::OldServer(Box::new(server)), None))
+    fn open_url(&self, url: &str) -> Result<DocHandle, Error> {
+        let url = parse_url(url)?;
+        let key = url.to_string();
+        let mut shared = lock(&self.shared);
+        if let Some(remote) = shared.remotes.get(&key).and_then(Weak::upgrade) {
+            return Ok(self.handle(Inner::Remote(remote)));
+        }
+        let remote = Arc::new(Remote::open(url, &shared.token, shared.storage.as_deref())?);
+        shared.remotes.retain(|_, remote| remote.strong_count() > 0);
+        shared.remotes.insert(key, Arc::downgrade(&remote));
+        Ok(self.handle(Inner::Remote(remote)))
+    }
+
+    /// The contents of a directory on a server. Waits for the answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn list(&self, url: &str) -> Result<Vec<Entry>, Error> {
+        let token = lock(&self.shared).token.clone();
+        remote::list(&parse_url(url)?, &token)
     }
 }
 
@@ -142,35 +204,35 @@ impl State {
 
     fn changed(&mut self) {
         self.is_changed = true;
-        self.send(Event::Changed);
+        self.subscribers.send(&Event::Changed);
     }
 
     fn saved(&mut self) {
         self.is_changed = false;
         self.notice = None;
-        self.send(Event::Saved);
-    }
-
-    fn send(&mut self, event: Event) {
-        self.subscribers.retain(|s| s.send(event).is_ok());
-    }
-
-    fn encode(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = vec![];
-        self.document.write(&mut bytes)?;
-        Ok(bytes)
+        self.subscribers.send(&Event::Saved);
     }
 }
 
-impl DocHandle {
-    fn state(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
-    }
+fn encode(document: &Document) -> Result<Vec<u8>, Error> {
+    let mut bytes = vec![];
+    document.write(&mut bytes)?;
+    Ok(bytes)
+}
 
+/// Copy the operations that are asked for, but not more
+fn last(operations: &[Operation], count: usize) -> Vec<Operation> {
+    operations[operations.len().saturating_sub(count)..].to_vec()
+}
+
+impl DocHandle {
     /// The document as it is now
     pub fn view(&self) -> View {
-        let document = self.state().document.clone();
-        View { document }
+        View(match &self.inner {
+            Inner::Local(state) => Source::Document(lock(state).document.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => Source::Nodes(remote.read(|s| s.replica().snapshot())),
+        })
     }
 
     /// Make some edits as one transaction. If the function returns an error, nothing is changed.
@@ -188,147 +250,273 @@ impl DocHandle {
         info: TransactionInfo,
         edit: impl FnOnce(&mut Transaction) -> Result<R, binc::error::Error>,
     ) -> Result<R, Error> {
-        let mut state = self.state();
         let mut is_empty = info == TransactionInfo::default();
-        let result = state.change(|document| {
-            document.transact_with(info, |tx| {
-                let result = edit(tx)?;
-                is_empty &= tx.is_empty();
+        let edit = |tx: &mut Transaction| {
+            let result = edit(tx)?;
+            is_empty &= tx.is_empty();
+            Ok(result)
+        };
+        match &self.inner {
+            Inner::Local(state) => {
+                let mut state = lock(state);
+                let result = state.change(|document| document.transact_with(info, edit))?;
+                if !is_empty {
+                    state.changed();
+                }
                 Ok(result)
-            })
-        })?;
-        if !is_empty {
-            state.changed();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => {
+                let result = remote.edit(|client, id| client.transact(id, info, edit))??;
+                if !is_empty {
+                    remote.subscribe(|s| s.send(&Event::Changed));
+                }
+                Ok(result)
+            }
         }
-        Ok(result)
     }
 
     pub fn can_undo(&self) -> bool {
-        self.state().document.can_undo()
+        match &self.inner {
+            Inner::Local(state) => lock(state).document.can_undo(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => remote.read(|s| s.replica().can_undo()),
+        }
     }
 
     pub fn can_redo(&self) -> bool {
-        self.state().document.can_redo()
+        match &self.inner {
+            Inner::Local(state) => lock(state).document.can_redo(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => remote.read(|s| s.replica().can_redo()),
+        }
     }
 
+    /// Undo the last transaction. On a server, that is the last one that was made with this program.
     pub fn undo(&self) {
-        let mut state = self.state();
-        if state.document.can_undo() {
-            state.change(Document::undo);
-            state.changed();
+        if self.can_undo() {
+            match &self.inner {
+                Inner::Local(state) => {
+                    let mut state = lock(state);
+                    state.change(Document::undo);
+                    state.changed();
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Inner::Remote(remote) => {
+                    let _ = remote.edit(|client, id| client.undo(id));
+                    remote.subscribe(|s| s.send(&Event::Changed));
+                }
+            }
         }
     }
 
     pub fn redo(&self) {
-        let mut state = self.state();
-        if state.document.can_redo() {
-            state.change(Document::redo);
-            state.changed();
+        if self.can_redo() {
+            match &self.inner {
+                Inner::Local(state) => {
+                    let mut state = lock(state);
+                    state.change(Document::redo);
+                    state.changed();
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Inner::Remote(remote) => {
+                    let _ = remote.edit(|client, id| client.redo(id));
+                    remote.subscribe(|s| s.send(&Event::Changed));
+                }
+            }
+        }
+    }
+
+    /// The last operations, at most `limit` of those that are done, and as many that are undone
+    pub fn history(&self, limit: usize) -> History {
+        match &self.inner {
+            Inner::Local(state) => {
+                let document = &lock(state).document;
+                let operations = document.journal.operations();
+                let (done, undone) = operations.split_at(document.revision());
+                History {
+                    done: last(done, limit),
+                    undone: undone[..undone.len().min(limit)].to_vec(),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => remote.read(|state| {
+                let replica = state.replica();
+                let mut done = last(replica.confirmed().journal.operations(), limit);
+                done.extend(replica.drafts().flat_map(|d| d.operations.iter().cloned()));
+                History {
+                    done: last(&done, limit),
+                    undone: vec![],
+                }
+            }),
         }
     }
 
     pub fn location(&self) -> Location {
-        match &self.state().place {
-            Place::Memory => Location::Memory,
-            Place::File(file) => Location::File(file.path.clone()),
-            #[cfg(not(target_arch = "wasm32"))]
-            Place::OldServer(server) => Location::Server {
-                address: server.address.clone(),
-                problem: server.problem.clone(),
+        match &self.inner {
+            Inner::Local(state) => match &lock(state).file {
+                Some(file) => Location::File(file.path.clone()),
+                None => Location::Memory,
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => remote.read(|state| Location::Server {
+                url: remote.url().to_string(),
+                status: state.status(),
+                pending: state.replica().drafts().len(),
+            }),
         }
     }
 
     /// Something that the user should know about the file
     pub fn notice(&self) -> Option<Notice> {
-        self.state().notice.clone()
+        match &self.inner {
+            Inner::Local(state) => lock(state).notice.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => remote.read(|state| state.notice.clone()),
+        }
     }
 
     /// Whether there are changes that are not saved, or not on the server yet
     pub fn has_unsaved_changes(&self) -> bool {
-        let state = self.state();
-        match &state.place {
+        match &self.inner {
+            Inner::Local(state) => lock(state).is_changed,
             #[cfg(not(target_arch = "wasm32"))]
-            Place::OldServer(server) => server.has_unsent(&state.document),
-            _ => state.is_changed,
+            Inner::Remote(remote) => remote.read(|state| state.replica().drafts().len() > 0),
         }
     }
 
-    /// Whether `save` knows where to save. Otherwise use `save_as`.
+    /// Whether `save` knows where to save. Otherwise use `save_as`. A document on a server doesn't need it.
     pub fn can_save(&self) -> bool {
-        matches!(&self.state().place, Place::File(file) if file.can_write())
+        match &self.inner {
+            Inner::Local(state) => lock(state).file.as_ref().is_some_and(OpenFile::can_write),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(_) => false,
+        }
     }
 
     /// Save to the file that the document is from. If this fails, the file is as it was.
     pub fn save(&self) -> Result<(), Error> {
-        let mut state = self.state();
-        let bytes = state.encode()?;
-        let Place::File(file) = &mut state.place else {
-            return Err(Error::NeedsPath);
-        };
-        file.save(&bytes)?;
-        state.saved();
-        Ok(())
+        match &self.inner {
+            Inner::Local(state) => {
+                let mut state = lock(state);
+                let bytes = encode(&state.document)?;
+                state.file.as_mut().ok_or(Error::NeedsPath)?.save(&bytes)?;
+                state.saved();
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(_) => Err(Error::NeedsPath),
+        }
     }
 
     /// Save to another file, which replaces what was there, and continue with that one. This also works for
     /// the same file, whatever is in it now. A document from a server stays there, and the file is a copy.
     pub fn save_as(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         let path = canonical(path.as_ref())?;
-        let mut files = lock(&self.repo.files);
-        let other = files.get(&path).and_then(Weak::upgrade);
-        if other.is_some_and(|other| !Arc::ptr_eq(&other, &self.state)) {
-            return Err(Error::InUse);
-        }
-        let mut state = self.state();
-        let bytes = state.encode()?;
-        match &mut state.place {
-            Place::File(file) if file.path == path && file.can_write() => file.overwrite(&bytes)?,
-            Place::Memory | Place::File(_) => {
-                state.place = Place::File(OpenFile::create(path.clone(), &bytes)?);
-                files.retain(|_, s| s.strong_count() > 0 && s.as_ptr() != Arc::as_ptr(&self.state));
-                files.insert(path, Arc::downgrade(&self.state));
+        let mut shared = lock(&self.repo.shared);
+        let other = shared.files.get(&path).and_then(Weak::upgrade);
+        let this = match &self.inner {
+            Inner::Local(state) => {
+                if other.is_some_and(|other| !Arc::ptr_eq(&other, state)) {
+                    return Err(Error::InUse);
+                }
+                state
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Place::OldServer(_) => {
-                OpenFile::create(path, &bytes)?;
+            Inner::Remote(remote) => {
+                if other.is_some() {
+                    return Err(Error::InUse);
+                }
+                OpenFile::create(path, &encode(&copy(remote)?)?)?;
                 return Ok(());
+            }
+        };
+        let mut state = lock(this);
+        let bytes = encode(&state.document)?;
+        match &mut state.file {
+            Some(file) if file.path == path && file.can_write() => file.overwrite(&bytes)?,
+            _ => {
+                state.file = Some(OpenFile::create(path.clone(), &bytes)?);
+                let files = &mut shared.files;
+                files.retain(|_, s| s.strong_count() > 0 && s.as_ptr() != Arc::as_ptr(this));
+                files.insert(path, Arc::downgrade(this));
             }
         }
         state.saved();
         Ok(())
     }
 
-    /// Get an event for everything that happens to the document from now on
-    pub fn subscribe(&self) -> Receiver<Event> {
-        let (sender, receiver) = channel();
-        self.state().subscribers.push(sender);
-        receiver
+    /// Put a copy of the document on a server, at an address where there is none. Waits until it is there. This
+    /// handle stays with the old document; use `Repo::open` for the new one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn upload(&self, url: &str) -> Result<(), Error> {
+        let url = parse_url(url)?;
+        let document = match &self.inner {
+            Inner::Local(state) => {
+                let mut state = lock(state);
+                if state.document.id().is_none() {
+                    // So that the upload can be repeated if the answer gets lost
+                    state.change(Document::get_or_assign_id)?;
+                    state.changed();
+                }
+                // Without what has been undone
+                Document::read(&mut encode(&state.document)?.as_slice())?
+            }
+            Inner::Remote(remote) => copy(remote)?,
+        };
+        let token = lock(&self.repo.shared).token.clone();
+        remote::upload(&url, &token, document)
     }
 
-    /// Exchange changes with a server of the old protocol, if it is time. Returns when to call this again, or
-    /// `None` if that is not needed.
-    pub fn poll(&self) -> Option<Duration> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut state = self.state();
-            let State {
-                place: Place::OldServer(server),
-                document,
-                ..
-            } = &mut *state
-            else {
-                return None;
-            };
-            if server.time_left().is_none() && server.sync(Arc::make_mut(document)) {
-                state.send(Event::Changed);
-            }
-            match &state.place {
-                Place::OldServer(server) => server.time_left().or(Some(Duration::ZERO)),
-                _ => None,
+    /// Wait until a document on a server has been received, and the server has confirmed all changes. Fails if
+    /// there is no connection. Not needed in applications with a user interface.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait(&self, limit: Duration) -> Result<(), Error> {
+        match &self.inner {
+            Inner::Local(_) => Ok(()),
+            Inner::Remote(remote) => remote.wait(limit),
+        }
+    }
+
+    /// Try at once to connect to the server, or to open the document again
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retry(&self) {
+        if let Inner::Remote(remote) = &self.inner {
+            remote.retry();
+        }
+    }
+
+    fn subscribers<R>(&self, f: impl FnOnce(&mut Subscribers) -> R) -> R {
+        match &self.inner {
+            Inner::Local(state) => f(&mut lock(state).subscribers),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Remote(remote) => {
+                let mut result = None;
+                remote.subscribe(|s| result = Some(f(s)));
+                result.expect("the function has been called")
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        None
     }
+
+    /// Get an event for everything that happens to the document from now on
+    pub fn subscribe(&self) -> Receiver<Event> {
+        self.subscribers(Subscribers::subscribe)
+    }
+
+    /// Call a function after every event, possibly on another thread. It must be short and not use any handle.
+    /// This is meant for waking up a user interface, which then looks at the events from `subscribe`.
+    pub fn on_event(&self, callback: impl FnMut() + Send + 'static) {
+        self.subscribers(|s| s.add_callback(Box::new(callback)));
+    }
+}
+
+/// A separate document with the same contents
+#[cfg(not(target_arch = "wasm32"))]
+fn copy(remote: &Remote) -> Result<Document, Error> {
+    let mut document = remote.read(|state| state.replica().to_document());
+    if document.num_operations() == 0 {
+        return Err(Error::NotReceived);
+    }
+    document.assign_new_id()?;
+    Ok(document)
 }

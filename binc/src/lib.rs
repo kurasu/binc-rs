@@ -18,7 +18,6 @@
 
 pub mod alias;
 pub mod attributes;
-pub mod client;
 pub mod comments;
 pub mod document;
 pub mod dump;

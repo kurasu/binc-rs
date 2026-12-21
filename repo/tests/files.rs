@@ -264,10 +264,8 @@ fn not_a_document() {
     ));
     fs::write(folder.file("text"), "hello, this is text").unwrap();
     assert!(Repo::new().open(folder.file("text")).is_err());
-    assert!(matches!(
-        Repo::new().open("binc://localhost/a"),
-        Err(Error::ServerNotSupported)
-    ));
+    let address = Repo::new().open("http://localhost/a");
+    assert!(matches!(address, Err(Error::Address(_))));
 }
 
 #[test]

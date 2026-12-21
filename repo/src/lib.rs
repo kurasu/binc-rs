@@ -1,5 +1,5 @@
 //! What an application uses to work with binc documents. It gets a [`DocHandle`] from a [`Repo`], reads with
-//! [`DocHandle::view`], and edits with [`DocHandle::transact`], wherever the document is stored.
+//! [`DocHandle::view`], and edits with [`DocHandle::transact`], whether the document is a file or on a server.
 //!
 //! ```
 //! # fn main() -> Result<(), binc_repo::Error> {
@@ -25,18 +25,27 @@
 //! # }
 //! ```
 
+#[cfg(not(target_arch = "wasm32"))]
+mod cache;
+mod events;
 mod file;
 mod handle;
 #[cfg(not(target_arch = "wasm32"))]
-mod old_server;
+mod remote;
 mod view;
 
-pub use handle::{DocHandle, Event, Location, Repo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use binc_protocol::message::Entry;
+pub use events::Event;
+pub use handle::{DocHandle, History, Location, Repo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use remote::ServerStatus;
 pub use view::View;
 
 use binc::error::Problem;
 use std::fmt::{Display, Formatter};
 use std::io;
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum Error {
@@ -49,8 +58,14 @@ pub enum Error {
     InUse,
     /// Another program has changed the file since it was opened
     ChangedOnDisk,
-    /// Documents on a server with the live sync protocol can't be opened yet
+    /// Documents on a server can't be opened in a browser yet
     ServerNotSupported,
+    /// The address of a document on a server is invalid
+    Address(String),
+    /// What the server said, or why there is no connection
+    Server(String),
+    /// The document has not been received from the server yet, so it can't be edited or copied
+    NotReceived,
 }
 
 impl Display for Error {
@@ -65,7 +80,11 @@ impl Display for Error {
                 "another program has changed the file, so saving would lose those changes"
             ),
             Error::ServerNotSupported => {
-                write!(f, "documents on a server can't be opened by address yet")
+                write!(f, "documents on a server can't be opened in a browser yet")
+            }
+            Error::Address(text) | Error::Server(text) => write!(f, "{text}"),
+            Error::NotReceived => {
+                write!(f, "the document has not been received from the server yet")
             }
         }
     }
@@ -101,6 +120,13 @@ pub enum Notice {
     InUse,
     /// The file can't be written
     ReadOnly,
+    /// Changes that the server didn't have yet can't be read any more. The file with them is here now.
+    DamagedChanges(PathBuf),
+    /// Another program has the same document of a server open. Changes are only stored on this computer by that
+    /// one, so those that are made here without a connection get lost at the end of this program.
+    NotStored,
+    /// Changes can't be stored on this computer, for this reason
+    CantStore(String),
 }
 
 impl Notice {
@@ -130,6 +156,21 @@ impl Display for Notice {
             Notice::InUse => write!(
                 f,
                 "This file is open in another program. Saving asks for a new file."
+            ),
+            Notice::DamagedChanges(path) => write!(
+                f,
+                "Changes that were made without a connection can't be read any more. The damaged file is {}.",
+                path.display()
+            ),
+            Notice::NotStored => write!(
+                f,
+                "This document is open in another program. Changes that are made here without a connection are \
+                 lost when this program is closed."
+            ),
+            Notice::CantStore(reason) => write!(
+                f,
+                "Changes can't be stored on this computer: {reason}. Keep the program open until they are on \
+                 the server."
             ),
             Notice::ReadOnly => {
                 write!(f, "This file can't be written. Saving asks for a new file.")

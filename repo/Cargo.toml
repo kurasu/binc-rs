@@ -6,3 +6,10 @@ edition = "2024"
 [dependencies]
 binc = { path = "../binc" }
 sha2 = "0.10"
+uuid = "1.18.1"
+
+# There is no network in the browser yet
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+binc-protocol = { path = "../protocol", features = ["transport"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+uuid = { version = "1.18.1", features = ["v4"] }

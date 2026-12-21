@@ -1,38 +1,8 @@
+//! The server for the old protocol, which only the web client still uses. `binc-server` is the new one.
+
 use crate::store::Store;
 use binc::network_protocol::{NetworkRequest, NetworkResponse};
-use binc::readwrite::{ReadExt, WriteExt};
-use std::io;
 use std::net::TcpListener;
-
-struct Connection<T> {
-    stream: T,
-    store: Store,
-}
-
-pub(crate) fn server(store: String, port: u16) {
-    let addr = format!("0.0.0.0:{}", port);
-    let listener = TcpListener::bind(addr).unwrap();
-
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
-                let store = store.clone();
-                std::thread::spawn(move || {
-                    let peer = s.peer_addr().unwrap();
-                    println!("{} connected", peer);
-
-                    let mut connection = Connection::new(s, store);
-                    if let Err(e) = connection.handle_connection() {
-                        println!("Error: {}", e);
-                    }
-                });
-            }
-            Err(e) => {
-                println!("Error: {}", e);
-            }
-        }
-    }
-}
 
 pub(crate) fn ws_server(store: String, port: u16) {
     use tungstenite::{Message, accept};
@@ -81,8 +51,8 @@ pub(crate) fn ws_server(store: String, port: u16) {
                                                     }
                                                 }
 
-                                                if let Err(e) =
-                                                    websocket.send(Message::Binary(response_buf))
+                                                if let Err(e) = websocket
+                                                    .send(Message::Binary(response_buf.into()))
                                                 {
                                                     eprintln!("WebSocket send error: {}", e);
                                                     break;
@@ -161,35 +131,5 @@ fn handle_request(request: NetworkRequest, store: &Store) -> Result<NetworkRespo
                 .append_file(from_revision, to_revision, &path, data)
                 .map_err(|e| e.to_string()),
         }),
-    }
-}
-
-impl<T: ReadExt + WriteExt> Connection<T> {
-    fn new(stream: T, root_dir: String) -> Connection<T> {
-        Connection {
-            stream,
-            store: Store::new(&root_dir),
-        }
-    }
-
-    pub fn handle_connection(&mut self) -> io::Result<()> {
-        loop {
-            let request = NetworkRequest::read(&mut self.stream)?;
-
-            println!("request: {}", request);
-
-            match handle_request(request, &self.store) {
-                Ok(response) => {
-                    response.write(&mut self.stream)?;
-                }
-                Err(disconnect) => {
-                    if disconnect {
-                        return Ok(());
-                    } else {
-                        return Err(io::Error::other("Request handling error"));
-                    }
-                }
-            }
-        }
     }
 }

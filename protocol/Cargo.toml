@@ -3,6 +3,16 @@ name = "binc-protocol"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Real connections, for the server and for native clients. Everything else works without I/O.
+transport = ["dep:futures-util", "dep:socket2", "dep:tokio", "dep:tokio-tungstenite"]
+
 [dependencies]
 binc = { path = "../binc" }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 uuid = "1.18.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+socket2 = { version = "0.6", features = ["all"], optional = true }
+tokio = { version = "1", features = ["io-util", "net", "time"], optional = true }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }

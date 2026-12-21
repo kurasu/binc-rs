@@ -5,10 +5,15 @@ members = [
     "conformance",
     "gui",
     "protocol",
-    "repo"
+    "repo",
+    "server"
 ]
 resolver = "2"
 
 # objc2 0.5, which egui 0.31 uses, has a check in debug builds that fails at startup on recent versions of macOS
 [profile.dev.package.objc2]
 debug-assertions = false
+
+# Every document is hashed when it is opened, which is slow without optimisation
+[profile.dev.package.sha2]
+opt-level = 3

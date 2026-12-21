@@ -1,0 +1,17 @@
+[package]
+name = "binc-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+binc = { path = "../binc" }
+binc-protocol = { path = "../protocol", features = ["transport"] }
+clap = { version = "4.5.28", features = ["derive", "env"] }
+env_logger = "0.11.6"
+log = "0.4.25"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = "0.30"
+
+[dev-dependencies]
+binc-repo = { path = "../repo" }
+uuid = { version = "1.18.1", features = ["v4"] }

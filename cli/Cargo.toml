@@ -1,12 +1,19 @@
 [package]
-name = "cli"
+name = "binc-cli"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
+binc-repo = { path = "../repo" }
 clap = { version = "4.5.28", features = ["derive"] }
-tungstenite = "0.24"
+tungstenite = "0.30"
 
 [dev-dependencies]
-binc-repo = { path = "../repo" }
+binc-server = { path = "../server" }
+
+[[bin]]
+name = "binc"
+path = "src/main.rs"
+# The library has the same name
+doc = false

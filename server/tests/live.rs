@@ -1,0 +1,530 @@
+//! Runs the real server program, with clients that use `binc_repo`
+
+use binc::document::Document;
+use binc::node_id::NodeId;
+use binc::operation::{Operation, TransactionInfo};
+use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
+use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo, ServerStatus};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const ROOT: NodeId = NodeId::ROOT_NODE;
+const LIMIT: Duration = Duration::from_secs(20);
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// The server program with a folder of its own
+struct Server {
+    process: Option<Child>,
+    folder: PathBuf,
+    port: u16,
+    tcp_port: u16,
+    arguments: Vec<&'static str>,
+}
+
+impl Server {
+    fn new(arguments: &[&'static str]) -> Server {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("binc-live-{}-{count}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(folder.join("server")).unwrap();
+        let mut server = Server {
+            process: None,
+            folder,
+            port: free_port(),
+            tcp_port: free_port(),
+            arguments: arguments.to_vec(),
+        };
+        server.start();
+        server
+    }
+
+    fn start(&mut self) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_binc-server"));
+        command
+            .arg(self.folder.join("server"))
+            .args(["--listen", &format!("127.0.0.1:{}", self.port)])
+            .args(["--listen-tcp", &format!("127.0.0.1:{}", self.tcp_port)])
+            .args(&self.arguments)
+            .env("RUST_LOG", "off")
+            .env_remove("BINC_TOKEN")
+            .stdout(Stdio::null());
+        self.process = Some(command.spawn().unwrap());
+        let start = Instant::now();
+        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+            assert!(start.elapsed() < LIMIT, "the server doesn't start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Without any warning
+    fn kill(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("binc://127.0.0.1:{}/{path}", self.port)
+    }
+
+    /// Put an empty document on the server
+    fn create(&self, path: &str) -> String {
+        let url = self.url(path);
+        Repo::new().create().upload(&url).unwrap();
+        url
+    }
+
+    fn stored(&self, path: &str) -> Document {
+        let file = fs::read(self.folder.join("server").join(path)).unwrap();
+        Document::read(&mut file.as_slice()).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn open(repo: &Repo, url: &str) -> DocHandle {
+    let doc = repo.open(url).unwrap();
+    doc.wait(LIMIT).unwrap();
+    doc
+}
+
+fn add(doc: &DocHandle, name: &str) -> NodeId {
+    doc.transact(|tx| {
+        let node = tx.add_node("item", ROOT)?;
+        tx.set_name(node, name)?;
+        Ok(node)
+    })
+    .unwrap()
+}
+
+fn names(doc: &DocHandle) -> Vec<String> {
+    let view = doc.view();
+    let children = view.root().children.iter();
+    children
+        .map(|id| view.get(*id).unwrap().get_name().unwrap().to_string())
+        .collect()
+}
+
+fn wait_until(what: &str, is_done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < LIMIT, "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn status(doc: &DocHandle) -> ServerStatus {
+    match doc.location() {
+        Location::Server { status, .. } => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn edit_together() {
+    let server = Server::new(&[]);
+    let url = server.create("folder/ä b.binc");
+    let first = open(&Repo::new(), &url);
+    let tcp = url.replace("binc://", "binc+tcp://");
+    let tcp = tcp.replace(&server.port.to_string(), &server.tcp_port.to_string());
+    let second = open(&Repo::new(), &tcp);
+    let events = second.subscribe();
+
+    let a = add(&first, "a");
+    assert_eq!(names(&first), ["a"]);
+    wait_until("the other one sees it", || names(&second) == ["a"]);
+    assert!(events.try_iter().any(|e| e == Event::Changed));
+    add(&second, "b");
+    wait_until("both have the same", || names(&first) == ["a", "b"]);
+    // The first id was temporary
+    first.transact(|tx| tx.set_name(a, "c")).unwrap();
+    first.wait(LIMIT).unwrap();
+    assert!(!first.has_unsaved_changes());
+    wait_until("the new name", || names(&second) == ["c", "b"]);
+    // Only what was done there
+    second.undo();
+    wait_until("undo", || names(&first) == ["c"]);
+    second.redo();
+    wait_until("redo", || names(&first) == ["c", "b"]);
+
+    let entries = Repo::new().list(&server.url("folder")).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "ä b.binc");
+    assert_eq!(Repo::new().list(&server.url("")).unwrap().len(), 1);
+
+    // A copy is a document of its own
+    let path = server.folder.join("copy.binc");
+    first.save_as(&path).unwrap();
+    let copy = Repo::new().open(&path).unwrap();
+    assert_eq!(names(&copy), ["c", "b"]);
+    assert!(matches!(copy.upload(&url), Err(Error::Server(_))));
+    let new = server.url("copy.binc");
+    copy.upload(&new).unwrap();
+    copy.upload(&new).unwrap(); // as if the answer had been lost
+    assert_eq!(names(&open(&Repo::new(), &new)), ["c", "b"]);
+}
+
+#[test]
+fn work_without_a_connection() {
+    let mut server = Server::new(&[]);
+    let url = server.create("a.binc");
+    let repo = || Repo::new().with_storage(server.folder.join("client"));
+    let doc = open(&repo(), &url);
+    add(&doc, "a");
+    doc.wait(LIMIT).unwrap();
+
+    let other_repo = repo();
+    let other = open(&other_repo, &url);
+    assert_eq!(other.notice(), Some(Notice::NotStored));
+    drop(other);
+
+    let folder = server.folder.join("client");
+    server.kill();
+    wait_until("noticing", || {
+        matches!(status(&doc), ServerStatus::Offline(_))
+    });
+    let b = add(&doc, "b");
+    assert!(doc.has_unsaved_changes());
+    drop(doc);
+
+    // In another run of the program, still without the server
+    let repo = || Repo::new().with_storage(&folder);
+    let doc = repo().open(&url).unwrap();
+    assert_eq!(names(&doc), ["a", "b"]);
+    assert_eq!(doc.notice(), None);
+    let c = add(&doc, "c");
+    assert_ne!(b, c);
+    assert!(doc.wait(LIMIT).is_err());
+    drop(doc);
+
+    server.start();
+    let doc = open(&repo(), &url);
+    assert_eq!(names(&doc), ["a", "b", "c"]);
+    let stored = server.stored("a.binc");
+    assert_eq!(stored.find_roots().len(), 3);
+    assert_eq!(stored.node_count(), 4);
+}
+
+#[test]
+fn program_is_killed() {
+    // This is the program
+    if let Ok(url) = std::env::var("BINC_TEST_URL") {
+        let folder = std::env::var("BINC_TEST_FOLDER").unwrap();
+        let doc = Repo::new().with_storage(folder).open(&url).unwrap();
+        if doc.view().root().children.is_empty() {
+            doc.wait(LIMIT).unwrap();
+        }
+        for i in 0..10 {
+            add(&doc, &i.to_string());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        std::process::abort();
+    }
+
+    let mut server = Server::new(&[]);
+    let url = server.create("a.binc");
+    let folder = server.folder.join("client");
+    let run = || {
+        let program = std::env::current_exe().unwrap();
+        let mut command = Command::new(program);
+        command
+            .args(["program_is_killed", "--exact"])
+            .env("BINC_TEST_URL", &url)
+            .env("BINC_TEST_FOLDER", &folder)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        assert!(!command.status().unwrap().success());
+    };
+    run();
+    server.kill();
+    // The copy of the document was not saved, but it is known that the changes were sent
+    let doc = Repo::new().with_storage(&folder).open(&url).unwrap();
+    assert!(!doc.has_unsaved_changes());
+    drop(doc);
+    server.start();
+    let doc = open(&Repo::new().with_storage(&folder), &url);
+    assert_eq!(names(&doc).len(), 10);
+    drop(doc);
+    server.kill();
+    run();
+    server.start();
+    let doc = open(&Repo::new().with_storage(&folder), &url);
+    let expected: Vec<String> = (0..20).map(|i| (i % 10).to_string()).collect();
+    assert_eq!(names(&doc), expected);
+}
+
+#[test]
+fn not_let_in() {
+    let server = Server::new(&["--token", "secret"]);
+    let url = server.url("a.binc");
+    let repo = Repo::new();
+    assert!(repo.create().upload(&url).is_err());
+    let doc = repo.open(&url).unwrap();
+    assert!(doc.wait(LIMIT).is_err());
+    assert_eq!(status(&doc), ServerStatus::Failed("wrong token".into()));
+    let edit = doc.transact(|tx| tx.add_node("a", ROOT));
+    assert!(matches!(edit, Err(Error::NotReceived)));
+    drop(doc);
+
+    repo.set_token("secret");
+    let doc = repo.open(&url).unwrap();
+    assert!(doc.wait(LIMIT).is_err());
+    assert!(matches!(status(&doc), ServerStatus::Failed(_)));
+    repo.create().upload(&url).unwrap();
+    doc.retry();
+    doc.wait(LIMIT).unwrap();
+    add(&doc, "a");
+
+    // Without a token, it has to be asked for explicitly when others can reach the server
+    let output = Command::new(env!("CARGO_BIN_EXE_binc-server"))
+        .arg(&server.folder)
+        .args(["--listen", "0.0.0.0:0"])
+        .env_remove("BINC_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    // Only one server at a time
+    let output = Command::new(env!("CARGO_BIN_EXE_binc-server"))
+        .arg(server.folder.join("server"))
+        .args(["--listen", "127.0.0.1:0"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("another server"), "{error}");
+}
+
+fn send(stream: &mut TcpStream, message: &ClientMessage, request: u64) {
+    let message = message.encode(request);
+    stream
+        .write_all(&binc_protocol::frame::encode(&message))
+        .unwrap();
+}
+
+#[test]
+fn bad_clients_only_hurt_themselves() {
+    let server = Server::new(&[]);
+    let url = server.create("a.binc");
+    let doc = open(&Repo::new(), &url);
+    doc.transact(|tx| tx.set_string(ROOT, "text", &"x".repeat(12 << 20)))
+        .unwrap();
+    doc.wait(LIMIT).unwrap();
+
+    let connect = |port| {
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream
+    };
+    let answer = |bytes: &[u8]| {
+        let mut stream = connect(server.tcp_port);
+        stream.write_all(bytes).unwrap();
+        let mut answer = vec![];
+        // The server closes the connection
+        let _ = stream.read_to_end(&mut answer);
+        answer
+    };
+    // A message that is much too large, one of zeros, and the wrong first one
+    assert_eq!(answer(&[0xf0, 0xff, 0xff, 0xff, 0xff]), []);
+    assert!(!answer(&[4, 0, 0, 0, 0]).is_empty());
+    let list = ClientMessage::List {
+        path: String::new(),
+    };
+    let reply = answer(&binc_protocol::frame::encode(&list.encode(1)));
+    let (_, message) = ServerMessage::decode(&reply[1..]).unwrap();
+    assert!(matches!(message, Some(ServerMessage::Error(e)) if e.code == ErrorCode::Malformed));
+
+    // Web pages from elsewhere, and other addresses
+    let http = |path: &str, origin: &str| {
+        let mut stream = connect(server.port);
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binc\r\nOrigin: {origin}\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = [0; 12];
+        stream.read_exact(&mut answer).unwrap();
+        String::from_utf8(answer[9..].to_vec()).unwrap()
+    };
+    assert_eq!(http("/binc", "http://localhost:8080"), "101");
+    assert_eq!(http("/binc", "https://evil.com"), "403");
+    assert_eq!(http("/other", "http://localhost:8080"), "404");
+
+    // One that asks for a lot, but doesn't read it
+    let mut greedy = connect(server.tcp_port);
+    let hello = ClientMessage::Connect {
+        versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
+        client: String::new(),
+        token: String::new(),
+        session: Uuid::new_v4(),
+        number: 1,
+    };
+    send(&mut greedy, &hello, 1);
+    let start = Instant::now();
+    for request in 2.. {
+        let open = ClientMessage::Open {
+            path: "a.binc".to_string(),
+            id: None,
+            revision: 0,
+            hash: None,
+        };
+        let message = binc_protocol::frame::encode(&open.encode(request));
+        if greedy.write_all(&message).is_err() {
+            break;
+        }
+        assert!(start.elapsed() < LIMIT, "the server keeps the connection");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Nobody else noticed anything
+    assert_eq!(status(&doc), ServerStatus::Live);
+    add(&doc, "a");
+    doc.wait(LIMIT).unwrap();
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        // SplitMix64
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % end as u64) as usize
+    }
+}
+
+/// Eight clients edit two documents, while the server is killed again and again
+#[test]
+fn server_is_killed() {
+    const CLIENTS: usize = 8;
+    let duration = std::env::var("BINC_SECONDS").map_or(5, |s| s.parse().unwrap());
+    let mut server = Server::new(&[]);
+    let paths = ["a.binc", "b.binc"];
+    let urls = paths.map(|path| server.create(path));
+    let is_over = AtomicBool::new(false);
+    let folder = server.folder.clone();
+
+    /// Returns the messages of the transactions, those that were rejected, and the documents
+    fn client(
+        i: usize,
+        repo: impl Fn() -> Repo,
+        url: &str,
+        is_over: &AtomicBool,
+    ) -> (Vec<String>, usize, DocHandle) {
+        let mut random = Random(i as u64);
+        let mut doc = open(&repo(), url);
+        let mut events = vec![doc.subscribe()];
+        let mut made = vec![];
+        // Some programs are closed and opened again
+        let is_closed_sometimes = i.is_multiple_of(4);
+        while !is_over.load(Ordering::Relaxed) {
+            let message = format!("client {i}, change {}", made.len());
+            let info = TransactionInfo {
+                message: message.clone(),
+                ..Default::default()
+            };
+            let result = doc.transact_with(info, |tx| {
+                let nodes: Vec<NodeId> = tx.nodes().nodes().map(|n| n.id).collect();
+                let mut pick = || nodes[random.below(nodes.len())];
+                let (node, other) = (pick(), pick());
+                // Those that are closed might miss that something is rejected, so nothing is
+                match if is_closed_sometimes {
+                    0
+                } else {
+                    random.below(8)
+                } {
+                    0..=2 => _ = tx.add_node("item", ROOT)?,
+                    3 => _ = tx.insert_node("item", node, 0)?,
+                    4 => tx.set_name(node, &message)?,
+                    5 => tx.set_string(node, "text", &message)?,
+                    6 => tx.move_node(node, other, 0)?,
+                    _ => tx.remove_node(node)?,
+                }
+                Ok(())
+            });
+            if result.is_ok() {
+                made.push(message);
+            }
+            std::thread::sleep(Duration::from_millis(random.below(30) as u64));
+            if is_closed_sometimes && random.below(50) == 0 {
+                drop(doc);
+                doc = repo().open(url).unwrap();
+                events.push(doc.subscribe());
+            }
+        }
+        wait_until("everything is sent", || doc.wait(LIMIT).is_ok());
+        let is_rejected = |e: &Event| matches!(e, Event::Rejected { .. });
+        let rejected = events.iter().flat_map(|e| e.try_iter());
+        (made, rejected.filter(is_rejected).count(), doc)
+    }
+
+    let clients: Vec<_> = std::thread::scope(|scope| {
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|i| {
+                let folder = folder.join(i.to_string());
+                let (url, is_over) = (&urls[i % 2], &is_over);
+                let repo = move || Repo::new().with_storage(&folder);
+                scope.spawn(move || client(i, repo, url, is_over))
+            })
+            .collect();
+        let mut random = Random(0);
+        let start = Instant::now();
+        let mut count = 0;
+        while start.elapsed() < Duration::from_secs(duration) {
+            std::thread::sleep(Duration::from_millis(300 + random.below(1000) as u64));
+            server.kill();
+            count += 1;
+            // Sometimes it is away for longer
+            std::thread::sleep(Duration::from_millis(random.below(4) as u64 / 3 * 1000));
+            server.start();
+        }
+        is_over.store(true, Ordering::Relaxed);
+        println!("killed {count} times");
+        clients.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+
+    for (d, path) in paths.iter().enumerate() {
+        let stored = server.stored(path);
+        let mut messages = vec![];
+        for operation in stored.journal.operations() {
+            if let Operation::Transaction { info, .. } = operation {
+                messages.push(info.message.clone());
+            }
+        }
+        for (i, (made, rejected, doc)) in clients.iter().enumerate().skip(d).step_by(2) {
+            let own = messages
+                .iter()
+                .filter(|m| m.starts_with(&format!("client {i},")));
+            let own: Vec<_> = own.collect();
+            println!("client {i}: {} made, {rejected} rejected", made.len());
+            // Each one is stored once and in order, or the user was told that it isn't
+            assert_eq!(own.len() + rejected, made.len(), "client {i}");
+            assert_eq!(own.iter().collect::<BTreeSet<_>>().len(), own.len());
+            let mut rest = made.iter();
+            assert!(own.iter().all(|m| rest.any(|n| n == *m)), "client {i}");
+
+            let dump = |nodes: &binc::node_store::NodeStore| binc::dump::dump_tree(nodes);
+            let expected = dump(&stored.nodes);
+            wait_until("the same document", || dump(doc.view().nodes()) == expected);
+        }
+    }
+}

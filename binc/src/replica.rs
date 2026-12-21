@@ -1,10 +1,10 @@
 //! A copy of a document that is on a server, together with the changes that the server doesn't have yet.
 
-use crate::alias::{AliasMap, Aliases, defined_name};
+use crate::alias::{AliasMap, Aliases, IdKind, defined_name};
 use crate::document::Document;
-use crate::error::{Error, InvalidOperation};
+use crate::error::Error;
 use crate::journal::{Hash, Journal};
-use crate::node_store::{FIRST_ALIAS, NodeStore};
+use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
 use crate::reverse::Step;
@@ -356,42 +356,28 @@ impl Replica {
         self.is_stale = false;
         let next = self.nodes.aliases.as_ref();
         let next = next.map_or_else(|| Aliases::default().next, |a| a.next);
-        let mut skip = BTreeSet::new();
-        'again: loop {
-            let mut nodes = self.confirmed.nodes.clone();
-            nodes.aliases = Some(Aliases {
-                map: self.aliases.clone(),
-                next,
-            });
-            // Do the same as `reject_first` with the drafts that will be rejected
-            let mut names = vec![];
-            for (i, draft) in self.drafts.iter().enumerate() {
-                let mut operations = std::mem::take(&mut names);
-                operations.extend(draft.operations.iter().cloned());
-                if skip.contains(&i) {
-                    names = shared_names(&operations, self.drafts.iter().skip(i + 1));
-                    // Those from an earlier draft are only renamed here. When this draft is rejected, they
-                    // have an id, so they are not shared names any more.
-                    names.retain(|operation| {
-                        defined_name(operation).is_some_and(|(kind, alias, _)| {
-                            !nodes.has_name(kind, nodes.resolve_id(kind, alias))
-                        })
-                    });
-                    continue;
-                }
-                let mut places = draft.places.iter().copied();
-                for operation in operations {
-                    let place = has_place(&operation).then(|| places.next()).flatten();
-                    if apply_draft(operation, place, &mut nodes).is_err() {
-                        // Parts of it have been applied, so start again without it
-                        skip.insert(i);
-                        continue 'again;
-                    }
-                }
+        let mut nodes = self.confirmed.nodes.clone();
+        nodes.aliases = Some(Aliases {
+            map: self.aliases.clone(),
+            next,
+        });
+        let mut names = vec![];
+        for (i, draft) in self.drafts.iter().enumerate() {
+            let mut operations = std::mem::take(&mut names);
+            operations.extend(draft.operations.iter().cloned());
+            if apply_draft(&operations, &draft.places, &mut nodes) {
+                continue;
             }
-            self.nodes = Arc::new(nodes);
-            return;
+            // It will be rejected, so do the same as `reject_first`. Those names from an earlier draft are only
+            // renamed here. When this draft is rejected, they have an id, so they are not shared names any more.
+            names = shared_names(&operations, self.drafts.iter().skip(i + 1));
+            names.retain(|operation| {
+                defined_name(operation).is_some_and(|(kind, alias, _)| {
+                    !nodes.has_name(kind, nodes.resolve_id(kind, alias))
+                })
+            });
         }
+        self.nodes = Arc::new(nodes);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -452,6 +438,11 @@ impl Replica {
 /// The names that a draft defines and that later drafts use. Those should not be rejected only because this
 /// one is, so the next one defines the names instead.
 fn shared_names<'a>(draft: &[Operation], later: impl Iterator<Item = &'a Draft>) -> Vec<Operation> {
+    let is_new = |o: &Operation| defined_name(o).is_some_and(|(_, id, _)| id >= FIRST_ALIAS);
+    if !draft.iter().any(is_new) {
+        // There can be many later ones
+        return vec![];
+    }
     let mut used = BTreeSet::new();
     for operation in later.flat_map(|d| &d.operations) {
         operation
@@ -466,29 +457,108 @@ fn shared_names<'a>(draft: &[Operation], later: impl Iterator<Item = &'a Draft>)
     draft.iter().filter(|o| is_shared(o)).cloned().collect()
 }
 
-/// Apply an operation in the same way as the server will, except that new things keep their aliases
-fn apply_draft(
-    mut operation: Operation,
+/// Apply a draft in the same way as the server will, except that new things keep their aliases. If it is not
+/// possible, this returns false and changes nothing.
+fn apply_draft(operations: &[Operation], places: &[Place], nodes: &mut NodeStore) -> bool {
+    let mut backup = Backup::default();
+    let mut renamed = vec![];
+    let mut places = places.iter().copied();
+    let is_valid = operations.iter().enumerate().all(|(i, operation)| {
+        let mut operation = operation.clone();
+        let place = has_place(&operation).then(|| places.next()).flatten();
+        renamed.extend(prepare(&mut operation, place, nodes));
+        if nodes.check_aliases(&operation).is_err() {
+            return false;
+        }
+        // The last operation changes nothing if it fails
+        if i + 1 < operations.len() {
+            nodes.back_up(&operation, &mut backup);
+        }
+        operation.apply(nodes).is_ok()
+    });
+    if !is_valid {
+        nodes.restore(backup);
+        if let Some(aliases) = &mut nodes.aliases {
+            for (kind, alias) in renamed {
+                aliases.map.remove(kind, alias);
+            }
+        }
+    }
+    is_valid
+}
+
+/// Replace what the server will replace. Returns an alias if it now stands for a name that someone else has
+/// defined.
+fn prepare(
+    operation: &mut Operation,
     place: Option<Place>,
     nodes: &mut NodeStore,
-) -> Result<(), InvalidOperation> {
-    nodes.resolve_operation(&mut operation);
-    if let Some((kind, alias, name)) = defined_name(&operation)
+) -> Option<(IdKind, usize)> {
+    let mut renamed = None;
+    nodes.resolve_operation(operation);
+    if let Some((kind, alias, name)) = defined_name(operation)
         && alias >= FIRST_ALIAS
         && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
         && existing != alias
         && !nodes.has_name(kind, alias)
         && let Some(aliases) = &mut nodes.aliases
     {
-        // Someone else has defined the same name, so the server will use that id
+        // The server will use the id with the same name
         aliases.map.insert(kind, alias, existing);
-        nodes.resolve_operation(&mut operation);
+        renamed = Some((kind, alias));
+        nodes.resolve_operation(operation);
     }
-    nodes.check_aliases(&operation)?;
     let place = place.map(|p| match p {
         Place::After(id) => Place::After(nodes.resolve(id)),
         place => place,
     });
-    set_index(&mut operation, place, nodes);
-    operation.apply(nodes)
+    set_index(operation, place, nodes);
+    renamed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_id::NodeId;
+    use std::time::Instant;
+
+    /// Someone else has removed what most drafts change
+    #[test]
+    fn many_drafts_that_are_not_possible() {
+        const COUNT: usize = 2000;
+        let mut confirmed = Document::default();
+        let transact = |document: &mut Document, i: usize| {
+            document.transact(|tx| match i {
+                0 => (0..COUNT).try_for_each(|_| tx.add_node("", NodeId::ROOT_NODE).map(|_| ())),
+                i => tx.remove_node(NodeId::new(i)),
+            })
+        };
+        transact(&mut confirmed, 0).unwrap();
+        let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+        for i in 1..=COUNT {
+            replica
+                .transact(|tx| {
+                    tx.set_name(NodeId::new(i), "a")?;
+                    tx.set_string(NodeId::new(i), &format!("{}", i % 10), "b")
+                })
+                .unwrap();
+        }
+        let start = confirmed.num_operations();
+        (1..COUNT).for_each(|i| transact(&mut confirmed, i).unwrap());
+        let mut operations = vec![];
+        let journal = &confirmed.journal;
+        journal
+            .write_operations(start..journal.len(), &mut operations)
+            .unwrap();
+        replica.receive(&operations).unwrap();
+
+        let start = Instant::now();
+        replica.update_view();
+        // It takes a few milliseconds, and minutes if it starts again for each one
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!(replica.nodes().len(), 2);
+        let last = replica.nodes().get(NodeId::new(COUNT)).unwrap();
+        assert_eq!(last.get_name(), Some("a"));
+        assert_eq!(replica.drafts().len(), COUNT);
+    }
 }

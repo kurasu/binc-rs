@@ -271,6 +271,40 @@ fn program_is_killed() {
     assert_eq!(names(&doc), expected);
 }
 
+/// The server uses this to ignore messages of old connections that arrive late
+#[test]
+fn session_survives() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let folder = std::env::temp_dir().join(format!("binc-session-{}", std::process::id()));
+    let connect = || {
+        let url = format!("binc+tcp://{address}/a.binc");
+        let doc = Repo::new().with_storage(&folder).open(url).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut size = [0];
+        stream.read_exact(&mut size).unwrap();
+        let mut message = vec![0; size[0].into()];
+        stream.read_exact(&mut message).unwrap();
+        drop(doc);
+        match ClientMessage::decode(&message).unwrap() {
+            (
+                _,
+                Some(ClientMessage::Connect {
+                    session, number, ..
+                }),
+            ) => (session, number),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (session, first) = connect();
+    let (same, second) = connect();
+    let (_, third) = connect();
+    assert_eq!(session, same);
+    assert!(first < second && second < third);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn not_let_in() {
     let server = Server::new(&["--token", "secret"]);

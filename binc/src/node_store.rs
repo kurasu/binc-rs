@@ -138,7 +138,8 @@ impl NodeStore {
         }
     }
 
-    /// Remember what an operation is about to change. Only for a store without aliases.
+    /// Remember what an operation is about to change. Aliases in it have to be
+    /// replaced already.
     pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
         backup
             .state

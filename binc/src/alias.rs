@@ -48,6 +48,10 @@ impl AliasMap {
         self.ids[kind as usize].insert(alias, id);
     }
 
+    pub(crate) fn remove(&mut self, kind: IdKind, alias: usize) {
+        self.ids[kind as usize].remove(&alias);
+    }
+
     pub(crate) fn resolve_place(&self, place: Place) -> Place {
         match place {
             Place::After(id) => Place::After(NodeId::new(self.resolve(IdKind::Node, id.index()))),

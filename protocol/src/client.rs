@@ -488,8 +488,15 @@ impl Client {
         }
     }
 
-    /// Send everything that has not been sent, unless the server still has to answer the last time
+    /// Send what is new after the view has changed
     fn submit(&mut self, id: DocumentId) {
+        self.submit_drafts(id);
+        // A selected node may be gone, or be back after a draft was rejected
+        self.send_presence(id);
+    }
+
+    /// Send everything that has not been sent, unless the server still has to answer the last time
+    fn submit_drafts(&mut self, id: DocumentId) {
         let (Connection::Ready { max_size }, Some(open)) =
             (self.connection, self.documents.get_mut(&id))
         else {
@@ -730,7 +737,6 @@ impl Client {
             open.replica.update_view();
             self.events.push_back(Event::Changed(id));
             self.submit(id);
-            self.send_presence(id);
         }
     }
 

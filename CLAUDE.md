@@ -32,7 +32,9 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   that supersedes the previous single edit replaces it. Undo steps by transaction and replays the journal.
   `load` reads as much of a damaged file as possible and returns the `Problem`; `read` fails instead.
   After `mark_synced`, which clients call when they open or send a document, it is *shared*: synced ops are
-  never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`).
+  never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`), and only
+  while nobody changed it later.
+- `diff.rs` — `compare`: the differences between two `NodeStore`s, for the history.
 - `replica.rs` — `Replica`: a client's copy of a document on a server. The confirmed `Document`, a queue of
   `Draft`s (transactions the server hasn't confirmed), and `nodes()`, the result of both, which is recomputed when
   something is received. It applies drafts exactly as the server will, so the view doesn't change when they are
@@ -70,7 +72,8 @@ Java implementation — avoid unless asked.
 
 Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
-server's files are behind the `Storage` trait. `frame.rs` and `transport.rs` carry messages, for the server and
+server's files are behind the `Storage` trait. Presence (who has a document open, and what is selected) only goes to
+clients that send it themselves, and is never stored. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures
@@ -85,7 +88,8 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 
 `handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
-this and `binc`'s types for nodes and operations, never `Document`. `file.rs` locks files while they are open, only
+this and `binc`'s types for nodes and operations, never `Document`. `timeline.rs` has the history: `log` lists
+transactions, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
@@ -123,12 +127,21 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 ## GUI (`gui/src`)
 
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
-`process_action`. `tree.rs` and `column.rs` are the two tree views, `history.rs` the journal view,
+`process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
+are the two tree views, `history.rs` the transactions and what they changed,
 `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
 cargo run -p gui --bin binc-explorer
+```
+
+The explorer also runs in a browser, where nothing may block: `files.rs` has the dialogs for both, and results arrive
+as `Tasks`. Errors go through `Application::report`, never a dialog that waits. egui's fonts lack some symbols, such as →,
+so add new ones to the test `symbols_are_in_the_font`.
+
+```bash
+cd gui && trunk serve
 ```
 
 ## Build and test
@@ -180,9 +193,14 @@ started again:
 cargo clippy --target wasm32-unknown-unknown -p binc-repo -- -D warnings
 ```
 
+```bash
+cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer -- -D warnings
+```
+
 ## Plans
 
-`docs/spec-proposals/` holds accepted changes to the binc spec that the published spec doesn't have yet. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+`docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README tells which
+are accepted, and which (SP2, SP7, presence) are still waiting for a decision. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 
@@ -195,7 +213,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- v1 can't remove an attribute. Undo in a shared document replaces the node by one with the same id instead.
+- v1 can't remove an attribute. Undo in a shared document replaces the node by one with the same id instead, which can
+  lose a change that somebody else makes to it at the same moment (SP2 would fix that).
   Comments, and a new attribute of the root, can't be undone there.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.

@@ -159,9 +159,10 @@ replayed on top, rebuilt once per batch of incoming remote changes. Rebasing the
 ops, which keeps SP2 off the critical path. Inverses replace the clone later, as an optimisation.
 
 **D8. Undo is per user and conditional.** Undo applies the inverse of the user's own last
-transaction at head (it needs SP2). It skips any field whose current value is no longer what that
+transaction at head. It skips any field whose current value is no longer what that
 transaction set, so it never overwrites someone else's later change. Moves are undone relative to a
-sibling, not to a stored index. Undo never rewrites history. Unshared local files can be compacted on
+sibling, not to a stored index. Without SP2, a new attribute is undone by replacing its node,
+which can lose a change that somebody else makes to that node at the same moment, and comments can't be undone. Undo never rewrites history. Unshared local files can be compacted on
 save.
 
 **D9. One app-facing API: `Repo` and `DocHandle`** (crate `binc-repo`). This is the heart of the
@@ -244,7 +245,7 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **4. Protocol and sync engine** | `binc-protocol`; the sans-IO engine (D2, D3, D7); deterministic simulator: seeded, simulated clock, latency, reordering, disconnects, conflicting edits, name races, lost replies. **Done 2026-12-21,** not used by the apps and the server yet. | 10k seeded runs with 8 clients converge to the server's state; every failure reproduces from its seed. |
 | **5. `binc-repo`, local backend** | `Repo`/`DocHandle` over files; port the explorer and the example apps to it, with no direct `Document` use. **Done 2026-12-21.** | All three apps run on the repo API only. |
 | **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
-| **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
+| **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** except that SP2, SP7 and presence wait for the spec owner's decision, and no program writes a document type before that. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 
 ## 9. The explorer and the example apps
 
@@ -307,4 +308,4 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Which of binc-rs's current extension ops (tags, comments, typed numbers, checksum)
   should become spec proposals, and which should be dropped?
-- **Schemas.** How far should SP7 go: just a type URI, or a schema language?
+- **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? The draft proposes just a type URI.

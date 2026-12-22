@@ -18,9 +18,18 @@ Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPEC
 | 7 | [SP3](sp3-operation-size.md) Operation size | What if the size of a *known* operation doesn't match its fields? | Later fields: skip them, keep them when copying | No |
 | 8 | [Live sync protocol](live-sync-protocol.md) | Is the outline the right shape to write out in full? | Yes; the full text is now a draft to decide on | No |
 
-SP2 (operations missing for undo) and SP7 (document types) belong to a later round.
+## Round 2: waiting for a decision
 
-Still open: the [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
+Drafts from phase 7, 2026-12-22. None of them is written to files or needed by anything that works today.
+
+| Proposal | Question | Recommendation |
+|---|---|---|
+| [SP2](sp2-reversible-operations.md) Reversible operations | Add `Remove Attribute` with id 10? | Yes |
+| [SP2](sp2-reversible-operations.md) | Are tags a set, and do comments get ids? | Yes, when tags and comments are proposed |
+| [SP7](sp7-document-type.md) Document type | A root attribute `binc.type` with a URI, and no schema? | Yes |
+| [Presence](live-sync-protocol.md#presence) | Add two messages to the live sync protocol? | Yes |
+
+Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap
 

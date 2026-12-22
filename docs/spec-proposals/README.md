@@ -45,8 +45,8 @@ Draft, to be decided by the spec owner: [SP11](sp11-compaction.md), compaction, 
 
 ## Round 5
 
-From phase 9, which measured the [throughput](../throughput.md). Draft, to be decided by the spec owner: [SP12](sp12-tree-hash.md), a document hash
-that several cores can compute, instead of the chain of SP4.
+From phase 9, which measured the [throughput](../throughput.md). Draft, to be decided by the spec owner: [SP12](sp12-checkpoints.md), checkpoints in
+the file, where the document hash starts again, instead of the chain of SP4.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

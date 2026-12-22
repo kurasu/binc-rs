@@ -169,6 +169,7 @@ impl NodeStore {
             Operation::SetType { node, .. }
             | Operation::SetName { node, .. }
             | Operation::SetAttribute { node, .. }
+            | Operation::RemoveAttribute { node, .. }
             | Operation::SetTag { node, .. }
             | Operation::RemoveTag { node, .. }
             | Operation::AddComment { node, .. } => keep(*node),
@@ -358,6 +359,7 @@ pub struct Node {
     pub children: Vec<NodeId>,
     pub attributes: AttributeStore,
     pub comments: Comments,
+    /// Each one only once. The order has no meaning.
     pub tags: Vec<usize>,
 }
 
@@ -391,7 +393,9 @@ impl Node {
     }
 
     pub(crate) fn set_tag(&mut self, tag: usize) {
-        self.tags.push(tag);
+        if !self.tags.contains(&tag) {
+            self.tags.push(tag);
+        }
     }
 
     pub(crate) fn clear_tag(&mut self, tag: usize) {

@@ -8,6 +8,9 @@ use eframe::egui::{ComboBox, Ui};
 use eframe::{App, CreationContext, Storage, egui};
 use std::path::PathBuf;
 
+/// Only a name for the kind of document (SP7), not something to load
+const DOCUMENT_TYPE: &str = "https://github.com/kurasu/binc-rs#notes";
+
 fn main() -> eframe::Result {
     env_logger::init();
 
@@ -39,7 +42,9 @@ impl NotesApp {
     }
 
     fn new() -> Self {
-        let mut application = Application::empty().with_storage("Notes");
+        let mut application = Application::empty()
+            .with_storage("Notes")
+            .with_document_type(DOCUMENT_TYPE);
         let list = application
             .doc()
             .transact(|tx| {

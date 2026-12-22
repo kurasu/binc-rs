@@ -140,9 +140,16 @@ pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
     (steps, server.into_storage().0)
 }
 
-/// Write an exchange again, with the answers of binc-rs. The lines of the clients and comments stay.
+/// Write an exchange again, with the answers of binc-rs. The lines of the clients and comments stay, and so do
+/// answers that only differ in what servers may choose.
 pub fn bless(text: &str) -> Result<String> {
-    let (steps, files) = answer(&Exchange::parse(text)?);
+    let old = Exchange::parse(text)?;
+    let (mut steps, files) = answer(&old);
+    for (step, old) in steps.iter_mut().zip(old.steps) {
+        if is_same(step, &old)? {
+            *step = old;
+        }
+    }
     let mut answers = VecDeque::from(steps);
     let mut result = String::new();
     for line in text.lines() {
@@ -238,6 +245,16 @@ fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
     Ok(simplify(actual)? == simplify(expected)?)
 }
 
+/// Like `matches`, for a step
+fn is_same(actual: &Step, expected: &Step) -> Result<bool> {
+    match (actual, expected) {
+        (Step::Receive(a, actual), Step::Receive(b, expected)) if a == b => {
+            matches(actual, expected)
+        }
+        _ => Ok(actual == expected),
+    }
+}
+
 fn receive(connection: &mut TcpStream) -> Result<Option<Vec<u8>>> {
     let mut decoder = frame::Decoder::new(1 << 24);
     let mut byte = [0];
@@ -330,7 +347,14 @@ mod tests {
             let text = fs::read_to_string(&file).unwrap();
             let expected = Exchange::parse(&text).unwrap();
             let (steps, after) = answer(&expected);
-            assert_eq!(steps, expected.steps, "{}", name(&file));
+            assert_eq!(steps.len(), expected.steps.len(), "{}", name(&file));
+            for (step, expected) in steps.iter().zip(&expected.steps) {
+                assert!(
+                    is_same(step, expected).unwrap(),
+                    "{}: {step:?} is not {expected:?}",
+                    name(&file)
+                );
+            }
             assert_eq!(after, expected.after, "{}", name(&file));
             for step in &steps {
                 if let Step::Send(_, message) = step

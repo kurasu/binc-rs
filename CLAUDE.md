@@ -21,7 +21,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), Transaction, Checksum, Snapshot
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), Transaction, Checksum, Snapshot
   (only read, from old files) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
@@ -199,8 +199,8 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 
 ## Plans
 
-`docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README tells which
-are accepted, and which (SP2, SP7, presence) are still waiting for a decision. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+`docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
+the decisions. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 
@@ -213,9 +213,7 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- v1 can't remove an attribute. Undo in a shared document replaces the node by one with the same id instead, which can
-  lose a change that somebody else makes to it at the same moment (SP2 would fix that).
-  Comments, and a new attribute of the root, can't be undone there.
+- Comments can't be undone in a shared document, because they have no ids yet (SP2). Tags are a set.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.
 - A document with unknown ops that may have changed it is read-only: `transact` returns `Error::ReadOnly`.

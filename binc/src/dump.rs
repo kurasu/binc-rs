@@ -60,7 +60,9 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
             let kind = attribute_type(&attribute.value).to_lowercase();
             let _ = writeln!(out, "{indent} set {} {kind} {value}", attribute.key);
         }
-        for tag in &node.tags {
+        let mut tags = node.tags.clone();
+        tags.sort();
+        for tag in tags {
             let _ = writeln!(out, "{indent} tag {tag}");
         }
         next.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));

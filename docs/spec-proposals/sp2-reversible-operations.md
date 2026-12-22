@@ -1,7 +1,7 @@
 # SP2: Operations that can be reversed
 
-Status: **draft** 2026-12-22, for the spec owner to decide. Format change: new operations. Nothing here is written to
-files yet.
+Status: **accepted** 2026-12-22, not yet in the specification. Format change: new operations. `Remove Attribute` and
+tags as a set are in binc-rs. Ids for comments wait until comments are proposed for the format.
 
 ## Problem
 
@@ -16,15 +16,13 @@ them: add and remove, move and move back, a name and the name before. These don'
 
 Clearing a type or a name is possible already: `Set Type` with type 0, and `Set Name` with an empty name.
 
-binc-rs works around the first one. It removes the node and adds it again with the same id and everything in it, but
-without the attribute. That has three costs:
+binc-rs used to work around the first one. It removed the node and added it again with the same id and everything in
+it, but without the attribute. That had three costs:
 
-- **It can lose what somebody else did at the same moment.** If their change to the node, such as a new name, gets to
-  the server just before the undo, the node is still replaced by the state from before their change. This was tried:
-  the name is gone for everyone. The same can happen to a node that they put into it. No other undo in binc-rs does
-  this, and it can't be avoided without a new operation.
-- It writes an operation for everything the node has, and two for each child.
-- It can't be done for the root, which can't be removed.
+- **It could lose what somebody else did at the same moment.** If their change to the node, such as a new name, got to
+  the server just before the undo, the node was still replaced by the state from before their change.
+- It wrote an operation for everything the node has, and two for each child.
+- It couldn't be done for the root, which can't be removed.
 
 Comments can't be undone at all.
 
@@ -46,8 +44,6 @@ attribute id follows the same rules as in the operations that set one.
 Tags are an extension of binc-rs so far (ids 20, 24 and 25). When they are proposed for the format, a node either has
 a tag or it doesn't: setting one that it has changes nothing. The order has no meaning.
 
-This changes the expected result of files that set a tag twice, if there are any in the conformance suite.
-
 ### Comments have ids
 
 Comments are an extension as well (id 49). For the format:
@@ -68,14 +64,14 @@ and 51 for `Remove Comment`. binc-rs would keep reading 49, and stop writing it.
   their ids are in the range where a reader that knows SP8 tells the user, and opens the document read-only.
 - That is the price of the first undo of a new attribute in a file: an older program can't edit it any more. A
   program that only wants to write v1 can still replace the node.
-- For the live sync protocol this is a new operation, not a new version. A server that doesn't know it stores it, and
-  says so in `Connected`, so a client can keep using the workaround there.
+- For the live sync protocol this is a new operation, not a new version. A server that doesn't know it stores it and
+  passes it on. Only ids that are still aliases can't be used in it there.
 
-## To decide
+## Decisions
 
-1. **`Remove Attribute` with id 10.** Recommended: yes. It is useful without undo too, and by far the most needed.
-2. **Tags as a set.** Recommended: yes, before tags are proposed for the format.
-3. **Comments with ids.** Recommended: yes, but not before comments themselves are proposed. Whether they belong to
+1. **`Remove Attribute` with id 10.** Accepted.
+2. **Tags as a set.** Accepted.
+3. **Comments with ids.** Accepted, for when comments themselves are proposed. Whether they belong to
    the format is an open question in the [roadmap](../roadmap.md).
 
 ## Alternative considered

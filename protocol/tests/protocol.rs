@@ -936,3 +936,32 @@ fn damaged_messages() {
         }
     }
 }
+
+/// Before SP2, undo replaced the node, and what somebody else did to it at the same moment was lost
+#[test]
+fn undo_of_a_new_attribute_keeps_what_others_do() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.edit(0, documents[0], |tx| tx.add_node("", ROOT));
+    setup.deliver_all();
+    let node = NodeId::new(1);
+    setup.edit(0, documents[0], |tx| tx.set_string(node, "a", "x"));
+    setup.deliver_all();
+    setup.edit(1, documents[1], |tx| {
+        tx.set_name(node, "theirs")?;
+        tx.add_node("", node)
+    });
+    // This gets to the server first, but the first client doesn't know that when it undoes its edit
+    let connection = setup.clients[1].1;
+    let message = setup.clients[1].0.next_message().unwrap();
+    let actions = setup.server.receive(connection, &message);
+    setup.clients[0].0.undo(documents[0]);
+    setup.to_clients.extend(actions);
+    setup.deliver_all();
+    for (i, document) in documents.iter().enumerate() {
+        let nodes = setup.clients[i].0.replica(*document).unwrap().nodes();
+        let node = nodes.get(node).unwrap();
+        assert_eq!(node.get_name(), Some("theirs"));
+        assert_eq!(node.children.len(), 1);
+        assert!(node.attributes.is_empty());
+    }
+}

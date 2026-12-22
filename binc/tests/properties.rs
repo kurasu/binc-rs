@@ -90,6 +90,8 @@ fn operation() -> impl Strategy<Value = Operation> {
             }
         }),
         (number(), text()).prop_map(|(id, name)| Operation::DefineTagName { id, name }),
+        (node_id(), number())
+            .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         (text(), text()).prop_map(|(author, message)| Operation::Snapshot { author, message }),
@@ -129,6 +131,8 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTypeName { id, name }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineAttributeName { id, name }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTagName { id, name }),
+        1 => (node(), id())
+            .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         1 => operation(),

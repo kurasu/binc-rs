@@ -23,6 +23,8 @@ impl OperationIds {
     pub const DEFINE_ATTRIBUTE_NAME: u64 = 0x07;
     pub const SET_BOOL: u64 = 0x08;
     pub const SET_STRING: u64 = 0x09;
+    /// SP2
+    pub const REMOVE_ATTRIBUTE: u64 = 0x0A;
 
     // work in progress
     pub const DEFINE_TAG_NAME: u64 = 0x14;
@@ -135,7 +137,10 @@ pub enum Operation {
     /// Defines a user-readable name for a tag id
     DefineTagName { id: usize, name: String },
 
-    /// Set a tag on a node
+    /// Remove an attribute from a node, if it has it (SP2)
+    RemoveAttribute { node: NodeId, attribute: usize },
+
+    /// Set a tag on a node, unless it has it already
     SetTag { node: NodeId, tag: usize },
 
     /// Remove a tag from a node
@@ -199,6 +204,10 @@ impl Operation {
                 nodes.define_name(IdKind::Attribute, *id, name)?;
             }
             Operation::DefineTagName { id, name } => nodes.define_name(IdKind::Tag, *id, name)?,
+            Operation::RemoveAttribute { node, attribute } => {
+                nodes.check_id(*attribute)?;
+                nodes.node_mut(*node)?.attributes.remove(*attribute);
+            }
             Operation::SetTag { node, tag } => {
                 nodes.check_id(*tag)?;
                 nodes.node_mut(*node)?.set_tag(*tag);
@@ -266,6 +275,10 @@ impl Operation {
             Operation::SetAttribute {
                 node, attribute, ..
             } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Attribute, false, attribute);
+            }
+            Operation::RemoveAttribute { node, attribute } => {
                 f(IdKind::Node, false, &mut node.id);
                 f(IdKind::Attribute, false, attribute);
             }
@@ -597,6 +610,11 @@ impl Operation {
                 let tag = r.read_length()?;
                 Ok(Operation::SetTag { node, tag })
             }
+            OperationIds::REMOVE_ATTRIBUTE => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                Ok(Operation::RemoveAttribute { node, attribute })
+            }
             OperationIds::REMOVE_TAG => {
                 let node = r.read_id()?;
                 let tag = r.read_length()?;
@@ -676,6 +694,10 @@ impl Operation {
                 w.write_length(*id)?;
                 w.write_string(name)
             }
+            Operation::RemoveAttribute { node, attribute } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)
+            }
             Operation::SetTag { node, tag } => {
                 w.write_id(node)?;
                 w.write_length(*tag)
@@ -754,6 +776,7 @@ impl Operation {
                 OperationIds::DEFINE_ATTRIBUTE_NAME
             }
             Operation::DefineTagName { id: _, name: _ } => OperationIds::DEFINE_TAG_NAME,
+            Operation::RemoveAttribute { .. } => OperationIds::REMOVE_ATTRIBUTE,
             Operation::SetTag { node: _, tag: _ } => OperationIds::ADD_TAG,
             Operation::RemoveTag { node: _, tag: _ } => OperationIds::REMOVE_TAG,
             Operation::SetAttribute {
@@ -888,6 +911,9 @@ impl Display for Operation {
                 write!(f, "SetAttributeName({}, {})", id, name)
             }
             Operation::DefineTagName { id, name } => write!(f, "SetTagName({}, '{}')", id, name),
+            Operation::RemoveAttribute { node, attribute } => {
+                write!(f, "RemoveAttribute({}, {})", node, attribute)
+            }
             Operation::SetTag { node, tag } => write!(f, "SetTag({}, {})", node, tag),
             Operation::RemoveTag { node, tag } => write!(f, "RemoveTag({}, {})", node, tag),
             Operation::SetAttribute {

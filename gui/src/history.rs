@@ -44,6 +44,14 @@ fn describe_operation(view: &View, operation: &Operation) -> String {
             attribute,
             ..
         } => format!("Set {} of {}", view.attribute_name(*attribute), node(id)),
+        Operation::RemoveAttribute {
+            node: id,
+            attribute,
+        } => format!(
+            "Removed {} from {}",
+            view.attribute_name(*attribute),
+            node(id)
+        ),
         Operation::SetTag { node: id, tag } => {
             format!("Tagged {} as {}", node(id), view.tag_name(*tag))
         }

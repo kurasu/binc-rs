@@ -7,7 +7,6 @@ use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
 use crate::reverse::{
     Before, Position, Step, changed_node, has_same_content, is_same_value, is_still_set, reverse,
-    unset_attribute,
 };
 use std::collections::BTreeMap;
 
@@ -132,33 +131,28 @@ impl<'a> Transaction<'a> {
                 if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
                     return Ok(());
                 }
-                if let Some(value) = to {
-                    self.apply(Operation::SetAttribute {
+                self.apply(match to {
+                    Some(value) => Operation::SetAttribute {
                         node,
                         attribute,
                         value,
-                    })?;
+                    },
+                    None => Operation::RemoveAttribute { node, attribute },
+                })
+            }
+            Step::SetTag { node, tag, is_set } => {
+                let node = self.nodes.resolve(node);
+                let tag = self.nodes.resolve_id(IdKind::Tag, tag);
+                let content = self.nodes.get(node);
+                let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+                if content.tags.contains(&tag) == is_set {
                     return Ok(());
                 }
-                let operations = unset_attribute(self.nodes, node, attribute)
-                    .ok_or(InvalidOperation::RootNode)?;
-                for operation in operations {
-                    self.apply_checked(operation)?;
-                }
-                self.record(Some(vec![Step::SetAttribute {
-                    node,
-                    attribute,
-                    to: from,
-                    from: None,
-                }]));
-                Ok(())
+                self.apply(match is_set {
+                    true => Operation::SetTag { node, tag },
+                    false => Operation::RemoveTag { node, tag },
+                })
             }
-            Step::SetTags {
-                node,
-                tag,
-                to,
-                from,
-            } => self.set_tags(node, tag, to, from),
             Step::Move { id, to, from } => {
                 if !from.is_still(self.nodes, id) {
                     return Ok(());
@@ -208,48 +202,6 @@ impl<'a> Transaction<'a> {
         let place = position.place(self.nodes, id);
         set_index(&mut operation, place, self.nodes);
         self.apply(operation)
-    }
-
-    fn set_tags(
-        &mut self,
-        node: NodeId,
-        tag: usize,
-        mut to: Vec<usize>,
-        mut from: Vec<usize>,
-    ) -> Result<()> {
-        let node = self.nodes.resolve(node);
-        let tag = self.nodes.resolve_id(IdKind::Tag, tag);
-        for tag in to.iter_mut().chain(&mut from) {
-            *tag = self.nodes.resolve_id(IdKind::Tag, *tag);
-        }
-        let now = self.nodes.get(node);
-        let now = now
-            .ok_or(InvalidOperation::NodeNotFound(node))?
-            .tags
-            .clone();
-        let without =
-            |tags: &[usize]| -> Vec<usize> { tags.iter().copied().filter(|t| *t != tag).collect() };
-        let has = |tags: &[usize]| tags.contains(&tag);
-
-        if now == from && without(&now) == to {
-            self.apply(Operation::RemoveTag { node, tag })
-        } else if now == from {
-            // Set all of them again, because their order matters
-            for tag in now {
-                self.apply(Operation::RemoveTag { node, tag })?;
-            }
-            for tag in to {
-                self.apply(Operation::SetTag { node, tag })?;
-            }
-            Ok(())
-        } else if has(&now) == has(&from) && has(&to) != has(&from) {
-            self.apply(match has(&to) {
-                true => Operation::SetTag { node, tag },
-                false => Operation::RemoveTag { node, tag },
-            })
-        } else {
-            Ok(())
-        }
     }
 
     /// The nodes, including the edits made so far
@@ -372,6 +324,18 @@ impl<'a> Transaction<'a> {
 
     pub fn set_bool(&mut self, node: NodeId, attribute: &str, value: bool) -> Result<()> {
         self.set_attribute(node, attribute, value)
+    }
+
+    /// Does nothing if the node doesn't have the attribute
+    pub fn remove_attribute(&mut self, node: NodeId, attribute: &str) -> Result<()> {
+        let (attribute, exists) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        let content = self.nodes.get(node);
+        let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+        if !exists || content.get_attribute(attribute).is_none() {
+            return Ok(());
+        }
+        self.apply(Operation::RemoveAttribute { node, attribute })
     }
 
     pub fn set_tag(&mut self, node: NodeId, tag: &str) -> Result<()> {

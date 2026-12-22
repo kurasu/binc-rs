@@ -18,14 +18,14 @@ Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPEC
 | 7 | [SP3](sp3-operation-size.md) Operation size | What if the size of a *known* operation doesn't match its fields? | Later fields: skip them, keep them when copying | No |
 | 8 | [Live sync protocol](live-sync-protocol.md) | Is the outline the right shape to write out in full? | Yes; the full text is now a draft to decide on | No |
 
-## Round 2: waiting for a decision
+## Round 2
 
-Drafts from phase 7, 2026-12-22. None of them is written to files or needed by anything that works today.
+From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the published specification yet either.
 
-| Proposal | Question | Recommendation |
+| Proposal | Question | Decision |
 |---|---|---|
 | [SP2](sp2-reversible-operations.md) Reversible operations | Add `Remove Attribute` with id 10? | Yes |
-| [SP2](sp2-reversible-operations.md) | Are tags a set, and do comments get ids? | Yes, when tags and comments are proposed |
+| [SP2](sp2-reversible-operations.md) | Are tags a set, and do comments get ids? | Yes. Tags are a set now, and comments get ids when they are proposed for the format. |
 | [SP7](sp7-document-type.md) Document type | A root attribute `binc.type` with a URI, and no schema? | Yes |
 | [Presence](live-sync-protocol.md#presence) | Add two messages to the live sync protocol? | Yes |
 

@@ -24,12 +24,11 @@ pub(crate) enum Step {
         to: Option<AttributeValue>,
         from: Option<AttributeValue>,
     },
-    /// Go back to the tags in `to`. If others changed the tags, only what was done with this one is reversed.
-    SetTags {
+    /// Set or remove a tag. There is nothing to do if somebody else has done that since.
+    SetTag {
         node: NodeId,
         tag: usize,
-        to: Vec<usize>,
-        from: Vec<usize>,
+        is_set: bool,
     },
     Move {
         id: NodeId,
@@ -165,30 +164,34 @@ pub(crate) fn reverse(
                 value,
             },
             Before::Attribute(old),
-        ) => {
-            if node.is_root() && old.is_none() {
-                return None;
+        ) => Step::SetAttribute {
+            node: *node,
+            attribute: *attribute,
+            to: old.clone(),
+            from: Some(value.clone()),
+        },
+        (Operation::RemoveAttribute { node, attribute }, Before::Attribute(old)) => {
+            if old.is_none() {
+                return Some(vec![]);
             }
             Step::SetAttribute {
                 node: *node,
                 attribute: *attribute,
                 to: old.clone(),
-                from: Some(value.clone()),
+                from: None,
             }
         }
         (
             Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag },
-            Before::Tags(tags),
+            Before::Tag(was_set),
         ) => {
-            let from = after.get(*node)?.tags.clone();
-            if from == *tags {
+            if *was_set == matches!(operation, Operation::SetTag { .. }) {
                 return Some(vec![]);
             }
-            Step::SetTags {
+            Step::SetTag {
                 node: *node,
                 tag: *tag,
-                to: tags.clone(),
-                from,
+                is_set: *was_set,
             }
         }
         (_, Before::DefinedName(None)) => return Some(vec![]),
@@ -224,7 +227,7 @@ pub(crate) enum Before {
     Type(Option<usize>),
     Name(Option<String>),
     Attribute(Option<AttributeValue>),
-    Tags(Vec<usize>),
+    Tag(bool),
     DefinedName(Option<String>),
 }
 
@@ -247,9 +250,12 @@ impl Before {
             Operation::SetName { node, .. } => Before::Name(nodes.get(*node)?.name.clone()),
             Operation::SetAttribute {
                 node, attribute, ..
-            } => Before::Attribute(nodes.get(*node)?.get_attribute(*attribute).cloned()),
-            Operation::SetTag { node, .. } | Operation::RemoveTag { node, .. } => {
-                Before::Tags(nodes.get(*node)?.tags.clone())
+            }
+            | Operation::RemoveAttribute { node, attribute } => {
+                Before::Attribute(nodes.get(*node)?.get_attribute(*attribute).cloned())
+            }
+            Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag } => {
+                Before::Tag(nodes.get(*node)?.tags.contains(tag))
             }
             _ => Before::Nothing,
         })
@@ -312,42 +318,12 @@ pub(crate) fn changed_node(operation: &Operation) -> Option<NodeId> {
         Operation::SetType { node, .. }
         | Operation::SetName { node, .. }
         | Operation::SetAttribute { node, .. }
+        | Operation::RemoveAttribute { node, .. }
         | Operation::SetTag { node, .. }
         | Operation::RemoveTag { node, .. }
         | Operation::AddComment { node, .. } => Some(*node),
         _ => None,
     }
-}
-
-/// The operations that remove an attribute from a node, by replacing the node with a new one that has the
-/// same id. Its children are kept. Not possible for the root.
-pub(crate) fn unset_attribute(
-    nodes: &NodeStore,
-    id: NodeId,
-    attribute: usize,
-) -> Option<Vec<Operation>> {
-    let node = nodes.get(id)?;
-    let (parent, index) = position(nodes, id)?;
-    let siblings = nodes.get(parent)?.children.len();
-    let move_child = |child: &NodeId, new_parent, index_in_new_parent| Operation::MoveNode {
-        id: *child,
-        new_parent,
-        index_in_new_parent,
-    };
-
-    let mut operations = vec![];
-    for (i, child) in node.children.iter().enumerate() {
-        operations.push(move_child(child, parent, siblings + i));
-    }
-    operations.push(Operation::RemoveNode { id });
-    operations.push(add_node(node, parent, index));
-    operations.extend(content(node).filter(
-        |operation| !matches!(operation, Operation::SetAttribute { attribute: a, .. } if *a == attribute),
-    ));
-    for (i, child) in node.children.iter().enumerate() {
-        operations.push(move_child(child, id, i));
-    }
-    Some(operations)
 }
 
 /// The parent of a node, and the index in it. `None` for the root.

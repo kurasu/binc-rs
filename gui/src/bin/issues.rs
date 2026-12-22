@@ -6,6 +6,9 @@ use bincgui::app::{Application, create_toolbar};
 use eframe::{App, CreationContext, Storage, egui};
 use std::path::PathBuf;
 
+/// Only a name for the kind of document (SP7), not something to load
+const DOCUMENT_TYPE: &str = "https://github.com/kurasu/binc-rs#issues";
+
 fn main() -> eframe::Result {
     env_logger::init();
 
@@ -42,7 +45,9 @@ impl IssuesApp {
 impl IssuesApp {
     fn new() -> Self {
         Self {
-            application: Application::new().with_storage("Got issues"),
+            application: Application::new()
+                .with_storage("Got issues")
+                .with_document_type(DOCUMENT_TYPE),
             search_string: String::new(),
             found_issues: vec![],
         }

@@ -1,6 +1,6 @@
 # SP7: Document type
 
-Status: **draft** 2026-12-22, for the spec owner to decide. Format change: one conventional attribute.
+Status: **accepted** 2026-12-22, not yet in the specification. Format change: one conventional attribute.
 
 ## Problem
 
@@ -37,10 +37,10 @@ v1 readers see an ordinary attribute. Names starting with `binc.` are already re
 
 ## In binc-rs
 
-`View::document_type` reads it, the explorer shows it for the root node, and `binc validate` prints it. Nothing writes
-it yet. Once this is accepted, notes and issues would set one.
+`View::document_type` reads it, the explorer shows it for the root node, and `binc validate` prints it. Notes and
+issues set it in new documents, and warn when a document has another type.
 
-## To decide
+## Decisions
 
-1. **The attribute `binc.type` with a URI.** Recommended: yes.
-2. **No schema language for now.** Recommended: yes.
+1. **The attribute `binc.type` with a URI.** Accepted.
+2. **No schema language for now.** Accepted.

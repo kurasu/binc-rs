@@ -1,6 +1,7 @@
 use crate::files::{self, Picked, Tasks};
 use crate::importer::{IMPORTERS, Import, Importer};
 use binc::diff::Difference;
+use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
@@ -144,6 +145,9 @@ pub struct Application {
     /// What they have been told about this user
     told: Option<(String, Option<NodeId>)>,
     pub(crate) tasks: Tasks,
+    /// The type of the documents that this application makes (SP7), and whether the document was compared with it
+    document_type: Option<&'static str>,
+    is_type_checked: bool,
     events: Receiver<Event>,
     /// Whether the document can wake up the user interface
     is_connected: bool,
@@ -217,6 +221,7 @@ impl Application {
         if self.past.is_none() {
             self.view = self.doc.view();
             self.check_nodes();
+            self.check_type();
         }
         self.log = self.doc.log(LOG_LENGTH);
     }
@@ -364,6 +369,8 @@ impl Application {
             people: vec![],
             told: None,
             tasks: Tasks::default(),
+            document_type: None,
+            is_type_checked: false,
             events: doc.subscribe(),
             is_connected: false,
             doc,
@@ -382,6 +389,42 @@ impl Application {
             return Application { repo, ..self };
         }
         self
+    }
+
+    /// Give new documents a type, and tell the user when a document has another one
+    #[must_use]
+    pub fn with_document_type(mut self, document_type: &'static str) -> Application {
+        self.document_type = Some(document_type);
+        self.set_type();
+        self.refresh();
+        self
+    }
+
+    /// Give a document that was just made here its type
+    fn set_type(&self) {
+        if let Some(kind) = self.document_type {
+            let set = |tx: &mut binc::transaction::Transaction| {
+                tx.set_string(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE, kind)
+            };
+            self.doc
+                .transact(set)
+                .expect("a new document can be edited");
+        }
+    }
+
+    /// The type may only be known some time after a document on a server was opened
+    fn check_type(&mut self) {
+        if let (Some(expected), false) = (self.document_type, self.is_type_checked)
+            && let Some(kind) = self.view.document_type()
+        {
+            self.is_type_checked = true;
+            if kind != expected {
+                let text = format!(
+                    "This document was made for something else ({kind}). Editing it here may damage it."
+                );
+                self.ui.messages.push(text);
+            }
+        }
     }
 
     /// What `open_path` needs to open the document again, if it is stored somewhere
@@ -405,6 +448,8 @@ impl Application {
         self.ui.root = NodeId::ROOT_NODE;
         self.ui.expanded_nodes.clear();
         self.select_node(None);
+        self.is_type_checked = false;
+        self.check_type();
     }
 
     fn new_document(&mut self) {
@@ -418,6 +463,8 @@ impl Application {
         })
         .expect("the example is valid");
         self.set_document(doc);
+        self.set_type();
+        self.refresh();
     }
 
     /// Open a file or a document on a server, and show an error if that fails
@@ -468,6 +515,8 @@ impl Application {
         let doc = self.repo.create();
         importer.import(&mut bytes.as_slice(), &doc)?;
         self.set_document(doc);
+        self.set_type();
+        self.refresh();
         Ok(())
     }
 
@@ -1017,6 +1066,36 @@ mod tests {
             "{text}"
         );
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn document_types() {
+        let mut app = Application::new().with_document_type("urn:a");
+        assert_eq!(app.view.document_type(), Some("urn:a"));
+        app.new_document();
+        assert_eq!(app.view.document_type(), Some("urn:a"));
+        assert!(app.ui.messages.is_empty());
+
+        let other = |kind: Option<&str>| {
+            let doc = Repo::new().create();
+            let set = |tx: &mut binc::transaction::Transaction| match kind {
+                Some(kind) => tx.set_string(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE, kind),
+                None => Ok(()),
+            };
+            doc.transact(set).unwrap();
+            doc
+        };
+        app.set_document(other(None));
+        assert_eq!(app.view.document_type(), None);
+        assert!(app.ui.messages.is_empty());
+        app.set_document(other(Some("urn:b")));
+        app.refresh();
+        assert_eq!(app.ui.messages.len(), 1);
+        // The explorer is for all of them
+        let mut explorer = Application::new();
+        assert_eq!(explorer.view.document_type(), None);
+        explorer.set_document(other(Some("urn:b")));
+        assert!(explorer.ui.messages.is_empty());
     }
 
     #[test]

@@ -22,10 +22,11 @@ Each case in `vectors/` has up to four files:
 | `v1` | Valid files with the operations of the current specification | SP6 (index of Move Node) |
 | `invalid` | Operations that are not valid | SP5, SP6 |
 | `transactions` | Transactions, labels and incomplete files | SP1 |
-| `extensions` | Fields and operations from later versions, checksums, and the document id | SP3, SP4, SP8 |
+| `extensions` | Fields and operations from later versions, checksums, the document id, and removing attributes | SP2, SP3, SP4, SP8 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
-for the valid files in `transactions` and `extensions`, if it skips operations and fields it doesn't know.
+for the valid files in `transactions` and `extensions`, if it skips operations and fields it doesn't know,
+except `remove-attribute`, where it shows the attributes that were removed.
 
 ## The .tree format
 

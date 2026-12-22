@@ -138,6 +138,10 @@ impl AttributeStore {
         self.attributes.push(AttributeEntry { key, value });
     }
 
+    pub fn remove(&mut self, key: usize) {
+        self.attributes.retain(|a| a.key != key);
+    }
+
     pub fn get(&self, key: usize) -> Option<&AttributeValue> {
         self.attributes
             .iter()

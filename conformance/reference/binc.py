@@ -144,6 +144,9 @@ class Document:
         elif operation == 9:  # Set String
             node_id, attribute, value = r.id(), r.id(), r.string()
             self.node(node_id).attributes[attribute] = value
+        elif operation == 10:  # Remove Attribute (SP2)
+            node_id, attribute = r.id(), r.id()
+            self.node(node_id).attributes.pop(attribute, None)
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 

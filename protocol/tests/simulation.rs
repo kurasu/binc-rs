@@ -265,6 +265,9 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
         12 => tx.set_type(node, name),
         13..=14 => {
             let number = random.below(1000);
+            if random.chance(20) {
+                return tx.remove_attribute(node, name);
+            }
             let value = match random.chance(50) {
                 true => AttributeValue::U16(number as u16),
                 false => AttributeValue::String(format!("{client}/{number}")),

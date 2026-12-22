@@ -53,7 +53,7 @@ fn compute_nodes(journal: &Journal, revision: usize) -> NodeStore {
 impl Document {
     /// The root attribute with the identity of the document (SP4)
     pub const ID_ATTRIBUTE: &str = "binc.id";
-    /// The root attribute that tells what kind of document it is, with a URI (SP7, not decided yet)
+    /// The root attribute that tells what kind of document it is, with a URI (SP7)
     pub const TYPE_ATTRIBUTE: &str = "binc.type";
 
     /// Create a document from a journal, which must be valid

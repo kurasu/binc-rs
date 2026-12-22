@@ -267,8 +267,9 @@ each connection.
 
 The implementation assumes an answer to the two questions from the outline:
 
-1. **A token in `Connect` is enough** for the first version.
-2. **Paths are part of the protocol**, as in the `binc://` URLs.
+1. **A token in `Connect` is enough** for the first version. The spec owner wants authorization, which is being
+   designed. A login can use this field.
+2. **Paths are part of the protocol**, as in the `binc://` URLs. **Accepted 2026-12-22.**
 
 Writing and testing it led to these additions:
 
@@ -291,7 +292,7 @@ And this came from writing the server:
 
 12. **Pings, and the check of the origin**, under Transport.
 
-And this from phase 7, **not decided yet**:
+And this from phase 7, **accepted 2026-12-22**:
 
 13. **[Presence](#presence)**, with `Present` and `Person`. It works with older clients and servers, so it needs no new
     protocol version.

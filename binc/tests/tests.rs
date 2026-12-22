@@ -654,3 +654,55 @@ fn undo_skips_what_others_changed_later() {
         assert_eq!(state(&doc), state(&result), "case {i}");
     }
 }
+
+/// Also of the root, and only as long as nobody else has set it since
+#[test]
+fn undo_of_a_new_attribute_removes_it() {
+    let mut doc = Document::default();
+    let node = doc
+        .transact(|tx| tx.add_node("", NodeId::ROOT_NODE))
+        .unwrap();
+    doc.mark_synced();
+    for id in [NodeId::ROOT_NODE, node] {
+        doc.transact(|tx| tx.set_string(id, "color", "red"))
+            .unwrap();
+        let count = doc.num_operations();
+        doc.undo();
+        assert_eq!(doc.string_attribute(id, "color"), None);
+        let added = &doc.journal.operations()[count..];
+        let removes = |o: &Operation| matches!(o, Operation::RemoveAttribute { .. });
+        assert_eq!(added.iter().filter(|o| removes(o)).count(), 1);
+        assert!(added.len() <= 2, "{added:?}");
+        doc.redo();
+        assert_eq!(doc.string_attribute(id, "color"), Some("red"));
+        doc.transact(|tx| tx.remove_attribute(id, "color")).unwrap();
+        assert_eq!(doc.string_attribute(id, "color"), None);
+        doc.undo();
+        assert_eq!(doc.string_attribute(id, "color"), Some("red"));
+    }
+    // Nothing is written if there is nothing to remove
+    let count = doc.num_operations();
+    doc.transact(|tx| {
+        tx.remove_attribute(node, "unknown")?;
+        tx.set_string(node, "size", "x")?;
+        tx.remove_attribute(node, "size")?;
+        tx.remove_attribute(node, "size")
+    })
+    .unwrap();
+    let removed = doc.journal.operations()[count..].iter();
+    let removed = removed.filter(|o| matches!(o, Operation::RemoveAttribute { .. }));
+    assert_eq!(removed.count(), 1);
+}
+
+#[test]
+fn a_tag_is_set_only_once() {
+    let mut doc = Document::default();
+    doc.mark_synced();
+    let root = NodeId::ROOT_NODE;
+    doc.transact(|tx| tx.set_tag(root, "a")).unwrap();
+    doc.transact(|tx| tx.set_tag(root, "a")).unwrap();
+    assert_eq!(doc.nodes.root().tags.len(), 1);
+    // The second time changed nothing, so there is nothing to undo but the first
+    doc.undo();
+    assert!(doc.nodes.root().tags.is_empty());
+}

@@ -5,8 +5,11 @@ use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
-use crate::reverse::{Step, changed_node, reverse, unset_attribute};
-use std::collections::BTreeSet;
+use crate::reverse::{
+    Before, Position, Step, changed_node, has_same_content, is_same_value, is_still_set, reverse,
+    unset_attribute,
+};
+use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -26,8 +29,25 @@ pub struct Transaction<'a> {
 struct Recording {
     /// The steps that reverse each edit, in the order of the edits. `None` if an edit can't be reversed.
     steps: Option<Vec<Vec<Step>>>,
-    /// The nodes that were added. Reversing that is enough, whatever else was done with them.
-    added: BTreeSet<NodeId>,
+    /// The nodes that were added, and which of the steps removes them. Reversing that is enough, whatever else was
+    /// done with their content.
+    added: BTreeMap<NodeId, usize>,
+}
+
+impl Recording {
+    /// Remember what the content of an added node is, which is final now
+    fn finish_node(&mut self, id: NodeId, nodes: &NodeStore) {
+        if let Some(index) = self.added.remove(&id)
+            && let Some(Step::Remove { node, .. }) = self
+                .steps
+                .as_mut()
+                .and_then(|steps| steps.get_mut(index))
+                .and_then(|steps| steps.first_mut())
+            && let Some(now) = nodes.get(id)
+        {
+            *node = now.clone();
+        }
+    }
 }
 
 impl<'a> Transaction<'a> {
@@ -39,7 +59,7 @@ impl<'a> Transaction<'a> {
             places: vec![],
             recording: record.then(|| Recording {
                 steps: Some(vec![]),
-                added: BTreeSet::new(),
+                added: BTreeMap::new(),
             }),
         }
     }
@@ -51,61 +71,184 @@ impl<'a> Transaction<'a> {
 
     /// The operations, and the steps that reverse them. There are no steps if there is nothing to
     /// reverse, or if that is not possible.
-    pub(crate) fn into_parts(self) -> (Vec<Operation>, Option<Vec<Step>>) {
+    pub(crate) fn into_parts(mut self) -> (Vec<Operation>, Option<Vec<Step>>) {
+        if let Some(recording) = &mut self.recording {
+            for id in recording.added.keys().copied().collect::<Vec<_>>() {
+                recording.finish_node(id, self.nodes);
+            }
+        }
         let steps = self.recording.and_then(|r| r.steps);
         let steps = steps.map(|s| s.into_iter().rev().flatten().collect::<Vec<_>>());
         (self.operations, steps.filter(|s| !s.is_empty()))
     }
 
-    fn record(&mut self, reverse: impl FnOnce(&NodeStore) -> Option<Vec<Step>>) {
+    fn record(&mut self, reverse: Option<Vec<Step>>) {
         if let Some(recording) = &mut self.recording
             && let Some(steps) = &mut recording.steps
         {
-            match reverse(self.nodes) {
+            match reverse {
                 Some(reverse) => steps.push(reverse),
                 None => recording.steps = None,
             }
         }
     }
 
-    /// Make a step of undoing or redoing. Others may have added or removed siblings since it was
-    /// planned, so an index that is too large means the end.
+    /// Make a step of undoing or redoing. It is left out if others have changed the same thing since, or if they
+    /// made it impossible.
     pub(crate) fn apply_step(&mut self, step: Step) -> Result<()> {
+        let count = self.operations.len();
+        match self.try_step(step) {
+            // Nothing was changed
+            Err(Error::Invalid(_)) if self.operations.len() == count => Ok(()),
+            result => result,
+        }
+    }
+
+    fn try_step(&mut self, step: Step) -> Result<()> {
         match step {
-            Step::Apply(mut operation) => {
-                self.nodes.resolve_operation(&mut operation);
-                set_index(&mut operation, None, self.nodes);
+            Step::Set { operation, undoes } => {
+                if !is_still_set(&undoes, self.nodes) {
+                    return Ok(());
+                }
                 // The old name may have been given to another id since, which keeps it
                 if let Some((kind, id, name)) = defined_name(&operation) {
                     let user = self.nodes.names(kind).and_then(|n| n.get_index(name));
-                    if user.is_some_and(|user| user != id) {
+                    if user.is_some_and(|user| user != self.nodes.resolve_id(kind, id)) {
                         return Ok(());
                     }
                 }
                 self.apply(operation)
             }
-            Step::UnsetAttribute { node, attribute } => {
+            Step::SetAttribute {
+                node,
+                attribute,
+                to,
+                from,
+            } => {
                 let node = self.nodes.resolve(node);
                 let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
                 let content = self.nodes.get(node);
                 let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
-                let Some(value) = content.get_attribute(attribute).cloned() else {
+                if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
                     return Ok(());
-                };
-                let operations = unset_attribute(self.nodes, node, attribute)
-                    .ok_or(InvalidOperation::RootNode)?;
-                self.record(|_| {
-                    Some(vec![Step::Apply(Operation::SetAttribute {
+                }
+                if let Some(value) = to {
+                    self.apply(Operation::SetAttribute {
                         node,
                         attribute,
                         value,
-                    })])
-                });
+                    })?;
+                    return Ok(());
+                }
+                let operations = unset_attribute(self.nodes, node, attribute)
+                    .ok_or(InvalidOperation::RootNode)?;
                 for operation in operations {
                     self.apply_checked(operation)?;
                 }
+                self.record(Some(vec![Step::SetAttribute {
+                    node,
+                    attribute,
+                    to: from,
+                    from: None,
+                }]));
                 Ok(())
             }
+            Step::SetTags {
+                node,
+                tag,
+                to,
+                from,
+            } => self.set_tags(node, tag, to, from),
+            Step::Move { id, to, from } => {
+                if !from.is_still(self.nodes, id) {
+                    return Ok(());
+                }
+                let operation = Operation::MoveNode {
+                    id,
+                    new_parent: to.parent,
+                    index_in_new_parent: to.index,
+                };
+                self.apply_at(operation, id, &to)
+            }
+            Step::Remove { node, parent } => {
+                let id = self.nodes.resolve(node.id);
+                let now = self.nodes.get(id);
+                let now = now.ok_or(InvalidOperation::NodeNotFound(id))?;
+                let is_unchanged = now.children.is_empty()
+                    && now.parent == Some(self.nodes.resolve(parent))
+                    && has_same_content(&node, now, self.nodes);
+                if is_unchanged {
+                    self.apply(Operation::RemoveNode { id })?;
+                }
+                Ok(())
+            }
+            Step::Add {
+                operations,
+                position,
+            } => {
+                let mut operations = operations.into_iter();
+                if let Some(first) = operations.next()
+                    && let Operation::AddNode { id, .. } = first
+                {
+                    self.apply_at(first, id, &position)?;
+                }
+                operations.try_for_each(|operation| self.apply(operation))
+            }
+        }
+    }
+
+    /// Add or move a node to a position, as far as that is still there
+    fn apply_at(
+        &mut self,
+        mut operation: Operation,
+        id: NodeId,
+        position: &Position,
+    ) -> Result<()> {
+        self.nodes.resolve_operation(&mut operation);
+        let place = position.place(self.nodes, id);
+        set_index(&mut operation, place, self.nodes);
+        self.apply(operation)
+    }
+
+    fn set_tags(
+        &mut self,
+        node: NodeId,
+        tag: usize,
+        mut to: Vec<usize>,
+        mut from: Vec<usize>,
+    ) -> Result<()> {
+        let node = self.nodes.resolve(node);
+        let tag = self.nodes.resolve_id(IdKind::Tag, tag);
+        for tag in to.iter_mut().chain(&mut from) {
+            *tag = self.nodes.resolve_id(IdKind::Tag, *tag);
+        }
+        let now = self.nodes.get(node);
+        let now = now
+            .ok_or(InvalidOperation::NodeNotFound(node))?
+            .tags
+            .clone();
+        let without =
+            |tags: &[usize]| -> Vec<usize> { tags.iter().copied().filter(|t| *t != tag).collect() };
+        let has = |tags: &[usize]| tags.contains(&tag);
+
+        if now == from && without(&now) == to {
+            self.apply(Operation::RemoveTag { node, tag })
+        } else if now == from {
+            // Set all of them again, because their order matters
+            for tag in now {
+                self.apply(Operation::RemoveTag { node, tag })?;
+            }
+            for tag in to {
+                self.apply(Operation::SetTag { node, tag })?;
+            }
+            Ok(())
+        } else if has(&now) == has(&from) && has(&to) != has(&from) {
+            self.apply(match has(&to) {
+                true => Operation::SetTag { node, tag },
+                false => Operation::RemoveTag { node, tag },
+            })
+        } else {
+            Ok(())
         }
     }
 
@@ -126,17 +269,28 @@ impl<'a> Transaction<'a> {
         }
         self.nodes.check_aliases(&operation)?;
         let is_in_added =
-            |r: &Recording| changed_node(&operation).is_some_and(|n| r.added.contains(&n));
-        if !self.recording.as_ref().is_some_and(is_in_added) {
-            self.record(|nodes| reverse(&operation, nodes));
-        }
-        let added = match &operation {
-            Operation::AddNode { id, .. } => Some(*id),
+            |r: &Recording| changed_node(&operation).is_some_and(|n| r.added.contains_key(&n));
+        let before = match &self.recording {
+            Some(recording) if !is_in_added(recording) => Some(Before::new(&operation, self.nodes)),
             _ => None,
         };
-        self.apply_checked(operation)?;
-        if let Some(recording) = &mut self.recording {
-            recording.added.extend(added);
+        if let (Operation::RemoveNode { id }, Some(recording)) = (&operation, &mut self.recording) {
+            let added = recording.added.keys().copied();
+            let is_below = |added: &NodeId| self.nodes.is_in_subtree(*added, *id);
+            for id in added.filter(is_below).collect::<Vec<_>>() {
+                recording.finish_node(id, self.nodes);
+            }
+        }
+        self.apply_checked(operation.clone())?;
+        if let Some(before) = before {
+            let steps = reverse(&operation, &before, self.nodes);
+            self.record(steps);
+        }
+        if let Operation::AddNode { id, .. } = operation
+            && let Some(recording) = &mut self.recording
+            && let Some(steps) = &recording.steps
+        {
+            recording.added.insert(id, steps.len() - 1);
         }
         Ok(())
     }

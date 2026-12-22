@@ -177,8 +177,12 @@ fn edits_at_the_same_time() {
         assert_eq!(replica.drafts().len(), 0);
     }
 
-    // Undo only reverses what the client did itself
+    // Undo doesn't overwrite a later change by someone else
     setup.clients[0].0.undo(documents[0]);
+    setup.deliver_all();
+    assert_eq!(setup.stored().nodes.root().get_name(), Some("second"));
+    // It goes back to what the user saw before the edit, which was no name
+    setup.clients[1].0.undo(documents[1]);
     setup.deliver_all();
     assert_eq!(setup.stored().nodes.root().get_name(), None);
 }

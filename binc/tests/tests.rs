@@ -502,3 +502,155 @@ fn undo_keeps_changes_of_others() {
     assert_eq!(doc.num_operations(), length);
     assert!(!doc.can_undo());
 }
+
+/// Two people work on one document. Undo reverses what one did, except where the other has changed it since.
+#[test]
+fn undo_skips_what_others_changed_later() {
+    type Edit = fn(&mut binc::transaction::Transaction) -> Result<(), binc::error::Error>;
+    const LIST: NodeId = NodeId::new(1);
+    const ITEM: NodeId = NodeId::new(2);
+    const OTHER: NodeId = NodeId::new(5);
+    let start = || {
+        let mut doc = Document::default();
+        doc.transact(|tx| {
+            for name in ["list", "a", "b", "c", "other list"] {
+                let parent = if name.contains("list") {
+                    NodeId::ROOT_NODE
+                } else {
+                    LIST
+                };
+                let node = tx.add_node("", parent)?;
+                tx.set_name(node, name)?;
+            }
+            tx.set_string(ITEM, "color", "red")?;
+            tx.set_tag(ITEM, "old")
+        })
+        .unwrap();
+        doc.mark_synced();
+        doc
+    };
+    let state = |doc: &Document| {
+        let node = |n: &binc::node_store::Node| {
+            let mut tags = n.tags.clone();
+            tags.sort();
+            let attributes: Vec<_> = n.attributes.iter().map(|a| a.value.to_string()).collect();
+            format!(
+                "{} {:?} {:?} {tags:?} {attributes:?}",
+                n.id, n.name, n.children
+            )
+        };
+        doc.nodes.nodes().map(node).collect::<Vec<_>>()
+    };
+
+    // (mine, theirs, what should be left after undoing mine, made in a document without mine)
+    let cases: [(Edit, Edit, Edit); 12] = [
+        (
+            |tx| tx.set_name(ITEM, "mine"),
+            |tx| tx.set_name(ITEM, "theirs"),
+            |tx| tx.set_name(ITEM, "theirs"),
+        ),
+        // Only a part of the transaction can be undone
+        (
+            |tx| {
+                tx.set_name(ITEM, "mine")?;
+                tx.set_string(ITEM, "color", "blue")
+            },
+            |tx| tx.set_name(ITEM, "theirs"),
+            |tx| tx.set_name(ITEM, "theirs"),
+        ),
+        (
+            |tx| tx.set_string(ITEM, "color", "blue"),
+            |tx| tx.set_string(ITEM, "color", "green"),
+            |tx| tx.set_string(ITEM, "color", "green"),
+        ),
+        (
+            |tx| tx.set_string(ITEM, "size", "small"),
+            |tx| tx.set_string(ITEM, "size", "large"),
+            |tx| tx.set_string(ITEM, "size", "large"),
+        ),
+        // Moved by both
+        (
+            |tx| tx.move_node(ITEM, NodeId::ROOT_NODE, 0),
+            |tx| tx.move_node(ITEM, OTHER, 0),
+            |tx| tx.move_node(ITEM, OTHER, 0),
+        ),
+        // Back to where it was relative to its siblings, not to the old index
+        (
+            |tx| tx.move_node(NodeId::new(3), OTHER, 0),
+            |tx| {
+                let new = tx.insert_node("", LIST, 0)?;
+                tx.set_name(new, "theirs")
+            },
+            |tx| {
+                let new = tx.insert_node("", LIST, 0)?;
+                tx.set_name(new, "theirs")
+            },
+        ),
+        // The place that it was moved from is gone, so it stays
+        (
+            |tx| tx.move_node(ITEM, OTHER, 0),
+            |tx| tx.remove_node(LIST),
+            |tx| {
+                tx.move_node(ITEM, OTHER, 0)?;
+                tx.remove_node(LIST)
+            },
+        ),
+        // Something of theirs is in the new node
+        (
+            |tx| tx.insert_node("", LIST, 0).map(|_| ()),
+            |tx| tx.move_node(ITEM, NodeId::new(6), 0),
+            |tx| {
+                let new = tx.insert_node("", LIST, 0)?;
+                tx.move_node(ITEM, new, 0)
+            },
+        ),
+        (
+            |tx| tx.insert_node("", LIST, 0).map(|_| ()),
+            |tx| tx.set_name(NodeId::new(6), "theirs"),
+            |tx| {
+                let new = tx.insert_node("", LIST, 0)?;
+                tx.set_name(new, "theirs")
+            },
+        ),
+        // Where a removed node was, relative to its siblings
+        (
+            |tx| tx.remove_node(NodeId::new(3)),
+            |tx| tx.remove_node(ITEM),
+            |tx| tx.remove_node(ITEM),
+        ),
+        (
+            |tx| tx.set_tag(ITEM, "new"),
+            |tx| tx.set_tag(ITEM, "theirs"),
+            |tx| {
+                tx.tag_id("new")?;
+                tx.set_tag(ITEM, "theirs")
+            },
+        ),
+        (
+            |tx| tx.remove_tag(ITEM, "old"),
+            |tx| tx.set_tag(ITEM, "theirs"),
+            |tx| tx.set_tag(ITEM, "theirs"),
+        ),
+    ];
+    for (i, (mine, theirs, expected)) in cases.into_iter().enumerate() {
+        let mut doc = start();
+        doc.transact(mine).unwrap();
+        let mut other =
+            Document::new(Journal::from_operations(doc.journal.operations().to_vec()).unwrap())
+                .unwrap();
+        other.mark_synced();
+        let length = other.num_operations();
+        other.transact(theirs).unwrap();
+        let mut bytes = vec![];
+        let journal = &other.journal;
+        journal
+            .write_operations(length..journal.len(), &mut bytes)
+            .unwrap();
+        doc.append_operations(&bytes).unwrap();
+        doc.undo();
+
+        let mut result = start();
+        result.transact(expected).unwrap();
+        assert_eq!(state(&doc), state(&result), "case {i}");
+    }
+}

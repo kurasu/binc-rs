@@ -3,7 +3,7 @@ use crate::journal::{Hash, Journal};
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
-use crate::reverse::Step;
+use crate::reverse::{Step, merge};
 use crate::transaction::Transaction;
 use std::io::{self, Read, Write};
 use uuid::Uuid;
@@ -182,6 +182,8 @@ impl Document {
                     // If the previous edit was replaced, then undo goes back to before that one
                     if self.journal.len() > length {
                         shared.undo.push(reverse);
+                    } else if let Some(last) = shared.undo.last_mut() {
+                        merge(last, reverse);
                     }
                 }
             }

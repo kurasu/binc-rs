@@ -7,7 +7,7 @@ use crate::journal::{Hash, Journal};
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
-use crate::reverse::Step;
+use crate::reverse::{Step, merge};
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
@@ -231,6 +231,9 @@ impl Replica {
             // Typing a name is one edit per key. Undo goes back to before the first one.
             last.operations = operations;
             last.places = places;
+            if let Some((_, steps)) = self.undo.last_mut() {
+                merge(steps, reverse);
+            }
         } else {
             let id = self.add_draft(info, operations, places);
             self.undo.push((id, reverse));

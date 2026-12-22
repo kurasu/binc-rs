@@ -209,7 +209,39 @@ fn check_same(before: &str, after: &str, context: &str) {
     }
 }
 
-fn edit(tx: &mut Transaction, random: &mut Random) -> Result<(), Error> {
+/// The names of nodes and the values of attributes tell which client set them
+fn author(value: &str) -> Option<usize> {
+    value.split_once('/')?.0.parse().ok()
+}
+
+/// Undo must not change what others have set, nor remove a node where they have set something
+fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
+    let is_own = |value: &str| author(value).is_none_or(|author| author == client);
+    for node in before.nodes() {
+        let new = after.get(node.id);
+        if let Some(name) = &node.name
+            && new.is_none_or(|n| n.name != node.name)
+        {
+            assert!(is_own(name), "client {client} at {now} undoes {name}");
+        }
+        for a in node.attributes.iter() {
+            let value = a.value.to_string();
+            let new = new.and_then(|n| n.get_attribute(a.key));
+            if new.is_none_or(|v| v.to_string() != value) {
+                assert!(is_own(&value), "client {client} at {now} undoes {value}");
+            }
+        }
+        for tag in &node.tags {
+            // Only the client that set a tag can undo that
+            let name = before.tag_name(*tag);
+            if new.is_none_or(|n| !n.tags.contains(tag)) {
+                assert!(is_own(&name), "client {client} at {now} undoes tag {name}");
+            }
+        }
+    }
+}
+
+fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), Error> {
     let nodes: Vec<NodeId> = tx.nodes().nodes().map(|n| n.id).collect();
     let node = random.pick(&nodes);
     let other = random.pick(&nodes);
@@ -219,20 +251,27 @@ fn edit(tx: &mut Transaction, random: &mut Random) -> Result<(), Error> {
         0..=4 => {
             let new = tx.insert_node(name, other, index)?;
             if random.chance(50) {
-                tx.set_string(new, random.pick(&NAMES), name)?;
+                tx.set_string(new, random.pick(&NAMES), &format!("{client}/{name}"))?;
             }
             Ok(())
         }
         5..=7 => tx.move_node(node, other, index),
         8 => tx.remove_node(node),
-        9..=11 => tx.set_name(node, &random.below(100).to_string()),
+        9..=11 => tx.set_name(node, &format!("{client}/{}", random.below(100))),
         12 => tx.set_type(node, name),
         13..=14 => {
-            let value = AttributeValue::U16(random.below(1000) as u16);
+            let number = random.below(1000);
+            let value = match random.chance(50) {
+                true => AttributeValue::U16(number as u16),
+                false => AttributeValue::String(format!("{client}/{number}")),
+            };
             tx.set_attribute(node, name, value)
         }
-        15 => tx.set_tag(node, name),
-        16 => tx.remove_tag(node, name),
+        15 => tx.set_tag(node, &format!("{client}/{name}")),
+        16 => {
+            let author = random.below(CLIENTS);
+            tx.remove_tag(node, &format!("{author}/{name}"))
+        }
         17 => {
             let comment = "x".repeat(random.below(200));
             let author = String::new();
@@ -596,14 +635,19 @@ impl Simulation {
         let client = &mut self.peers[i].client;
         let random = &mut self.random;
         match random.below(20) {
-            0..=1 => client.undo(document),
+            0..=1 => {
+                let before = client.replica(document).unwrap().snapshot();
+                client.undo(document);
+                let after = client.replica(document).unwrap().nodes();
+                check_undo(&before, after, i, self.now);
+            }
             2 => client.redo(document),
             3 => {
                 let before = view(client.replica(document).unwrap().nodes());
                 let result: Result<(), Error> =
                     client.transact(document, TransactionInfo::default(), |tx| {
-                        let _ = edit(tx, random);
-                        let _ = edit(tx, random);
+                        let _ = edit(tx, random, i);
+                        let _ = edit(tx, random, i);
                         Err(io::Error::other("changed my mind").into())
                     });
                 assert!(result.is_err());
@@ -619,7 +663,7 @@ impl Simulation {
                 let result = client.transact(document, info, |tx| {
                     for _ in 0..count {
                         // Some edits are not possible, and change nothing
-                        let _ = edit(tx, random);
+                        let _ = edit(tx, random, i);
                     }
                     Ok(())
                 });

@@ -32,14 +32,15 @@ The operations with ids, except 80–85, are frozen, like those of v1 (SP9): fil
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 and 161 are settled.
-- **Freezing 80–85.** They are accepted and in use, but could still change until they are declared frozen. Suggested: after measuring the throughput, phase 9 of the [roadmap](../roadmap.md#8-phases-and-exit-criteria).
+- **Freezing 80–85.** They are accepted and in use, but could still change until they are declared frozen. The [measurements](../throughput.md) of phase 9 found no reason to change them, so they can be frozen.
 - **Comments** with ids, as outlined in SP2.
-- **The document hash** (SP4) is a serial chain, against the principle above. Options are in the [roadmap](../roadmap.md#11-open-questions-for-the-spec-owner).
+- **The document hash** (SP4) is a serial chain, against the principle above. [SP12](sp12-tree-hash.md) proposes a tree.
 
 ## Proposed
 
-Drafts to decide on, in the order in which they are planned:
+Drafts to decide on:
 
 | What | Proposal | New ids |
 |---|---|---|
+| **A hash that several cores can compute,** instead of the chain of SP4. Best decided before v2 is published. | [SP12](sp12-tree-hash.md) | 162 |
 | **Compaction,** later. Removes the history before some point, and keeps the rest. | [SP11](sp11-compaction.md) | None |

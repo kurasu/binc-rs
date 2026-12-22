@@ -75,8 +75,22 @@ impl Random {
 #[derive(Default, Clone)]
 struct Disk {
     files: BTreeMap<String, Vec<u8>>,
-    /// If set, the next append fails after writing this part of the data, in percent
+    /// How much of each file survives a crash
+    synced: BTreeMap<String, usize>,
+    /// If set, the next time that something is written, or synced if this is odd, fails, and only this part of the
+    /// data is there, in percent
     failure: Rc<Cell<Option<usize>>>,
+}
+
+impl Disk {
+    /// Any part of what was not synced can be there after a crash
+    fn lose(&mut self, percent: usize) {
+        for (path, file) in &mut self.files {
+            let synced = self.synced[path];
+            file.truncate(synced + (file.len() - synced) * percent / 100);
+            self.synced.insert(path.clone(), file.len());
+        }
+    }
 }
 
 impl Storage for Disk {
@@ -87,6 +101,7 @@ impl Storage for Disk {
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         assert!(!self.files.contains_key(path));
         self.files.insert(path.to_string(), data.to_vec());
+        self.synced.insert(path.to_string(), data.len());
         Ok(())
     }
 
@@ -96,7 +111,10 @@ impl Storage for Disk {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        let part = self.failure.take();
+        let part = self.failure.get().filter(|percent| percent % 2 == 0);
+        if part.is_some() {
+            self.failure.set(None);
+        }
         let length = data.len() * part.unwrap_or(100) / 100;
         let file = self.files.get_mut(path).unwrap();
         file.extend(&data[..length]);
@@ -106,9 +124,24 @@ impl Storage for Disk {
         }
     }
 
+    fn sync(&mut self) -> io::Result<()> {
+        let is_changed = |(path, file): (&String, &Vec<u8>)| self.synced[path] < file.len();
+        let failure = self.failure.get().filter(|percent| percent % 2 == 1);
+        if let Some(percent) = failure
+            && self.files.iter().any(is_changed)
+        {
+            self.failure.set(None);
+            self.lose(percent);
+            return Err(io::Error::other("the disk is broken"));
+        }
+        self.lose(100);
+        Ok(())
+    }
+
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
         let file = self.files.get_mut(path).unwrap();
         file.truncate(length as usize);
+        self.synced.insert(path.to_string(), file.len());
         Ok(())
     }
 }
@@ -128,6 +161,8 @@ enum What {
     /// The answer about the token of a client
     Checked(usize, String),
     Expire(usize),
+    /// The server stores what it has received until then, and answers
+    Sync,
 }
 
 /// A connection. Messages in one direction stay in order.
@@ -174,6 +209,10 @@ struct Simulation {
     sequence: u64,
     server: Server<Disk>,
     failure: Rc<Cell<Option<usize>>>,
+    /// What the server wants to do after the next `Sync`, if there is one
+    held: Option<Vec<Action>>,
+    /// The longest time until then
+    sync_delay: u64,
     max_size: usize,
     /// Whether clients have their own tokens, which are checked and can expire
     has_login: bool,
@@ -407,6 +446,7 @@ impl Simulation {
         server.disconnect(connection);
 
         let latency = random.pick(&[20, 200, 2000]);
+        let sync_delay = random.pick(&[1, 20, 500]);
         let peers = (0..CLIENTS).map(|i| {
             let token = match has_login {
                 true => i.to_string(),
@@ -433,6 +473,8 @@ impl Simulation {
             sequence: 0,
             server,
             failure,
+            held: None,
+            sync_delay,
             max_size,
             has_login,
             links: vec![],
@@ -521,7 +563,7 @@ impl Simulation {
                         .connection
                         .get_or_insert_with(|| self.server.connect());
                     let actions = self.server.receive(connection, &bytes);
-                    self.perform(actions);
+                    self.hold(actions);
                 }
             }
             What::Checked(link, token) => {
@@ -538,7 +580,7 @@ impl Simulation {
                         false => Err(RemoteError::new(ErrorCode::TryLater, "try again")),
                     };
                     let actions = self.server.checked(connection, result);
-                    self.perform(actions);
+                    self.hold(actions);
                 }
             }
             What::Expire(link) => {
@@ -548,7 +590,7 @@ impl Simulation {
                     && let Some(connection) = state.connection
                 {
                     let actions = self.server.expire(connection);
-                    self.perform(actions);
+                    self.hold(actions);
                 }
             }
             What::ToClient(link, bytes) => {
@@ -569,6 +611,13 @@ impl Simulation {
                     && let Some(connection) = state.connection
                 {
                     let actions = self.server.disconnect(connection);
+                    self.hold(actions);
+                }
+            }
+            What::Sync => {
+                // There may have been a crash since
+                if let Some(actions) = self.held.take() {
+                    let actions = self.server.sync(actions);
                     self.perform(actions);
                 }
             }
@@ -579,7 +628,9 @@ impl Simulation {
             }
             What::Crash => {
                 if self.now < END {
-                    let disk = self.server.storage().clone();
+                    let mut disk = self.server.storage().clone();
+                    disk.lose(self.random.below(101));
+                    self.held = None;
                     self.server = start_server(disk, self.max_size, self.has_login);
                     for link in 0..self.links.len() {
                         self.links[link].server_is_open = false;
@@ -633,17 +684,27 @@ impl Simulation {
         }
     }
 
+    /// The server handles several messages before it stores the changes and answers
+    fn hold(&mut self, actions: Vec<Action>) {
+        if self.held.is_none() {
+            let delay = self.random.time(self.sync_delay);
+            self.after(delay, What::Sync);
+        }
+        self.held.get_or_insert_default().extend(actions);
+    }
+
     /// Do what the server wants
     fn perform(&mut self, actions: Vec<Action>) {
         for action in actions {
             let (Action::Send(connection, _)
             | Action::Close(connection)
             | Action::Check(connection, _)) = action;
-            let link = self
-                .links
-                .iter()
-                .rposition(|l| l.server_is_open && l.connection == Some(connection))
-                .unwrap();
+            let mut links = self.links.iter();
+            let link = links.rposition(|l| l.server_is_open && l.connection == Some(connection));
+            // It may have been closed after this was decided
+            let Some(link) = link else {
+                continue;
+            };
             let latency = self
                 .random
                 .time(self.peers[self.links[link].client].latency);

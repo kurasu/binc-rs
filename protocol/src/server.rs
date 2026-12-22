@@ -28,8 +28,11 @@ pub trait Storage {
     /// complete or not exist.
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
-    /// Add to the end of a file. When this returns, the data must survive a crash.
+    /// Add to the end of a file. The data only has to survive a crash after the next `sync`.
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
+    /// Make sure that everything that was added survives a crash. If this fails, a file may still have any part of
+    /// what was added since the last time.
+    fn sync(&mut self) -> io::Result<()>;
     /// Cut off the end of a file, which was not completely written
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()>;
 }
@@ -219,6 +222,25 @@ impl<S: Storage> Server<S> {
 
     /// Tell that a connection is closed, and return what to tell the others. It is fine if the server knows
     /// already.
+    /// Call this before doing any of the actions that the other functions have returned, and do those that this
+    /// returns instead. Only then are the changes stored, and may others know about them.
+    ///
+    /// This takes much longer than everything else, and just as long for many changes as for one. So handle all
+    /// messages that have arrived first, and then call it once with all actions.
+    pub fn sync(&mut self, mut actions: Vec<Action>) -> Vec<Action> {
+        if let Err(e) = self.storage.sync() {
+            // Nobody knows what is stored now, and nobody was told anything. All clients have to connect again.
+            // They find out what became of their changes, and the documents are read again.
+            actions.retain(|action| !matches!(action, Action::Send(..)));
+            self.documents.clear();
+            for connection in self.connections.keys().copied().collect::<Vec<_>>() {
+                self.refuse(connection, 0, error(ErrorCode::Storage, &e));
+            }
+            actions.append(&mut self.actions);
+        }
+        actions
+    }
+
     pub fn disconnect(&mut self, connection: ConnectionId) -> Vec<Action> {
         self.remove(connection);
         std::mem::take(&mut self.actions)

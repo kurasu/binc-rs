@@ -129,7 +129,7 @@ impl Element for bool {
 }
 
 /// The number of bytes in an array with these dimensions. Fails if there can't be such an array.
-fn byte_length(element: ElementType, size: &[usize]) -> Result<usize> {
+pub(crate) fn byte_length(element: ElementType, size: &[usize]) -> Result<usize> {
     if size.is_empty() || size.len() > MAX_DIMENSIONS {
         return invalid("an array has 1 to 8 dimensions");
     }

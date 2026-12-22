@@ -1,8 +1,10 @@
 use crate::error::{Error, InvalidOperation, Problem};
 use crate::operation::Operation;
+use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 
@@ -32,32 +34,69 @@ pub(crate) struct Parsed {
     pub incomplete: Vec<Operation>,
 }
 
+/// An operation, and whether it would be written in the same way
+type Decoded = Result<(Operation, bool), InvalidOperation>;
+
+fn decode(frame: &[u8], buffer: &mut Vec<u8>) -> Decoded {
+    let content = Operation::split_frame(&mut &frame[..]);
+    let operation = content.and_then(|(id, content)| Operation::read_content(id, content));
+    let operation = operation.map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => InvalidOperation::TooLarge,
+        _ => InvalidOperation::Malformed(e.to_string()),
+    })?;
+    buffer.clear();
+    operation.encode_to(buffer);
+    Ok((operation, buffer == frame))
+}
+
+/// Operations in parts of about this many bytes are decoded in parallel
+const PART: usize = 1 << 18;
+
 fn parse(bytes: &[u8]) -> Parsed {
     let mut journal = Journal::new();
     let mut problem = None;
+
+    // Where each operation ends is the only thing that has to be found out in order
+    let mut frames: Vec<&[u8]> = vec![];
+    let mut parts = vec![0];
+    let mut part_length = 0;
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let mut r = rest;
+        if Operation::split_frame(&mut r).is_err() {
+            problem = Some(Problem::Torn);
+            break;
+        }
+        let frame = &rest[..rest.len() - r.len()];
+        part_length += frame.len();
+        frames.push(frame);
+        if part_length >= PART {
+            parts.push(frames.len());
+            part_length = 0;
+        }
+        rest = r;
+    }
+    parts.push(frames.len());
+    let decoded = in_parallel(parts.len() - 1, |i| {
+        let mut buffer = vec![];
+        let frames = frames[parts[i]..parts[i + 1]].iter();
+        frames.map(|f| decode(f, &mut buffer)).collect::<Vec<_>>()
+    });
+
     let mut position = 0;
     // The position of the last transaction, and how many of its operations are missing
     let mut transaction = 0;
     let mut missing = 0;
-
-    while position < bytes.len() {
-        let mut r = &bytes[position..];
-        let Ok((id, content)) = Operation::read_frame(&mut r) else {
-            problem = Some(Problem::Torn);
-            break;
-        };
-        let end = bytes.len() - r.len();
-
-        let operation = match Operation::read_content(id, content) {
-            Ok(Operation::Transaction { .. }) if missing > 0 => {
+    journal.operations.reserve(frames.len());
+    for (decoded, frame) in decoded.into_iter().flatten().zip(frames) {
+        let decoded = match decoded {
+            Ok((Operation::Transaction { .. }, _)) if missing > 0 => {
                 Err(InvalidOperation::NestedTransaction)
             }
-            Ok(operation) => Ok(operation),
-            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Err(InvalidOperation::TooLarge),
-            Err(e) => Err(InvalidOperation::Malformed(e.to_string())),
+            decoded => decoded,
         };
-        let operation = match operation {
-            Ok(operation) => operation,
+        let (operation, is_same) = match decoded {
+            Ok(decoded) => decoded,
             Err(reason) => {
                 let revision = journal.len() + 1;
                 problem = Some(Problem::Invalid { revision, reason });
@@ -74,12 +113,11 @@ fn parse(bytes: &[u8]) -> Parsed {
                 missing = count;
             }
         }
-        let original = &bytes[position..end];
-        if operation.encode() != original {
-            journal.raw.insert(journal.len(), original.to_vec());
+        if !is_same {
+            journal.raw.insert(journal.len(), frame.to_vec());
         }
         journal.operations.push(operation);
-        position = end;
+        position += frame.len();
     }
 
     let mut incomplete = vec![];
@@ -203,12 +241,29 @@ impl Journal {
         }
     }
 
-    /// Write some operations without a file header
-    pub fn write_operations<T: Write>(&self, range: Range<usize>, w: &mut T) -> io::Result<()> {
+    /// Call a function with operations exactly as they are stored
+    fn for_each_encoded<E>(
+        &self,
+        range: Range<usize>,
+        mut f: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut buffer = vec![];
+        let mut raw = self.raw.range(range.clone()).peekable();
         for index in range {
-            w.write_all(&self.encoded(index))?;
+            if let Some((_, bytes)) = raw.next_if(|(i, _)| **i == index) {
+                f(bytes)?;
+            } else {
+                buffer.clear();
+                self.operations[index].encode_to(&mut buffer);
+                f(&buffer)?;
+            }
         }
         Ok(())
+    }
+
+    /// Write some operations without a file header
+    pub fn write_operations<T: Write>(&self, range: Range<usize>, w: &mut T) -> io::Result<()> {
+        self.for_each_encoded(range, |bytes| w.write_all(bytes))
     }
 
     /// Write a file with the first operations
@@ -224,8 +279,12 @@ impl Journal {
 
     /// The size of the file in bytes
     pub fn file_length(&self) -> usize {
-        let operations = 0..self.len();
-        Self::HEADER_LENGTH + operations.map(|i| self.encoded(i).len()).sum::<usize>()
+        let mut length = Self::HEADER_LENGTH;
+        let Ok(()) = self.for_each_encoded(0..self.len(), |bytes| {
+            length += bytes.len();
+            Ok::<_, Infallible>(())
+        });
+        length
     }
 
     /// The hash at a revision, which covers everything before it (SP4)
@@ -235,7 +294,12 @@ impl Journal {
 
     /// The hash after some operations, from the hash before them
     pub fn continue_hash(&self, hash: Hash, range: Range<usize>) -> Hash {
-        range.fold(hash, |hash, i| Self::next_hash(hash, &self.encoded(i)))
+        let mut hash = hash;
+        let Ok(()) = self.for_each_encoded(range, |bytes| {
+            hash = Self::next_hash(hash, bytes);
+            Ok::<_, Infallible>(())
+        });
+        hash
     }
 
     fn first_hash() -> Hash {
@@ -259,15 +323,18 @@ impl Journal {
         let is_checksum = |o: &Operation| matches!(o, Operation::Checksum { .. });
         let last = self.operations.iter().rposition(is_checksum)?;
         let mut actual = Self::first_hash();
-        for (index, operation) in self.operations[..=last].iter().enumerate() {
-            if let Operation::Checksum { hash } = operation
+        let mut index = 0;
+        let result = self.for_each_encoded(0..last + 1, |bytes| {
+            if let Operation::Checksum { hash } = &self.operations[index]
                 && *hash != actual
             {
-                return Some(index + 1);
+                return Err(index + 1);
             }
-            actual = Self::next_hash(actual, &self.encoded(index));
-        }
-        None
+            actual = Self::next_hash(actual, bytes);
+            index += 1;
+            Ok(())
+        });
+        result.err()
     }
 
     /// The last operation, if it is a transaction of its own

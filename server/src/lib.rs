@@ -157,25 +157,37 @@ fn run_engine(
 ) {
     let mut outboxes: HashMap<ConnectionId, Outbox> = HashMap::new();
     while let Some(input) = inputs.blocking_recv() {
-        let actions = match input {
-            Input::Connect(outbox, reply) => {
-                let id = server.connect();
-                outboxes.insert(id, outbox);
-                if reply.send(id).is_err() {
-                    outboxes.remove(&id);
-                    server.disconnect(id);
+        // Storing changes takes a few milliseconds, but not longer if there are more. So everything that has arrived
+        // in the meantime is handled together. Nobody is told anything before that.
+        let mut actions = vec![];
+        let mut next = Some(input);
+        let mut count = 0;
+        while let Some(input) = next.take() {
+            actions.extend(match input {
+                Input::Connect(outbox, reply) => {
+                    let id = server.connect();
+                    outboxes.insert(id, outbox);
+                    if reply.send(id).is_err() {
+                        outboxes.remove(&id);
+                        server.disconnect(id);
+                    }
+                    // It has not opened anything, so there is nobody to tell
+                    vec![]
                 }
-                // It has not opened anything, so there is nobody to tell
-                continue;
+                Input::Message(id, message) => server.receive(id, &message),
+                Input::Disconnect(id) => {
+                    outboxes.remove(&id);
+                    server.disconnect(id)
+                }
+                Input::Checked(id, result) => server.checked(id, result),
+                Input::Expired(id) => server.expire(id),
+            });
+            count += 1;
+            if count < QUEUE_LENGTH {
+                next = inputs.try_recv().ok();
             }
-            Input::Message(id, message) => server.receive(id, &message),
-            Input::Disconnect(id) => {
-                outboxes.remove(&id);
-                server.disconnect(id)
-            }
-            Input::Checked(id, result) => server.checked(id, result),
-            Input::Expired(id) => server.expire(id),
-        };
+        }
+        let actions = server.sync(actions);
 
         // How far each client was behind before. One answer can be larger than the limit.
         let mut behind: HashMap<ConnectionId, usize> = HashMap::new();

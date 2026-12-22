@@ -27,6 +27,10 @@ impl Storage for OneFile {
         self.0.extend(data);
         Ok(())
     }
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn truncate(&mut self, _: &str, length: u64) -> io::Result<()> {
         self.0.truncate(length as usize);
         Ok(())

@@ -50,6 +50,10 @@ impl Storage for Memory {
         Ok(())
     }
 
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
         self.0.get_mut(path).unwrap().truncate(length as usize);
         Ok(())

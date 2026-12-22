@@ -1,10 +1,11 @@
 use crate::alias::IdKind;
-use crate::array::{Array, Data, ElementType, MAX_ARRAY_SIZE, MAX_DIMENSIONS, Splice};
+use crate::array::{Array, Data, ElementType, MAX_ARRAY_SIZE, MAX_DIMENSIONS, Splice, byte_length};
 use crate::attributes::{AttributeValue, Image, attribute_type};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::packed::Compression;
+use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
@@ -93,6 +94,9 @@ impl OperationIds {
 pub(crate) fn is_informational(operation_id: u64) -> bool {
     (160..=191).contains(&operation_id)
 }
+
+/// The largest number that has one byte as a varint
+const ONE_BYTE: u8 = 204;
 
 /// Who made a change, when, and why (SP1)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -447,9 +451,92 @@ impl Operation {
 
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut bytes = vec![];
-        self.write(&mut bytes)
-            .expect("writing to memory can't fail");
+        self.encode_to(&mut bytes);
         bytes
+    }
+
+    /// Add the encoded operation to the end
+    pub(crate) fn encode_to(&self, bytes: &mut Vec<u8>) {
+        let result = bytes.write_varint_flipped(self.operation_id()); // Flipped for better resiliency
+        let start = bytes.len();
+        // Most operations are so short that their size has one byte
+        bytes.push(0);
+        let result = result.and_then(|()| self.write_content(bytes));
+        result.expect("writing to memory can't fail");
+        let mut size = vec![];
+        let length = bytes.len() - start - 1;
+        match u8::try_from(length) {
+            Ok(length @ ..=ONE_BYTE) => bytes[start] = length,
+            _ => {
+                size.write_length(length)
+                    .expect("writing to memory can't fail");
+                bytes.splice(start..start + 1, size);
+            }
+        }
+    }
+
+    /// Unpack the elements of an update before it is applied, if that is useful. The result does the same.
+    fn unpacked(&self) -> Option<Operation> {
+        match self {
+            Operation::UpdateArray {
+                node,
+                attribute,
+                element,
+                start,
+                size,
+                data,
+            } => {
+                let data = data.unpacked(*element, byte_length(*element, size).ok()?)?;
+                Some(Operation::UpdateArray {
+                    node: *node,
+                    attribute: *attribute,
+                    element: *element,
+                    start: start.clone(),
+                    size: size.clone(),
+                    data,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Apply operations in order. If one is invalid, this returns its index and the reason, and those before it
+    /// have been applied.
+    ///
+    /// Unpacking the elements of arrays takes most of the time, and doesn't depend on the nodes, so it is done
+    /// before that, on several processor cores.
+    pub(crate) fn apply_all(
+        operations: &[Operation],
+        nodes: &mut NodeStore,
+    ) -> Result<(), (usize, InvalidOperation)> {
+        /// How many updates are unpacked at the same time
+        const BATCH: usize = 256;
+        let is_update = |o: &Operation| matches!(o, Operation::UpdateArray { .. });
+        let mut start = 0;
+        while start < operations.len() {
+            let mut updates = operations[start..].iter().enumerate();
+            let updates = updates
+                .by_ref()
+                .filter(|(_, o)| is_update(o))
+                .map(|(i, _)| start + i);
+            let mut updates: Vec<_> = updates.take(BATCH + 1).collect();
+            // Up to the first update that isn't in this batch
+            let end = match updates.len() > BATCH {
+                true => updates.pop().unwrap_or(start),
+                false => operations.len(),
+            };
+            let unpacked = in_parallel(updates.len(), |i| operations[updates[i]].unpacked());
+            let mut unpacked = updates.iter().zip(unpacked).peekable();
+            let batch = operations[start..end].iter().enumerate();
+            for (index, operation) in batch.map(|(i, o)| (start + i, o)) {
+                let update = unpacked.next_if(|(i, _)| **i == index);
+                let update = update.and_then(|(_, update)| update);
+                let operation = update.as_ref().unwrap_or(operation);
+                operation.apply(nodes).map_err(|reason| (index, reason))?;
+            }
+            start = end;
+        }
+        Ok(())
     }
 
     /// Whether this is an edit that an application can make
@@ -474,7 +561,7 @@ impl Operation {
 
     pub fn read<T: Read>(r: &mut T) -> io::Result<Operation> {
         let (operation, content) = Self::read_frame(r)?;
-        Self::read_content(operation, content)
+        Self::read_content(operation, &content)
     }
 
     /// Read the id and the content of an operation, without parsing the content
@@ -484,17 +571,27 @@ impl Operation {
         Ok((operation, r.read_vec(size)?))
     }
 
+    /// Like `read_frame`, without copying the content. Moves the start of the bytes to the next operation.
+    pub(crate) fn split_frame<'a>(bytes: &mut &'a [u8]) -> io::Result<(u64, &'a [u8])> {
+        let operation = bytes.read_varint_flipped()?;
+        let size = bytes.read_length()?;
+        let split = bytes.split_at_checked(size);
+        let (content, rest) = split.ok_or(io::ErrorKind::UnexpectedEof)?;
+        *bytes = rest;
+        Ok((operation, content))
+    }
+
     /// Parse the content of an operation. Fields can't extend past the declared size of the
     /// operation. Bytes after the known fields are ignored, so that a later version of the format
     /// can add fields to an existing operation.
-    pub(crate) fn read_content(operation: u64, content: Vec<u8>) -> io::Result<Operation> {
-        Self::read_fields(operation, &mut content.as_slice())
+    pub(crate) fn read_content(operation: u64, mut content: &[u8]) -> io::Result<Operation> {
+        Self::read_fields(operation, &mut content)
     }
 
     /// The ids of all operations that this version knows
     pub fn known_ids() -> impl Iterator<Item = u64> {
         // Every known one has at least one field
-        let is_known = |id: &u64| Self::read_content(*id, vec![]).is_err();
+        let is_known = |id: &u64| Self::read_content(*id, &[]).is_err();
         (0..256).filter(is_known)
     }
 
@@ -869,15 +966,7 @@ impl Operation {
     }
 
     pub fn write<T: Write>(&self, w: &mut T) -> io::Result<()> {
-        let mut temp: Vec<u8> = vec![];
-        self.write_content(&mut temp)?;
-
-        // header (id+size)
-        w.write_varint_flipped(self.operation_id())?; // Flipped for better resiliency
-        w.write_length(temp.len())?;
-
-        // content
-        w.write_all(&temp)
+        w.write_all(&self.encode())
     }
 
     fn write_content<T: Write>(&self, w: &mut T) -> io::Result<()> {

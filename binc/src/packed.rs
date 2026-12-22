@@ -5,11 +5,11 @@
 
 use crate::array::{Array, ElementType};
 use crate::error::InvalidOperation;
+use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use std::borrow::Cow;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The number of elements in every block, except for the last one
 pub const BLOCK: usize = 1 << 18;
@@ -157,6 +157,21 @@ impl Data {
         self.bytes.is_empty() && self.compression == Compression::None
     }
 
+    /// The same elements without compression, or `None` if that isn't worth doing in advance: they are not
+    /// compressed, or in several blocks, which are unpacked in parallel anyway. Also if there is an error.
+    pub(crate) fn unpacked(&self, element: ElementType, length: usize) -> Option<Data> {
+        if self.compression == Compression::None || length == 0 || length > BLOCK * element.size() {
+            return None;
+        }
+        let mut bytes = None;
+        let result = self.unpack_with(element, length, |part| bytes = Some(part.into_owned()));
+        result.ok()?;
+        Some(Data {
+            compression: Compression::None,
+            bytes: bytes?.into(),
+        })
+    }
+
     /// The elements, or `None` if they are all zero. Fails if they don't have exactly the expected number of bytes.
     pub(crate) fn unpack(
         &self,
@@ -233,40 +248,6 @@ impl Data {
         }
         Ok(())
     }
-}
-
-/// Call a function with every index, on several processor cores if there are any
-fn in_parallel<R: Send>(count: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut results = vec![];
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= count {
-                return results;
-            }
-            results.push((index, f(index)));
-        }
-    };
-    let threads = match count {
-        0 | 1 => 1,
-        _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(count)),
-    };
-    let mut results = std::thread::scope(|scope| {
-        // Without threads, such as in a browser, this one does everything
-        let start = |_| std::thread::Builder::new().spawn_scoped(scope, work).ok();
-        let others: Vec<_> = (1..threads).map_while(start).collect();
-        let mut results = work();
-        for other in others {
-            match other.join() {
-                Ok(more) => results.extend(more),
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        }
-        results
-    });
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Call a function with the size of an element as a constant, which makes it much faster

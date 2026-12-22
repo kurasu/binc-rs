@@ -31,6 +31,7 @@ pub mod node_id;
 pub mod node_store;
 pub mod operation;
 mod packed;
+mod parallel;
 pub mod place;
 pub mod readwrite;
 pub mod repair;

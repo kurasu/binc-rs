@@ -43,11 +43,8 @@ pub struct Loaded {
 /// The nodes at a revision. The operations must already have been validated.
 fn compute_nodes(journal: &Journal, revision: usize) -> NodeStore {
     let mut nodes = NodeStore::new();
-    for operation in &journal.operations()[..revision] {
-        operation
-            .apply(&mut nodes)
-            .expect("the journal of a document is valid");
-    }
+    Operation::apply_all(&journal.operations()[..revision], &mut nodes)
+        .expect("the journal of a document is valid");
     nodes
 }
 
@@ -114,24 +111,18 @@ impl Document {
         mut nodes: NodeStore,
     ) -> Result<Loaded, Error> {
         let mut invalid = None;
-        'transactions: for transaction in journal.transactions() {
-            for index in transaction.clone() {
-                if let Err(reason) = journal.operations()[index].apply(&mut nodes) {
-                    let revision = index + 1;
-                    let problem = Problem::Invalid { revision, reason };
-                    invalid = Some((transaction.start, problem));
-                    break 'transactions;
-                }
-            }
+        if let Err((index, reason)) = Operation::apply_all(journal.operations(), &mut nodes) {
+            let revision = index + 1;
+            let problem = Problem::Invalid { revision, reason };
+            invalid = Some((journal.previous_boundary(revision), problem));
         }
 
         if invalid.is_none() && !incomplete.is_empty() {
             let end = journal.len();
-            invalid = incomplete.iter().enumerate().find_map(|(i, operation)| {
-                let reason = operation.apply(&mut nodes).err()?;
-                let revision = end + i + 1;
-                Some((end, Problem::Invalid { revision, reason }))
-            });
+            if let Err((index, reason)) = Operation::apply_all(&incomplete, &mut nodes) {
+                let revision = end + index + 1;
+                invalid = Some((end, Problem::Invalid { revision, reason }));
+            }
             nodes = compute_nodes(&journal, end);
         }
 
@@ -174,11 +165,8 @@ impl Document {
             Some((start, nodes)) if start <= revision => (start, nodes.clone()),
             _ => (0, NodeStore::new()),
         };
-        for operation in &self.journal.operations()[start..revision] {
-            operation
-                .apply(&mut nodes)
-                .expect("the journal of a document is valid");
-        }
+        Operation::apply_all(&self.journal.operations()[start..revision], &mut nodes)
+            .expect("the journal of a document is valid");
         nodes
     }
 
@@ -323,12 +311,10 @@ impl Document {
         let from = self.journal.len();
         self.journal.append(new);
         let mut problem = None;
-        for (index, operation) in self.journal.operations().iter().enumerate().skip(from) {
-            if let Err(reason) = operation.apply(&mut self.nodes) {
-                let revision = index + 1;
-                problem = Some(Problem::Invalid { revision, reason });
-                break;
-            }
+        let operations = &self.journal.operations()[from..];
+        if let Err((index, reason)) = Operation::apply_all(operations, &mut self.nodes) {
+            let revision = from + index + 1;
+            problem = Some(Problem::Invalid { revision, reason });
         }
         let has_checksum = self.journal.operations()[from..]
             .iter()

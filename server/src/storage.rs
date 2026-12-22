@@ -18,7 +18,19 @@ pub struct FileStorage {
     _lock: File,
     /// The sizes of files when they were last read or written
     sizes: HashMap<String, u64>,
+    /// The files that were changed since the last `sync`
+    changed: HashMap<String, Changed>,
 }
+
+/// It stays locked until it is synced
+struct Changed {
+    file: File,
+    /// The size up to which it was synced
+    synced: u64,
+}
+
+/// How many files are synced at the same time. The disk can often do it for several at once.
+const SYNC_THREADS: usize = 16;
 
 fn lock(file: &File, text: &str) -> io::Result<()> {
     match file.try_lock() {
@@ -51,6 +63,7 @@ impl FileStorage {
             root,
             _lock: file,
             sizes: HashMap::new(),
+            changed: HashMap::new(),
         })
     }
 
@@ -147,22 +160,64 @@ impl Storage for FileStorage {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        let mut file = OpenOptions::new().append(true).open(self.existing(path)?)?;
-        lock(&file, "another program uses the file")?;
+        if !self.changed.contains_key(path) {
+            let file = OpenOptions::new().append(true).open(self.existing(path)?)?;
+            lock(&file, "another program uses the file")?;
+            let synced = file.metadata()?.len();
+            let changed = Changed { file, synced };
+            self.changed.insert(path.to_string(), changed);
+        }
+        let file = &mut self.changed.get_mut(path).expect("just added").file;
         let size = file.metadata()?.len();
         if self.sizes.get(path) != Some(&size) {
             return Err(io::Error::other("another program has changed the file"));
         }
         file.write_all(data)?;
-        file.sync_data()?;
         self.sizes
             .insert(path.to_string(), size + data.len() as u64);
         Ok(())
     }
 
+    fn sync(&mut self) -> io::Result<()> {
+        let changed: Vec<Changed> = self.changed.drain().map(|(_, c)| c).collect();
+        let sync = |part: &[Changed]| {
+            let results = part.iter().map(|c| c.file.sync_data());
+            results
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<io::Result<()>>()
+        };
+        let part = changed.len().div_ceil(SYNC_THREADS).max(1);
+        let mut parts = changed.chunks(part);
+        let first = parts.next().unwrap_or_default();
+        let result = std::thread::scope(|scope| {
+            let others: Vec<_> = parts.map(|p| scope.spawn(move || sync(p))).collect();
+            let first = sync(first);
+            let others = others.into_iter().map(|t| {
+                let result = t.join();
+                result.unwrap_or_else(|_| Err(io::Error::other("a thread has panicked")))
+            });
+            others.fold(first, |all, one| all.and(one))
+        });
+        if result.is_err() {
+            // Nobody was told about these changes, so it is best if they didn't happen. If this fails as well,
+            // the clients find out which are in the file.
+            for Changed { file, synced } in &changed {
+                let _ = file.set_len(*synced);
+            }
+        }
+        result
+    }
+
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
-        let file = OpenOptions::new().write(true).open(self.existing(path)?)?;
-        lock(&file, "another program uses the file")?;
+        let file = match self.changed.remove(path) {
+            Some(changed) => changed.file,
+            None => {
+                let file = OpenOptions::new().write(true).open(self.existing(path)?)?;
+                lock(&file, "another program uses the file")?;
+                file
+            }
+        };
         file.set_len(length)?;
         file.sync_all()?;
         self.sizes.insert(path.to_string(), length);
@@ -220,6 +275,8 @@ mod tests {
         assert!(storage.append("a/b/c", b"7").is_err());
         assert_eq!(storage.read("a/b/c").unwrap(), b"other contents");
         storage.append("a/b/c", b"7").unwrap();
+        // It is locked until then
+        storage.sync().unwrap();
         let file = File::open(folder.0.join("a/b/c")).unwrap();
         file.lock().unwrap();
         assert_eq!(kind(storage.append("a/b/c", b"8")), ErrorKind::ResourceBusy);

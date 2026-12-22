@@ -46,7 +46,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   `NodeStore::resolve`.
 - `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share. Missing chunks are zero, and an array can be larger than
   the memory, so never loop over all chunks or call `to_bytes` on one from elsewhere. `InvalidOperation::TooLarge` is not an error in the file.
-  `packed.rs` — `Data`, the elements in an operation, in blocks of Zstandard that are packed in parallel. Web pages use `ruzstd` for it.
+  `parallel.rs` — `in_parallel`, for work on all cores. `packed.rs` — `Data`, the elements in an operation, in blocks of Zstandard that are packed in parallel. Web pages use `ruzstd` for it.
 - `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
   `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
@@ -128,8 +128,11 @@ It prints the file for `binc-server --config`.
 ## Server (`server/src`)
 
 `lib.rs`: tokio tasks for the connections, and one thread with the engine for all documents. `storage.rs`: files, where
-an append is synced before anyone hears of it, and paths can't leave the directory. Without a token it only listens
+changes are synced before anyone hears of them, and paths can't leave the directory. Without a token it only listens
 on this computer, and refuses web pages from elsewhere. `login.rs` checks the tokens of people who have logged in.
+
+Changes are written by `Storage::append` and only safe after `Storage::sync`. The engine thread handles everything that has arrived, and then calls
+`Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:
@@ -235,7 +238,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 
 - **Performance is a high priority in the design of the format and the protocols.** Never rely on a hash or compression that forces
   everything through one serial stream: use independent parts that several cores can work on (D12 in the roadmap). Measure proposals
-  with large data.
+  with large data. `docs/throughput.md` has the results, and every serial step with its reason:
+  `cargo run --release -p binc --example throughput`. Run it before and after changing `journal.rs`, `packed.rs` or `Operation::apply_all`.
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
   `binc-repo` by path), `../binc-todo` (a todo application with GPUI, which uses the crates by path) and `../pbinc`
   (Python) are separate repositories. Check format changes against them.

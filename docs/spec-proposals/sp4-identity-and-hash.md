@@ -1,6 +1,6 @@
 # SP4: Document identity and hash
 
-Status: **accepted** 2026-12-21, not yet in the specification. Format change: one conventional attribute, and one optional informational operation.
+Status: **accepted** 2026-12-21, not yet in the specification. [SP12](sp12-tree-hash.md) proposes another hash. Format change: one conventional attribute, and one optional informational operation.
 
 ## Problem
 

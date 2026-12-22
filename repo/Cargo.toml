@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 binc = { path = "../binc" }
 binc-protocol = { path = "../protocol", features = ["transport"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "sync"] }
 uuid = { version = "1.18.1", features = ["v4"] }
 

@@ -1,8 +1,9 @@
 //! Prints how long things take with a large document. Run it with
 //! `cargo test --release -p binc-server --test speed -- --ignored --nocapture`
 
+use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
-use binc_repo::Repo;
+use binc_repo::{DocHandle, Repo};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -60,5 +61,89 @@ fn large_document() {
         times[100], times[199]
     );
     drop((doc, other, server));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// How much a server can do for several people, who each edit a document of their own
+#[test]
+#[ignore = "only prints measurements"]
+fn throughput() {
+    const LIMIT: Duration = Duration::from_secs(60);
+    const MEGABYTES: usize = 100;
+    let folder = std::env::temp_dir().join(format!("binc-throughput-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut config = binc_server::Config::new(&folder, ([127, 0, 0, 1], 0).into());
+    config.max_message = 256 << 20;
+    let server = binc_server::start(config).unwrap();
+    let url = |name: &str| format!("binc://{}/{name}.binc", server.address);
+
+    // Bytes that can't be compressed
+    let mut state = 1u64;
+    let mut file = || {
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 32) as u8
+        };
+        AttributeValue::from((0..1_000_000).map(|_| next()).collect::<Vec<u8>>())
+    };
+    let large = Repo::new().create();
+    for _ in 0..MEGABYTES {
+        let content = file();
+        large
+            .transact(|tx| {
+                let node = tx.add_node("file", NodeId::ROOT_NODE)?;
+                tx.set_attribute(node, "content", content)
+            })
+            .unwrap();
+    }
+    let speed = |what: &str, start: Instant| {
+        let time = start.elapsed();
+        println!("{what}: {:.0} MB/s", MEGABYTES as f64 / time.as_secs_f64());
+    };
+    let start = Instant::now();
+    large.upload(&url("large")).unwrap();
+    speed("upload", start);
+    for what in ["open for the first time", "open while it is in use"] {
+        let start = Instant::now();
+        let doc = Repo::new().open(url("large")).unwrap();
+        doc.wait(LIMIT).unwrap();
+        speed(what, start);
+        std::mem::forget(doc);
+    }
+
+    for people in [1, 4, 16, 64] {
+        let documents: Vec<DocHandle> = (0..people)
+            .map(|i| {
+                let url = url(&format!("small-{people}-{i}"));
+                let new = Repo::new().create();
+                new.upload(&url).unwrap();
+                let doc = Repo::new().open(&url).unwrap();
+                doc.wait(LIMIT).unwrap();
+                doc
+            })
+            .collect();
+        let start = Instant::now();
+        let count: usize = std::thread::scope(|scope| {
+            let edit = |doc: DocHandle| {
+                let mut count = 0;
+                while start.elapsed() < Duration::from_secs(2) {
+                    let name = count.to_string();
+                    doc.transact(|tx| tx.set_name(NodeId::ROOT_NODE, &name))
+                        .unwrap();
+                    doc.wait(LIMIT).unwrap();
+                    count += 1;
+                }
+                count
+            };
+            let threads = documents.into_iter().map(|d| scope.spawn(move || edit(d)));
+            let threads: Vec<_> = threads.collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        let rate = count as f64 / start.elapsed().as_secs_f64();
+        println!("{people} people, who wait for each change to be stored: {rate:.0} changes/s");
+    }
+    drop(server);
     std::fs::remove_dir_all(&folder).unwrap();
 }

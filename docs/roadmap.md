@@ -273,14 +273,14 @@ Planned on 2026-12-22. Nothing here is decided except where it says so.
 points at a position in a list, and undo stops at them if there is a snapshot after them. The history mentions them, but no application shows their text.
 
 **Decided**
-- Comments get ids, counted like those of nodes, and a new `Add Comment` and `Remove Comment` ([SP2](spec-proposals/sp2-reversible-operations.md)). The ids 50 and 51
-  are suggested there, but not assigned.
+- Comments get ids, counted like those of nodes, and a new `Add Comment` and `Remove Comment` ([SP2](spec-proposals/sp2-reversible-operations.md)). They have ids from
+  163 to 166, so older programs can skip them, and undo never removes operations that a program doesn't know.
 - They are operations of their own, and part of the format. The alternative was ordinary nodes with a type such as `binc.comment`, which would need nothing new in the
   format. But those would be among the children of a node, where every application has to filter them out, and they would change the indexes.
 - Old comments (operation 49) don't matter, because no files with them are in use. The new operations replace 49, which isn't read any more then, and nothing is
   converted. Its id can be used again. Until then, the code stays as it is.
 
-**To be decided by the spec owner:** the seven questions in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
+**To be decided by the spec owner:** the questions 2 to 7 in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 
 **Work, in this order**
 1. The proposal. **Draft written on 2026-12-22.**
@@ -352,7 +352,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
   and unsigned 24-bit integers are only read. Signed ones are in SP10.
-- **Comments.** The seven questions in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
+- **Comments.** The questions 2 to 7 in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

@@ -53,7 +53,7 @@ edits, which was corrected.
 
 ## Round 6
 
-Draft, to be decided by the spec owner: [SP14](sp14-comments.md), comments.
+Draft, to be decided by the spec owner: [SP14](sp14-comments.md), comments. Decided so far: they have the ids 163 to 166, which older programs can skip.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

@@ -1,6 +1,6 @@
 # SP14: Comments
 
-Status: **draft**, 2026-12-22, for the spec owner to decide. Part of the [draft of v2](binc-v2.md). Format change: four new operations. No new message in the live
+Status: **draft**, 2026-12-22. The spec owner has decided [question 1](#to-be-decided), the others are open. Part of the [draft of v2](binc-v2.md). Format change: four new operations. No new message in the live
 sync protocol. Nothing is implemented.
 
 Decided before: comments belong to the format, have ids, and are operations of their own ([SP2](sp2-reversible-operations.md)). The old operation 49 doesn't
@@ -186,7 +186,7 @@ An attribute comes after the node, as `attribute 3`. What is 0 or not set is lef
 
 | # | Question | Suggested |
 |---|---|---|
-| 1 | Ids 163 to 166, which older programs can skip, with the rule for undo? Or 49 to 52, which make the document read-only for them? | 163 to 166 |
+| 1 | Ids 163 to 166, which older programs can skip, with the rule for undo? Or 49 to 52, which make the document read-only for them? | 163 to 166. **Decided on 2026-12-22:** yes |
 | 2 | Are comments next to the nodes, and only hidden when they or their node are removed? | Yes |
 | 3 | Can a comment be about one attribute? | Yes |
 | 4 | Do discussions have only one level? | Yes |

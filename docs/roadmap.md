@@ -316,7 +316,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 
 ## 11. Open questions for the spec owner
 
-- **The document hash is serial** (SP4, against D12). Proposed: [SP12](spec-proposals/sp12-tree-hash.md), a tree of SHA-256 over the bytes of
+- **The document hash is serial** (SP4, against D12). Proposed: [SP12](spec-proposals/sp12-tree-hash.md), BLAKE3, which is a tree, over the bytes of
   the file. It needs a new operation, and a new version of the live sync protocol.
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the
   live sync protocol?

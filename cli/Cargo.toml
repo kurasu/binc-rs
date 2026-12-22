@@ -5,11 +5,14 @@ edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
+binc-login = { path = "../login" }
 binc-repo = { path = "../repo" }
 clap = { version = "4.5.28", features = ["derive"] }
 
 [dev-dependencies]
 binc-server = { path = "../server" }
+fake-provider = { path = "../fake-provider" }
+reqwest = { version = "0.12.24", default-features = false, features = ["blocking"] }
 
 [[bin]]
 name = "binc"

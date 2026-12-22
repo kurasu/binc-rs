@@ -52,7 +52,7 @@ impl Access {
             Some(tokens) if self.fixed.is_empty() => {
                 match timeout(PATIENCE, tokens.token(server, refused)).await {
                     Ok(token) => Ok(token?.unwrap_or_default()),
-                    Err(_) => Err("the login page doesn't answer".to_string()),
+                    Err(_) => Err("getting a token takes too long".to_string()),
                 }
             }
             _ => Ok(Token {

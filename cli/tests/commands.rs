@@ -59,3 +59,73 @@ fn files_and_servers() {
     assert!(run(&["tree", &url]).is_err());
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn login() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let folder = std::env::temp_dir().join(format!("binc-cli-login-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("server")).unwrap();
+    let local = ([127, 0, 0, 1], 0).into();
+    let provider = fake_provider::Provider::start(local).unwrap();
+    let mut config = binc_server::Config::new(folder.join("server"), local);
+    config.login = Some(binc_server::LoginConfig {
+        issuer: provider.issuer.clone(),
+        client_id: fake_provider::CLIENT_ID.to_string(),
+        audience: fake_provider::AUDIENCE.to_string(),
+        groups: vec!["binc".to_string()],
+        users: vec![],
+        groups_claim: "groups".to_string(),
+        scopes: "openid profile groups offline_access".to_string(),
+    });
+    let server = binc_server::start(config).unwrap();
+    let url = format!("binc://{}/a.binc", server.address);
+    let command = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_binc"));
+        command
+            .args(arguments)
+            .env_remove("BINC_TOKEN")
+            // Never the password store of whoever runs the tests
+            .env("BINC_LOGIN_DIR", folder.join("logins"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let run = |arguments: &[&str]| {
+        let output = command(arguments).output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), error)
+    };
+    let (is_ok, error) = run(&["create", &url]);
+    assert!(!is_ok && error.contains("binc login"), "{error}");
+
+    for (answer, person) in [("n\n", None), ("y\n", Some("alice"))] {
+        let mut process = command(&["login", "--device", &url]).spawn().unwrap();
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        let mut output = String::new();
+        for line in BufReader::new(process.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            if let Some((_, page)) = line.split_once("already: ") {
+                reqwest::blocking::get(format!("{page}&login=alice")).unwrap();
+            }
+            output += &line;
+        }
+        assert!(output.contains(&provider.issuer), "{output}");
+        assert_eq!(process.wait().unwrap().success(), person.is_some());
+        assert_eq!(output.contains("Logged in as alice"), person.is_some());
+    }
+
+    assert_eq!(run(&["create", &url]), (true, String::new()));
+    assert_eq!(run(&["tree", &url]), (true, String::new()));
+    assert!(run(&["logout", &url]).0);
+    assert!(!run(&["tree", &url]).0);
+    drop(server);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -4,19 +4,22 @@ use binc::error::Problem;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::repair::repair;
-use binc_repo::{DocHandle, Repo, View};
+use binc_login::Logins;
+use binc_repo::{DocHandle, DocumentUrl, Repo, View};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// Create, view, check and copy binc documents.
 ///
-/// A document is a file, or an address on a server such as binc://host/path. Set BINC_TOKEN if the server needs
-/// a token.
+/// A document is a file, or an address on a server such as binc://host/path. If the server needs a login, use the
+/// login command first. Set BINC_TOKEN if it needs a token instead.
 #[derive(Parser, Debug)]
 #[command(name = "binc", version)]
 struct Cli {
@@ -46,6 +49,21 @@ enum Commands {
     /// Print the nodes of a document
     Tree { document: String },
 
+    /// Log in to a server, for all programs that use binc
+    Login {
+        /// The address of the server, or of any document there
+        address: String,
+        /// Log in with a code in a browser on another device
+        #[arg(long)]
+        device: bool,
+        /// Don't ask whether the provider is the right one
+        #[arg(long)]
+        yes: bool,
+    },
+
+    /// Forget the login for a server
+    Logout { address: String },
+
     /// Check a file for problems
     Validate { path: String },
 
@@ -74,6 +92,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {}", error);
+            if let Some(binc_repo::Error::LoginNeeded(_)) = error.downcast_ref() {
+                eprintln!("Use this command first: binc login <address>");
+            }
             ExitCode::FAILURE
         }
     }
@@ -133,8 +154,60 @@ fn list(repo: &Repo, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()> {
+    // Without the login from before, which may be the wrong one
+    let mut url = DocumentUrl::parse(address)?;
+    url.path = String::new();
+    let info = match Repo::new().list(&url.to_string()) {
+        Err(binc_repo::Error::LoginNeeded(info)) => info,
+        Ok(_) => return Err("nobody has to log in to use this server".into()),
+        Err(e) => return Err(e.into()),
+    };
+    println!(
+        "The server {}:{} wants you to log in at {}",
+        url.host, url.port, info.issuer
+    );
+    if !yes {
+        print!("Is this the right place? (y/n) ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+            return Err(binc_login::Error::Cancelled.into());
+        }
+    }
+
+    // Ctrl+C ends the program
+    let never = AtomicBool::new(false);
+    let name = if device || std::env::var_os("SSH_CONNECTION").is_some() {
+        let login = logins.start_device(address, &info)?;
+        println!("Open this page in any browser: {}", login.page());
+        println!("Enter this code there: {}", login.code());
+        if let Some(page) = login.page_with_code() {
+            println!("This page has the code already: {page}");
+        }
+        login.finish(&never)?
+    } else {
+        let login = logins.start_browser(address, &info)?;
+        match login.open() {
+            Ok(()) => {
+                println!("Log in on the page in the browser. If there is none, open this one:")
+            }
+            Err(_) => println!("Open this page in a browser on this computer:"),
+        }
+        println!("{}", login.url());
+        login.finish(&never)?
+    };
+    println!("Logged in as {name}");
+    if std::env::var("BINC_TOKEN").is_ok_and(|t| !t.is_empty()) {
+        eprintln!("Warning: BINC_TOKEN is set, and is used instead of the login");
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
-    let repo = Repo::new();
+    let logins = Logins::new();
+    let repo = Repo::new().with_tokens(Arc::new(logins.clone()));
     if let Ok(token) = std::env::var("BINC_TOKEN") {
         repo.set_token(&token);
     }
@@ -156,6 +229,15 @@ fn run() -> Result<()> {
         Commands::Tree { document } => {
             let view = open(&repo, &document)?.view();
             print_tree(&view);
+        }
+        Commands::Login {
+            address,
+            device,
+            yes,
+        } => log_in(&logins, &address, device, yes)?,
+        Commands::Logout { address } => {
+            logins.log_out(&address)?;
+            println!("Logged out");
         }
         Commands::Validate { path } => validate(&path)?,
         Commands::Conformance(command) => conformance(command)?,

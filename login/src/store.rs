@@ -74,7 +74,11 @@ impl Store {
             _ => match self.entry(server).map(|e| e.get_password()) {
                 Some(Ok(text)) => Some(text),
                 None | Some(Err(keyring::Error::NoEntry)) => None,
-                Some(Err(e)) => return Err(local_error(e)),
+                Some(Err(e)) => {
+                    // Not an error, because most servers can be used without a login
+                    log::warn!("the password store can't be read: {e}");
+                    None
+                }
             },
         };
         let Some(text) = text else {

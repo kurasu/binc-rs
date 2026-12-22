@@ -1,6 +1,6 @@
 # A new command line for binc
 
-Status: **plan**, 2026-12-22, for the owner to decide. Nothing is built. The versions of libraries were looked up on that day.
+Status: **accepted** by the owner on 2026-12-22. Step 0, the [trial](#the-trial), is built. The versions of libraries were looked up on that day.
 
 ## Why
 
@@ -33,7 +33,7 @@ What goes with it:
 | Library | Version | For |
 |---|---|---|
 | `ratatui`, `crossterm` | 0.30, 0.29 | Drawing and keys |
-| `ratatui-image` | 11 (13 is not final) | Pictures, in terminals that can show them, such as Kitty, Ghostty, WezTerm and iTerm2. Others get coloured blocks. |
+| `ratatui-image` | 12 (13 is not final) | Pictures, in terminals that can show them, such as Kitty, Ghostty, WezTerm and iTerm2. Others get coloured blocks. |
 | `ratatui-textarea` | 0.9 | Editing text |
 | `nucleo-matcher` | 0.3 | Fuzzy search, as in the Helix editor. MPL-2.0, which is fine for a library that we don't change. |
 | `tachyonfx` | 0.25 | Short effects, such as a glow on what others have just changed |
@@ -132,9 +132,9 @@ The old names can go, since there are no programs that depend on them.
 
 ## Safety
 
-**Names can control the terminal today.** `binc tree` prints a name as it is, so a document from somebody else can contain escape codes, which
-change colours, the title, or in some terminals the clipboard. I tried it with a colour, and it works. The new version shows such characters as text, everywhere, and a test
-with every control character makes sure of it. This should be fixed first, whatever else is decided.
+**Names could control the terminal.** `binc tree` printed a name as it is, so a document from somebody else could contain escape codes, which
+change colours, the title, or in some terminals the clipboard. I tried it with a colour, and it worked. Now it shows such characters as text, everywhere, and a test
+with every control character makes sure of it. This was fixed first, for all commands that print text of others, in `cli/src/text.rs`.
 
 For AI agents, all text in a document is data by somebody else. The help says so.
 
@@ -175,6 +175,33 @@ binc-cli ── commands      gui ── the explorer
 | **5. History and polish** | The line of history, pictures, effects, themes, help | A recording of 30 seconds that makes somebody want to try it |
 | **6. Getting it** | Programs for macOS, Linux and Windows, made by `cargo-dist`, and a Homebrew formula | One line installs it. This means to publish, so it needs your decision then. |
 
+### The trial
+
+`binc <place>` opens the full-screen program, for folders, servers and documents. It can only look, not edit. The other commands are still the old
+ones. Measured on a Mac, in a release build:
+
+| | Time |
+|---|---|
+| First frame, from the start of the program | 13 ms |
+| Opening all 101,001 nodes of a tree | 6 ms |
+| A frame while scrolling through them, 200 by 60 characters | 0.2 ms, at worst 0.4 ms |
+| A frame after somebody else changed something there | 4 ms, at worst 6 ms |
+| A list from a server on the same computer, with a new connection each time | 0.4 ms |
+
+The limit was 16 ms, so Ratatui is fast enough. When nothing happens, nothing is drawn. To measure again:
+
+```bash
+cargo test --release -p binc-cli frame_times -- --nocapture --ignored
+```
+
+What we learned:
+- A new connection for each list is fine at home. It takes several round trips, so it matters for servers far away, and stays in step 1.
+- The glow of changes is two styles, without `tachyonfx`. Colours are only the 16 of the terminal, so they fit to light and dark themes.
+- The program was looked at in an emulated terminal, where pictures are coloured blocks. **Real pictures, in Kitty, Ghostty, WezTerm or iTerm2, were not
+  tried yet.**
+
+Missing until step 2: places that were used last, logging in from inside the program, search, and the details of SP15.
+
 SP15 can be built before or during step 2. If you would rather have scripts first, step 4 can come before step 2.
 
 **Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
@@ -192,10 +219,12 @@ The first frame should appear in less than 100 ms, before any answer from a serv
 - Extensions and scripts inside the program.
 - Views for single document types, such as checklists for todo documents.
 
-## To be decided
+## Decided
 
-1. **Ratatui,** and Rust as now. Suggested: yes.
-2. **`binc` alone opens the full-screen program.** Suggested: yes.
-3. **New names for the commands,** without the old ones. Suggested: yes.
-4. **Browsing before scripting.** Suggested: yes, since that is what you asked for.
-5. **`binc mcp`.** Suggested: not now.
+The owner accepted all five as suggested, on 2026-12-22.
+
+1. **Ratatui,** and Rust as now. Yes.
+2. **`binc` alone opens the full-screen program.** Yes.
+3. **New names for the commands,** without the old ones. Yes.
+4. **Browsing before scripting.** Yes.
+5. **`binc mcp`.** Not now.

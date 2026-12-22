@@ -48,6 +48,36 @@ fn files_and_servers() {
     );
     run(&["validate", "copy.binc"]).unwrap();
 
+    // Without a terminal, the full-screen program isn't started
+    assert!(run(&[]).unwrap_err().contains("needs a terminal"));
+    assert!(run(&[&top]).unwrap_err().contains("needs a terminal"));
+
+    // Text from a document can't control the terminal
+    let doc = binc_repo::Repo::new().create();
+    let evil = "\x1b]0;title\x07\x1b[31m\nname";
+    doc.transact(|tx| {
+        let root = binc::node_id::NodeId::ROOT_NODE;
+        let node = tx.add_node(evil, root)?;
+        tx.set_name(node, evil)?;
+        tx.set_string(node, evil, evil)?;
+        tx.set_string(root, "binc.type", evil)
+    })
+    .unwrap();
+    doc.save_as(folder.join("server/evil.binc")).unwrap();
+    let on_server = format!("{top}/evil.binc");
+    for arguments in [
+        ["tree", "server/evil.binc"],
+        ["tree", &on_server],
+        ["history", &on_server],
+        ["validate", "server/evil.binc"],
+    ] {
+        let text = run(&arguments).unwrap();
+        assert!(text.contains("\\u{1b}[31m\\nname"), "{text}");
+        let is_safe = |c: char| c == '\n' || !c.is_control();
+        assert!(text.chars().all(is_safe), "{text:?}");
+    }
+    std::fs::remove_file(folder.join("server/evil.binc")).unwrap();
+
     run(&["create", "new.binc"]).unwrap();
     for (from, to) in [("copy.binc", "new.binc"), ("copy.binc", &url)] {
         let error = run(&["copy", from, to]).unwrap_err();

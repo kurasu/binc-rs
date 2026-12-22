@@ -60,7 +60,7 @@ edits, which was corrected.
 
 ## Round 8
 
-Draft, to be decided by the spec owner: [SP15](sp15-document-lists.md), lists of documents with their size, time, id and type.
+**Accepted by the spec owner on 2026-12-22:** [SP15](sp15-document-lists.md), lists of documents with their size, time, id and type. Not implemented yet.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

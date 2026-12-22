@@ -1,7 +1,7 @@
 # SP15: Lists that say what is in them
 
-Status: **draft**, 2026-12-22, for the spec owner to decide. Part of the [draft of v2](binc-v2.md). Format change: none. Two optional fields
-in the [live sync protocol](live-sync-protocol.md), without a new version of it. Nothing is implemented.
+Status: **accepted** by the spec owner on 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: none. Two optional fields
+in the [live sync protocol](live-sync-protocol.md), without a new version of it. Not implemented yet.
 
 ## Problem
 
@@ -117,9 +117,11 @@ A directory `old`, a document `a.binc` with 97 bytes, and a text file `b.txt` wi
    02                                   b.txt: another file
 ```
 
-## To be decided
+## Decided
 
-1. **Details that a client asks for,** as optional fields at the end of `List` and `Listing`. Suggested: yes.
-2. **Which ones:** size, time, kind, id and type. Suggested: all five.
-3. **No MIME type,** until the server stores other files. Suggested: yes.
-4. **A title.** Suggested: not now.
+The spec owner accepted all four as suggested, on 2026-12-22.
+
+1. **Details that a client asks for,** as optional fields at the end of `List` and `Listing`. Yes.
+2. **Which ones:** size, time, kind, id and type. All five.
+3. **No MIME type,** until the server stores other files. Yes.
+4. **A title.** Not now.

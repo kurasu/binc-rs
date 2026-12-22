@@ -1,3 +1,7 @@
+mod text;
+mod tui;
+
+use crate::text::{safe, safe_lines};
 use binc::compact::parse_age;
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
@@ -7,25 +11,29 @@ use binc::node_store::Node;
 use binc::repair::repair;
 use binc_login::Logins;
 use binc_repo::{DocHandle, DocumentUrl, Keep, Repo, View};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
-/// Create, view, check and copy binc documents.
+/// Browse, view, check and copy binc documents.
+///
+/// Without a command, this opens a full-screen program that shows a folder, a server such as binc://host, or a document.
 ///
 /// A document is a file, or an address on a server such as binc://host/path. If the server needs a login, use the
 /// login command first. Set BINC_TOKEN if it needs a token instead.
 #[derive(Parser, Debug)]
-#[command(name = "binc", version)]
+#[command(name = "binc", version, args_conflicts_with_subcommands = true)]
 struct Cli {
+    /// What to open, instead of the current folder
+    place: Option<String>,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -107,7 +115,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {}", error);
+            eprintln!("Error: {}", safe_lines(&error.to_string()));
             if let Some(binc_repo::Error::LoginNeeded(_)) = error.downcast_ref() {
                 eprintln!("Use this command first: binc login <address>");
             }
@@ -131,7 +139,7 @@ fn open(repo: &Repo, document: &str) -> Result<DocHandle> {
     if let Some(notice) = doc.notice()
         && !notice.can_overwrite()
     {
-        eprintln!("Warning: {notice}");
+        eprintln!("Warning: {}", safe_lines(&notice.to_string()));
     }
     Ok(doc)
 }
@@ -145,7 +153,7 @@ fn store(doc: &DocHandle, to: &str) -> Result<()> {
     } else {
         doc.save_as(to)?;
     }
-    println!("Created {to}");
+    println!("Created {}", safe(to));
     Ok(())
 }
 
@@ -165,7 +173,7 @@ fn list(repo: &Repo, path: &str) -> Result<()> {
     }
     names.sort();
     for (name, is_directory) in names {
-        println!("{name}{}", if is_directory { "/" } else { "" });
+        println!("{}{}", safe(&name), if is_directory { "/" } else { "" });
     }
     Ok(())
 }
@@ -229,7 +237,9 @@ fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()>
     };
     println!(
         "The server {}:{} wants you to log in at {}",
-        url.host, url.port, info.issuer
+        url.host,
+        url.port,
+        safe(&info.issuer)
     );
     if !yes && !ask("Is this the right place?")? {
         return Err(binc_login::Error::Cancelled.into());
@@ -239,10 +249,10 @@ fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()>
     let never = AtomicBool::new(false);
     let name = if device || std::env::var_os("SSH_CONNECTION").is_some() {
         let login = logins.start_device(address, &info)?;
-        println!("Open this page in any browser: {}", login.page());
-        println!("Enter this code there: {}", login.code());
+        println!("Open this page in any browser: {}", safe(login.page()));
+        println!("Enter this code there: {}", safe(login.code()));
         if let Some(page) = login.page_with_code() {
-            println!("This page has the code already: {page}");
+            println!("This page has the code already: {}", safe(page));
         }
         login.finish(&never)?
     } else {
@@ -253,10 +263,10 @@ fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()>
             }
             Err(_) => println!("Open this page in a browser on this computer:"),
         }
-        println!("{}", login.url());
+        println!("{}", safe(login.url()));
         login.finish(&never)?
     };
-    println!("Logged in as {name}");
+    println!("Logged in as {}", safe(&name));
     if std::env::var("BINC_TOKEN").is_ok_and(|t| !t.is_empty()) {
         eprintln!("Warning: BINC_TOKEN is set, and is used instead of the login");
     }
@@ -269,7 +279,15 @@ fn run() -> Result<()> {
     if let Ok(token) = std::env::var("BINC_TOKEN") {
         repo.set_token(&token);
     }
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            Cli::command().print_help()?;
+            return Err("The full-screen program needs a terminal".into());
+        }
+        return tui::run(repo, &logins, cli.place.as_deref().unwrap_or("."));
+    };
+    match command {
         Commands::List { path } => list(&repo, &path)?,
         Commands::Create { document } => {
             let doc = repo.create();
@@ -281,7 +299,7 @@ fn run() -> Result<()> {
         Commands::History { document, last } => {
             let history = open(&repo, &document)?.history(last.unwrap_or(usize::MAX));
             for operation in history.done {
-                println!("{operation}");
+                println!("{}", safe(&operation.to_string()));
             }
         }
         Commands::Tree { document } => {
@@ -325,7 +343,7 @@ fn run() -> Result<()> {
         Commands::Repair { path, output } => {
             let repaired = repair(&mut File::open(path)?)?;
             for change in &repaired.changes {
-                println!("{}", change);
+                println!("{}", safe(&change.to_string()));
             }
             // Never overwrites a file
             let mut file = OpenOptions::new()
@@ -348,7 +366,7 @@ fn validate(path: &str) -> io::Result<()> {
     let hash: String = document.hash().iter().map(|b| format!("{b:02x}")).collect();
     println!("Document id:  {}", id);
     if let Some(kind) = document.string_attribute(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE) {
-        println!("Type:         {}", kind);
+        println!("Type:         {}", safe(kind));
     }
     println!("Operations:   {}", document.num_operations());
     println!("Transactions: {}", document.journal.transactions().count());
@@ -408,7 +426,7 @@ fn print_tree(view: &View) {
     let mut nodes = vec![(NodeId::ROOT_NODE, 0)];
     while let Some((id, depth)) = nodes.pop() {
         if let Some(node) = view.get(id) {
-            println!("{}{}", "  ".repeat(depth), label(view, node));
+            println!("{}{}", "  ".repeat(depth), safe(&label(view, node)));
             nodes.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
         }
     }

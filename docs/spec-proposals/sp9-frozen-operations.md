@@ -102,7 +102,8 @@ so it isn't read any more.
 | 69 | Unsigned 24-bit integers | See above |
 | 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
 
-These ids should not be used for anything else, since files with 49 and 69 may exist. The spec owner confirmed on 2026-12-22 that both stay readable.
+The id 69 should not be used for anything else, since files with it may exist, and it stays readable. No files with 49 are in use, as the spec owner said on 2026-12-22. So it
+is only read until comments get their new operations, and its id can be used again.
 
 ## Not part of this
 

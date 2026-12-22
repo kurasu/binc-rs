@@ -56,7 +56,7 @@ Comments are an extension as well (id 49). For the format:
 - In the live sync protocol, new comments have aliases like nodes do.
 
 The new `Add Comment` has another layout than today's, so it needs an id of its own. Suggested: 50 for `Add Comment`
-and 51 for `Remove Comment`. binc-rs would keep reading 49, and stop writing it.
+and 51 for `Remove Comment`. binc-rs would stop reading 49, because no files with it are in use (decided on 2026-12-22).
 
 ## Compatibility
 

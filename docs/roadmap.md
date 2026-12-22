@@ -277,7 +277,8 @@ points at a position in a list, and undo stops at them if there is a snapshot af
   are suggested there, but not assigned.
 - They are operations of their own, and part of the format. The alternative was ordinary nodes with a type such as `binc.comment`, which would need nothing new in the
   format. But those would be among the children of a node, where every application has to filter them out, and they would change the indexes.
-- Operation 49 stays readable. So does 69, the unsigned 24-bit integer.
+- Old comments (operation 49) don't matter, because no files with them are in use. The new operations replace 49, which isn't read any more then, and nothing is
+  converted. Its id can be used again. Until then, the code stays as it is.
 
 **To be decided by the spec owner, in the proposal**
 
@@ -288,11 +289,10 @@ points at a position in a list, and undo stops at them if there is a snapshot af
 | Can the text be changed? | Yes, with an operation that sets it | Removing and adding a comment again would lose its id, and with it the answers. |
 | Can a discussion be marked as resolved? | Yes, on its first comment | Otherwise people remove comments to tidy up, and lose them. |
 | What happens to comments when their node is removed? | They go with it, and undo brings them back with the same ids | The same as for attributes and tags. |
-| What about comments from operation 49? | Shown, but without an id they can't be answered or removed | No conversion is needed, and no rule for giving out ids afterwards. |
 
 **Work, in this order**
 1. The proposal, with test vectors.
-2. Library: comments by id in `NodeStore`, validation, `Transaction` methods, steps for undo, and differences for the history.
+2. Library: operation 49 goes, comments by id in `NodeStore`, validation, `Transaction` methods, steps for undo, and differences for the history.
 3. Protocol: aliases for the ids of new comments, the author set by the server, and comments in the simulator.
 4. Conformance suite: comments in the `.tree` format, test files, exchanges, and both Python readers.
 5. `binc-repo` and the explorer: a list of the comments on the selected node, with answers and resolving, and a mark in the tree on nodes that have some.

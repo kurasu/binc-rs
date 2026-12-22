@@ -26,6 +26,8 @@ pub struct Journal {
     checkpoints: Vec<usize>,
     /// The indexes of all snapshots
     snapshots: Vec<usize>,
+    /// The indexes of all operations that this version doesn't know
+    unknown: Vec<usize>,
 }
 
 /// What could be read from a sequence of operations
@@ -123,11 +125,11 @@ fn parse(bytes: &[u8]) -> Parsed {
                 missing = count;
             }
         }
-        if is_checkpoint(&operation) {
-            journal.checkpoints.push(journal.len());
-        }
-        if matches!(operation, Operation::Snapshot { .. }) {
-            journal.snapshots.push(journal.len());
+        match operation {
+            Operation::Checkpoint { .. } => journal.checkpoints.push(journal.len()),
+            Operation::Snapshot { .. } => journal.snapshots.push(journal.len()),
+            Operation::UnknownOperation { .. } => journal.unknown.push(journal.len()),
+            _ => {}
         }
         if !is_same {
             journal.raw.insert(journal.len(), frame.to_vec());
@@ -321,6 +323,13 @@ impl Journal {
         self.snapshots.last().map_or(0, |index| index + 1)
     }
 
+    /// Undo doesn't remove what is before this revision: snapshots, and operations that this version doesn't know,
+    /// which may be something that a person wrote (SP14)
+    pub(crate) fn fixed_end(&self) -> usize {
+        let unknown = self.unknown.last().map_or(0, |index| index + 1);
+        unknown.max(self.snapshot_end())
+    }
+
     /// The hash at a revision, which stands for everything before it (SP12)
     pub fn hash_at(&self, revision: usize) -> Hash {
         self.running_hash(revision).value()
@@ -366,6 +375,8 @@ impl Journal {
         self.checkpoints.truncate(count);
         let count = self.snapshots.partition_point(|index| *index < revision);
         self.snapshots.truncate(count);
+        let count = self.unknown.partition_point(|index| *index < revision);
+        self.unknown.truncate(count);
     }
 
     /// A copy of whole transactions
@@ -384,6 +395,7 @@ impl Journal {
             starts: within(&self.starts),
             checkpoints: within(&self.checkpoints),
             snapshots: within(&self.snapshots),
+            unknown: within(&self.unknown),
         }
     }
 
@@ -409,6 +421,8 @@ impl Journal {
         self.checkpoints.extend(checkpoints.map(|i| i + offset));
         let snapshots = other.snapshots.iter();
         self.snapshots.extend(snapshots.map(|i| i + offset));
+        self.unknown
+            .extend(other.unknown.iter().map(|i| i + offset));
         self.raw
             .extend(other.raw.into_iter().map(|(i, bytes)| (i + offset, bytes)));
     }

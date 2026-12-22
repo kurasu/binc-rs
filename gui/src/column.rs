@@ -1,4 +1,5 @@
 use crate::app::{Application, GuiAction};
+use crate::comments::show_comment_count;
 use crate::tree::show_people;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
@@ -189,6 +190,7 @@ impl Columns {
                         }
                     }
 
+                    show_comment_count(ui, app, node_id);
                     show_people(ui, app, node_id);
 
                     let space = ui.available_size() - emath::vec2(20.0, 0.0);

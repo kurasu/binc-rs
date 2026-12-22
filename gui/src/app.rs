@@ -1,8 +1,11 @@
+use crate::comments::{Drafts, Target};
 use crate::files::{self, Picked, Tasks};
 use crate::importer::{IMPORTERS, Import, Importer};
 use crate::login::{LoginState, login_dialog};
+use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::document::Document;
+use binc::error::InvalidOperation;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
@@ -59,6 +62,17 @@ pub enum GuiAction {
         node: NodeId,
     },
     ToggleEditing,
+    /// Add or change a comment, with the text that was written for it
+    SendComment {
+        target: Target,
+    },
+    ResolveComment {
+        id: CommentId,
+        is_resolved: bool,
+    },
+    RemoveComment {
+        id: CommentId,
+    },
     /// Show the document as it was at a revision
     ShowRevision {
         revision: usize,
@@ -79,6 +93,8 @@ pub struct UiState {
     /// What others see on documents of servers
     pub user_name: String,
     show_connect_dialog: bool,
+    /// Comments that are being written
+    pub(crate) drafts: Drafts,
     /// What the user should know, until it is closed
     pub(crate) messages: Vec<String>,
 }
@@ -95,6 +111,7 @@ impl Default for UiState {
             token: String::new(),
             user_name: Application::get_author(),
             show_connect_dialog: false,
+            drafts: Drafts::default(),
             messages: vec![],
         }
     }
@@ -375,6 +392,14 @@ impl Application {
             GuiAction::ToggleSelectedNodeExpanded => self.toggle_selected_node_expanded(),
             GuiAction::ToggleEditing => self.toggle_editing(),
             GuiAction::SetRootNode { node } => self.ui.root = node,
+            GuiAction::SendComment { target } => self.send_comment(target),
+            GuiAction::ResolveComment { id, is_resolved } => {
+                self.edit(Operation::ResolveComment { id, is_resolved });
+            }
+            GuiAction::RemoveComment { id } => self.edit(Operation::RemoveComment {
+                id,
+                is_removed: true,
+            }),
             GuiAction::ShowRevision { revision } => self.show_revision(revision),
             GuiAction::ShowNow => self.show_now(),
         }
@@ -494,6 +519,7 @@ impl Application {
         self.doc = doc;
         self.ui.root = NodeId::ROOT_NODE;
         self.ui.expanded_nodes.clear();
+        self.ui.drafts.clear();
         self.select_node(None);
         self.is_type_checked = false;
         self.check_type();
@@ -604,6 +630,7 @@ impl Application {
         self.ui.root = view.resolve(self.ui.root);
         let expanded = self.ui.expanded_nodes.drain();
         self.ui.expanded_nodes = expanded.map(|id| view.resolve(id)).collect();
+        self.ui.drafts.resolve(view);
         if self
             .ui
             .selected_node
@@ -651,6 +678,41 @@ impl Application {
         }
     }
 
+    /// Who comments are from. A server uses the name of somebody who has logged in.
+    pub fn author(&self) -> String {
+        let name = match self.doc.location() {
+            Location::Server { url, .. } => self.login.logins.name(&url),
+            _ => None,
+        };
+        name.unwrap_or_else(|| self.ui.user_name.clone())
+    }
+
+    /// The text stays where it was written if this is not possible
+    fn send_comment(&mut self, target: Target) {
+        let Some(text) = self.ui.drafts.get(target).filter(|_| self.past.is_none()) else {
+            return;
+        };
+        let (text, author, time) = (text.trim().to_string(), self.author(), now());
+        let result = self.edit_document(|doc| {
+            doc.transact(|tx| {
+                let (node, parent) = match target {
+                    Target::Edit(id) => return tx.set_comment_text(id, time, &text),
+                    Target::New(node) => (node, None),
+                    Target::Answer(id) => {
+                        let comment = tx.nodes().comment(id);
+                        let not_found = InvalidOperation::CommentNotFound(id);
+                        (comment.ok_or(not_found)?.node, Some(id))
+                    }
+                };
+                tx.add_comment(node, parent, time, &author, &text)?;
+                Ok(())
+            })
+        });
+        if self.report(result, "The comment can't be sent").is_some() {
+            self.ui.drafts.remove(target);
+        }
+    }
+
     fn node_exists(&self, id: NodeId) -> bool {
         self.view.nodes().exists(id)
     }
@@ -674,11 +736,10 @@ impl Application {
     /// Mark the document as it is now as a version to come back to
     pub fn add_snapshot(&mut self, message: &str) {
         if self.past.is_none() {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let info = TransactionInfo {
                 author: self.ui.user_name.clone(),
                 message: message.to_string(),
-                time: now.map_or(0, |t| t.as_millis() as u64),
+                time: now(),
                 id: None,
             };
             let result = self.edit_document(|doc| doc.add_snapshot(info));
@@ -796,6 +857,12 @@ impl Application {
     pub fn toggle_editing(&mut self) {
         self.ui.is_editing = !self.ui.is_editing;
     }
+}
+
+/// Milliseconds since 1970-01-01 UTC
+fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |t| t.as_millis() as u64)
 }
 
 pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mut Ui)) {
@@ -1103,6 +1170,11 @@ mod tests {
                     .show(ctx, |ui| {
                         crate::history::History::new().create_history(ui, app, &mut |_| {});
                     });
+                egui::SidePanel::right("comments").show(ctx, |ui| {
+                    if let Some(node) = app.ui.selected_node {
+                        crate::comments::show_comments(ui, app, node, &mut |_| {});
+                    }
+                });
                 egui::CentralPanel::default().show(ctx, |ui| {
                     crate::tree::NodeTree::new().create_tree(ui, app, &mut |_| {});
                     crate::column::Columns::new().create_columns(ui, app, &mut |_| {});
@@ -1180,7 +1252,7 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let font = egui::TextStyle::Body.resolve(&ctx.style());
-        assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤↺↻•…“”×")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤💬↺↻•…“”×")));
     }
 
     #[test]
@@ -1252,6 +1324,68 @@ mod tests {
             text.contains("0: later") && !text.contains("Back to now"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn comments() {
+        let mut app = setup_app();
+        app.ui.user_name = "ann".to_string();
+        let node = NodeId::new(1);
+        app.select_node(Some(node));
+        let send = |app: &mut Application, target, text: &str| {
+            app.ui.drafts.set(target, text.to_string());
+            app.process_action(GuiAction::SendComment { target });
+            assert_eq!(app.ui.drafts.get(target), None);
+        };
+        send(&mut app, Target::New(node), " Milk?\n");
+        let first = CommentId::new(1);
+        send(&mut app, Target::Answer(first), "Oat");
+        app.ui.user_name = "bob".to_string();
+        send(&mut app, Target::Answer(CommentId::new(2)), "Good");
+        send(&mut app, Target::Edit(first), "Milk or tea?");
+        let text = draw(&mut app);
+        for expected in ["Milk or tea?", "edited", "Oat", "Good", "💬3"] {
+            assert!(text.contains(expected), "no {expected} in {text}");
+        }
+        // Only one of them is from this user
+        assert_eq!(text.matches("Edit\n").count(), 1, "{text}");
+        assert!(text.contains("Commented on node 1: “Milk?”"), "{text}");
+
+        app.process_action(GuiAction::RemoveComment {
+            id: CommentId::new(2),
+        });
+        let text = draw(&mut app);
+        assert!(
+            text.contains("This comment was removed") && text.contains("💬2"),
+            "{text}"
+        );
+        // The answers are settled as well
+        app.process_action(GuiAction::ResolveComment {
+            id: first,
+            is_resolved: true,
+        });
+        let text = draw(&mut app);
+        assert!(
+            text.contains("Show resolved") && !text.contains("Good\n") && !text.contains('💬'),
+            "{text}"
+        );
+        app.undo();
+        assert!(draw(&mut app).contains("Good\n"));
+
+        // An earlier state can't be changed, and a text that can't be sent is not lost
+        app.show_revision(app.log()[0].range.clone().unwrap().end);
+        let target = Target::New(node);
+        app.ui.drafts.set(target, "later".to_string());
+        app.process_action(GuiAction::SendComment { target });
+        app.show_now();
+        assert_eq!(app.view.nodes().comments().count(), 3);
+        app.remove_node(&node);
+        app.process_action(GuiAction::SendComment { target });
+        assert_eq!(app.ui.messages.len(), 1);
+        assert_eq!(app.ui.drafts.get(target), Some("later"));
+        draw(&mut app);
+        app.set_document(Repo::new().create());
+        assert_eq!(app.ui.drafts.get(target), None);
     }
 
     #[test]
@@ -1380,10 +1514,27 @@ mod tests {
             name: "New".to_string(),
         });
         first.move_node(&new, &NodeId::ROOT_NODE, 2);
+        // What is written for a new comment stays there when that gets its real id
+        let target = Target::New(new);
+        first.ui.drafts.set(target, "A question".to_string());
+        first.send_comment(target);
+        let nodes = first.view.nodes();
+        let comment = nodes.comments_on(new).next().unwrap().id;
+        assert_ne!(comment, CommentId::new(1));
+        let target = Target::Answer(comment);
+        first.ui.drafts.set(target, "An answer".to_string());
+        wait(&first);
+        first.refresh();
+        let target = Target::Answer(CommentId::new(1));
+        assert_eq!(first.ui.drafts.get(target), Some("An answer"));
+        first.send_comment(target);
         wait(&first);
 
         let start = std::time::Instant::now();
         while !draw(&mut second).contains("1: New") {
+            assert!(start.elapsed().as_secs() < 20);
+        }
+        while !draw(&mut second).contains("💬2") {
             assert!(start.elapsed().as_secs() < 20);
         }
         let text = draw(&mut second);

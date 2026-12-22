@@ -1,5 +1,6 @@
 pub mod app;
 pub mod column;
+pub mod comments;
 mod files;
 pub mod history;
 mod importer;

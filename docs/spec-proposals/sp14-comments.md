@@ -1,7 +1,7 @@
 # SP14: Comments
 
-Status: **draft**, 2026-12-22. The spec owner has [decided](#to-be-decided) everything except question 2. Part of the [draft of v2](binc-v2.md). Format change: four new operations. No new message in the live
-sync protocol. Nothing is implemented.
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs, except for [compaction](#compaction). Part of the [draft of v2](binc-v2.md).
+Format change: four new operations. No new message in the live sync protocol.
 
 Decided before: comments belong to the format, have ids, and are operations of their own ([SP2](sp2-reversible-operations.md)). The old operation 49 doesn't
 matter, because no files with it are in use.
@@ -97,8 +97,6 @@ This needs one rule, because comments must not get lost:
 > A program that removes operations from the end of a file, such as for undo, never removes one that it doesn't know. It adds edits that reverse the earlier
 > ones instead, as after a snapshot (SP13).
 
-binc-rs doesn't do that yet: undo in a local file also removes operations that it doesn't know, if they come after the edit.
-
 A program that compacts a file has to know every operation in the part that it removes, see [below](#compaction).
 
 This only fixes 163 to 166 as single ids that can be skipped, like 160 to 162. SP8 stays on hold.
@@ -164,7 +162,7 @@ What is 0 or not set is left out, except the author and the text.
 ## Compatibility
 
 - v1 readers skip the operations. Files without comments stay the same.
-- binc-rs stops reading 49, without converting anything. Its id is free.
+- binc-rs has stopped reading 49, without converting anything. Its id is free.
 - The live sync protocol keeps its version. A server that is older stores the operations as they are.
 
 ## Not part of this
@@ -184,14 +182,16 @@ What is 0 or not set is left out, except the author and the text.
 - **Discussions with one level,** a first comment and its answers, as in many office programs. The format doesn't have to decide that. An application can still show it that way.
 - **One operation that sets everything at once.** If one person changed the text while another one resolved the comment, one of them would be lost.
 
-## To be decided
+## Decided
 
-| # | Question | Suggested |
+By the spec owner, on 2026-12-22.
+
+| # | Question | Decision |
 |---|---|---|
-| 1 | Ids 163 to 166, which older programs can skip, with the rule for undo? Or 49 to 52, which make the document read-only for them? | 163 to 166. **Decided on 2026-12-22:** yes |
+| 1 | Ids 163 to 166, which older programs can skip, with the rule for undo? Or 49 to 52, which make the document read-only for them? | 163 to 166 |
 | 2 | Data model: is there one list of comments for the document, from which nothing is ever taken out? A comment is marked as removed, and one whose node is gone just doesn't count. | Yes |
-| 3 | Can a comment be about one attribute? | **Decided on 2026-12-22:** not now. It depends on how applications will be designed. |
-| 4 | Can answers have answers? | **Decided on 2026-12-22:** yes, a comment can have a parent |
-| 5 | Can a text be changed, with the time of the last change? | **Decided on 2026-12-22:** yes |
-| 6 | Can a comment be resolved? | **Decided on 2026-12-22:** yes |
-| 7 | Does the server let everybody change every comment, until there are rights? | **Decided on 2026-12-22:** for now. To be looked at again later. |
+| 3 | Can a comment be about one attribute? | Not now. It depends on how applications will be designed. |
+| 4 | Can answers have answers? | Yes, a comment can have a parent |
+| 5 | Can a text be changed, with the time of the last change? | Yes |
+| 6 | Can a comment be resolved? | Yes |
+| 7 | Does the server let everybody change every comment, until there are rights? | For now. To be looked at again later. |

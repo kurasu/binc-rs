@@ -98,12 +98,12 @@ so it isn't read any more.
 | Id | What | Why |
 |---|---|---|
 | 16 | The old `Snapshot` | It has the id 162 now ([SP13](sp13-snapshots.md)). Not read any more. |
-| 49 | `Add Comment` | SP2 decided on another layout, with a new id. No application may write it until then. |
+| 49 | The old `Add Comment` | Comments have the ids 163 to 166 now ([SP14](sp14-comments.md)). Not read any more. |
 | 69 | Unsigned 24-bit integers | See above |
 | 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
 
-The id 69 should not be used for anything else, since files with it may exist, and it stays readable. No files with 49 are in use, as the spec owner said on 2026-12-22. So it
-is only read until comments get their new operations, and its id can be used again.
+The id 69 should not be used for anything else, since files with it may exist, and it stays readable. No files with 49 are in use, as the spec owner said on 2026-12-22. So
+its id can be used again.
 
 ## Not part of this
 
@@ -118,9 +118,9 @@ No bytes change. The Java implementation knows 1–9 and skips the rest, so it d
 ## What follows
 
 1. **Done:** test files for tags and for the eleven attribute types, and support for them in the Python reader.
-2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/frozen.rs`).
-3. **Done:** applications can't write 69 and comments any more. Only undo does, when it restores a removed node that
-   had them.
+2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/decided.rs`).
+3. **Done:** applications can't write 69 any more. Only undo does, when it restores a removed node that
+   had one.
 4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v2.
 
 ## Decided

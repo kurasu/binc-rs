@@ -6,6 +6,7 @@ use binc::node_store::Node;
 use binc::operation::Operation;
 use bincgui::app::{Application, GuiAction, create_toolbar};
 use bincgui::column::Columns;
+use bincgui::comments::show_comments;
 use bincgui::history::History;
 use bincgui::tree::NodeTree;
 use bincgui::values::{Pictures, pick_image, show_value};
@@ -50,6 +51,11 @@ impl ExplorerApp {
         use_tree: bool,
         on_action: &mut impl FnMut(GuiAction),
     ) {
+        // The keys belong to the text that somebody is writing, except to end the editing of a name in the columns
+        let is_editing_name = app.ui.is_editing && !use_tree;
+        if ctx.wants_keyboard_input() && !is_editing_name {
+            return;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command) {
             on_action(GuiAction::Undo);
         }
@@ -183,6 +189,12 @@ impl ExplorerApp {
                 });
             }
         });
+        if let Some(node) = self.application.ui.selected_node {
+            ui.separator();
+            ui.add_enabled_ui(self.application.past().is_none(), |ui| {
+                show_comments(ui, &mut self.application, node, on_action);
+            });
+        }
         pictures.clean_up();
         self.pictures = pictures;
         if let Some(node) = image_for {
@@ -212,7 +224,7 @@ impl eframe::App for ExplorerApp {
                 });
             });
         egui::SidePanel::right("inspector_panel")
-            .default_width(200f32)
+            .default_width(260f32)
             .show(ctx, |ui| {
                 egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                     self.create_inspector(ui, &mut on_action);

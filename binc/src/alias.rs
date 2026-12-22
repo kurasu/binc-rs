@@ -19,15 +19,17 @@ pub enum IdKind {
     Type,
     Attribute,
     Tag,
+    /// SP14
+    Comment,
 }
 
 impl IdKind {
-    pub(crate) const COUNT: usize = 4;
+    pub(crate) const COUNT: usize = 5;
 
-    /// The first id for something new. Node 0 is the root, and type 0 is the undefined type.
+    /// The first id for something new. Node 0 is the root, type 0 is the undefined type, and comment 0 is none.
     fn first(self) -> usize {
         match self {
-            IdKind::Node | IdKind::Type => 1,
+            IdKind::Node | IdKind::Type | IdKind::Comment => 1,
             IdKind::Attribute | IdKind::Tag => 0,
         }
     }
@@ -92,7 +94,8 @@ impl AliasMap {
         operation.for_each_id(|kind, is_new, id| {
             let resolved = self.resolve(kind, *id);
             if resolved < FIRST_ALIAS {
-                if kind == IdKind::Node && is_new && resolved >= nodes.next_id(kind) {
+                let is_counted = matches!(kind, IdKind::Node | IdKind::Comment);
+                if is_counted && is_new && resolved >= nodes.next_id(kind) {
                     // It would leave a gap
                     result = Err(InvalidOperation::IdOutOfRange(resolved));
                 }
@@ -123,7 +126,7 @@ pub(crate) fn defined_name(operation: &Operation) -> Option<(IdKind, usize, &str
 impl NodeStore {
     pub(crate) fn names(&self, kind: IdKind) -> Option<&NameDictionary> {
         match kind {
-            IdKind::Node => None,
+            IdKind::Node | IdKind::Comment => None,
             IdKind::Type => Some(&self.type_names),
             IdKind::Attribute => Some(&self.attribute_names),
             IdKind::Tag => Some(&self.tag_names),
@@ -135,7 +138,9 @@ impl NodeStore {
     pub(crate) fn check_aliases(&self, operation: &Operation) -> Result<(), InvalidOperation> {
         let mut result = Ok(());
         operation.clone().for_each_id(|kind, is_new, id| {
-            if *id >= FIRST_ALIAS && !is_new && kind != IdKind::Node && !self.has_name(kind, *id) {
+            // Whether a node or a comment exists is checked when the operation is applied
+            let is_name = !matches!(kind, IdKind::Node | IdKind::Comment);
+            if *id >= FIRST_ALIAS && !is_new && is_name && !self.has_name(kind, *id) {
                 result = Err(InvalidOperation::IdOutOfRange(*id));
             }
         });
@@ -152,6 +157,7 @@ impl NodeStore {
         match (&self.aliases, self.names(kind)) {
             (Some(aliases), _) => aliases.next[kind as usize],
             (None, Some(names)) => names.next_id(kind.first()),
+            (None, None) if kind == IdKind::Comment => self.comments.next_id,
             (None, None) => self.next_node_id,
         }
     }
@@ -162,7 +168,7 @@ impl Document {
     /// check the result. If it is invalid, nothing changes.
     ///
     /// `aliases` has those from earlier in the same submission, and `places` one place for each node that is
-    /// added or moved, as far as they are known. `author` replaces the one in the transaction. `moved` has the arrays
+    /// added or moved, as far as they are known. `author` replaces the one in the transaction, and in new comments. `moved` has the arrays
     /// that others have changed since the client got its last revision.
     pub fn accept(
         &mut self,
@@ -187,6 +193,11 @@ impl Document {
                 && let Some(author) = author
             {
                 info.author = author.to_string();
+            }
+            if let Operation::AddComment { author: writer, .. } = &mut operation
+                && let Some(author) = author
+            {
+                *writer = author.to_string();
             }
             new_aliases.assign(&mut operation, &self.nodes)?;
             let place = has_place(&operation).then(|| places.next()).flatten();

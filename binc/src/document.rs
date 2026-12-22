@@ -61,6 +61,24 @@ fn compute_nodes(journal: &Journal, revision: usize) -> NodeStore {
     nodes
 }
 
+/// For doing a transaction again after new edits have reversed it: the comments that it added still exist, and are only
+/// marked as removed
+fn restore_comments(journal: Journal) -> Journal {
+    let is_new = |o: &Operation| matches!(o, Operation::AddComment { .. });
+    if !journal.operations().iter().any(is_new) {
+        return journal;
+    }
+    let restore = |operation: &Operation| match operation {
+        Operation::AddComment { id, .. } => Operation::RemoveComment {
+            id: *id,
+            is_removed: false,
+        },
+        operation => operation.clone(),
+    };
+    let operations = journal.operations().iter().map(restore).collect();
+    Journal::from_operations(operations).expect("the transactions are the same")
+}
+
 impl Document {
     /// The root attribute with the identity of the document (SP4)
     pub const ID_ATTRIBUTE: &str = "binc.id";
@@ -298,7 +316,8 @@ impl Document {
     /// Mark the document as it is now as a version that somebody may want to come back to, such as when it is saved,
     /// or with a message for what is special about it (SP13).
     ///
-    /// Undo never removes a snapshot, nor what is before it. It adds edits that reverse those instead.
+    /// Undo never removes a snapshot, nor what is before it. It adds edits that reverse those instead. The same goes
+    /// for operations that this version doesn't know.
     pub fn add_snapshot(&mut self, info: TransactionInfo) -> Result<(), Error> {
         if !self.nodes.is_complete() {
             return Err(Error::ReadOnly);
@@ -431,9 +450,9 @@ impl Document {
     pub fn can_undo(&self) -> bool {
         match &self.shared {
             Some(shared) => self.is_complete() && shared.undo.iter().any(Option::is_some),
-            None => self.next_to_undo().is_some_and(|range| {
-                range.start >= self.journal.snapshot_end() || self.can_reverse(range)
-            }),
+            None => self
+                .next_to_undo()
+                .is_some_and(|range| range.start >= self.journal.fixed_end() || self.is_complete()),
         }
     }
 
@@ -528,17 +547,12 @@ impl Document {
         None
     }
 
-    /// Whether new edits can reverse a transaction. There are none that remove a comment.
-    fn can_reverse(&self, range: Range<usize>) -> bool {
-        let mut operations = self.journal.operations()[range].iter();
-        self.is_complete() && !operations.any(|o| matches!(o, Operation::AddComment { .. }))
-    }
-
-    /// Undo a transaction: remove it from the journal, or reverse it if there is a snapshot after it. Returns false if
+    /// Undo a transaction: remove it from the journal, or reverse it if there is a snapshot after it, or
+    /// something that this version doesn't know. Returns false if
     /// there was nothing to reverse, such as when it only defined a name. Names stay defined.
     fn undo_local(&mut self, range: Range<usize>) -> bool {
         let end = self.journal.len();
-        if range.start >= self.journal.snapshot_end() {
+        if range.start >= self.journal.fixed_end() {
             let operations = self.journal.part(range.start..end);
             self.remove_from(range.start);
             self.undone.push(Undone {
@@ -582,13 +596,16 @@ impl Document {
         };
         match undone.reversed_at {
             // Nothing else has happened since, so it is enough to remove the edits that have undone it
-            Some(revision) if revision >= self.journal.snapshot_end() => {
+            Some(revision) if revision >= self.journal.fixed_end() => {
                 self.remove_from(revision);
             }
-            _ => {
-                let operations = undone.operations.operations();
-                match Operation::apply_all(operations, &mut self.nodes) {
-                    Ok(()) => self.journal.append(undone.operations),
+            reversed_at => {
+                let operations = match reversed_at {
+                    Some(_) => restore_comments(undone.operations),
+                    None => undone.operations,
+                };
+                match Operation::apply_all(operations.operations(), &mut self.nodes) {
+                    Ok(()) => self.journal.append(operations),
                     Err(_) => self.recompute(),
                 }
             }

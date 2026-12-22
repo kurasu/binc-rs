@@ -3,6 +3,7 @@
 use crate::alias::{IdKind, defined_name};
 use crate::array::{Array, Data, Splice};
 use crate::attributes::{AttributeEntry, AttributeValue};
+use crate::comments::CommentId;
 use crate::moved::Moved;
 use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
@@ -38,16 +39,35 @@ pub(crate) enum Step {
         to: Position,
         from: Position,
     },
-    /// Remove a node that was added, unless others changed it or put something into it. This has the node as
+    /// Remove a node that was added, unless others changed it, put something into it, or wrote a comment. This has the node as
     /// the transaction left it.
     Remove {
         node: Node,
+        /// Those on the node that are not removed
+        comments: Vec<CommentId>,
         parent: NodeId,
     },
     /// Add a node that was removed, with everything below it
     Add {
         operations: Vec<Operation>,
         position: Position,
+    },
+    /// Set the time and the text of a comment, unless somebody else has done that since
+    SetCommentText {
+        id: CommentId,
+        to: (u64, String),
+        from: (u64, String),
+    },
+    ResolveComment {
+        id: CommentId,
+        is_resolved: bool,
+    },
+    /// Remove or restore a comment. The text is what it had when it was added or removed, and it is only removed while
+    /// it still has that.
+    RemoveComment {
+        id: CommentId,
+        is_removed: bool,
+        text: String,
     },
 }
 
@@ -204,6 +224,9 @@ impl Step {
             (Step::Set { undoes, .. }, Step::Set { undoes: new, .. }) => *undoes = new,
             (Step::SetAttribute { from, .. }, Step::SetAttribute { from: new, .. }) => *from = new,
             (Step::Move { from, .. }, Step::Move { from: new, .. }) => *from = new,
+            (Step::SetCommentText { from, .. }, Step::SetCommentText { from: new, .. }) => {
+                *from = new;
+            }
             _ => {}
         }
     }
@@ -225,6 +248,7 @@ pub(crate) fn reverse(
     let step = match (operation, before) {
         (Operation::AddNode { id, parent, .. }, _) => Step::Remove {
             node: after.get(*id)?.clone(),
+            comments: comments_on(after, *id),
             parent: *parent,
         },
         (Operation::RemoveNode { .. }, Before::Subtree(operations, position)) => Step::Add {
@@ -356,6 +380,37 @@ pub(crate) fn reverse(
                 name: name.clone(),
             })
         }
+        (Operation::AddComment { id, text, .. }, _) => Step::RemoveComment {
+            id: *id,
+            is_removed: true,
+            text: text.clone(),
+        },
+        (Operation::SetCommentText { id, time, text }, Before::CommentText(edited, old)) => {
+            Step::SetCommentText {
+                id: *id,
+                to: (*edited, old.clone()),
+                from: (*time, text.clone()),
+            }
+        }
+        (Operation::ResolveComment { id, is_resolved }, Before::Flag(was_resolved)) => {
+            if is_resolved == was_resolved {
+                return Some(vec![]);
+            }
+            Step::ResolveComment {
+                id: *id,
+                is_resolved: *was_resolved,
+            }
+        }
+        (Operation::RemoveComment { id, is_removed }, Before::Flag(was_removed)) => {
+            if is_removed == was_removed {
+                return Some(vec![]);
+            }
+            Step::RemoveComment {
+                id: *id,
+                is_removed: *was_removed,
+                text: after.comment(*id)?.text.clone(),
+            }
+        }
         _ => return None,
     };
     Some(vec![step])
@@ -374,6 +429,10 @@ pub(crate) enum Before {
     Elements(Array),
     Tag(bool),
     DefinedName(Option<String>),
+    /// The time of the last change, and the text
+    CommentText(u64, String),
+    /// Whether a comment is resolved or removed
+    Flag(bool),
 }
 
 impl Before {
@@ -425,6 +484,12 @@ impl Before {
             Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag } => {
                 Before::Tag(nodes.get(*node)?.tags.contains(tag))
             }
+            Operation::SetCommentText { id, .. } => {
+                let comment = nodes.comment(*id)?;
+                Before::CommentText(comment.edited, comment.text.clone())
+            }
+            Operation::ResolveComment { id, .. } => Before::Flag(nodes.comment(*id)?.is_resolved),
+            Operation::RemoveComment { id, .. } => Before::Flag(nodes.comment(*id)?.is_removed),
             _ => Before::Nothing,
         })
     }
@@ -465,7 +530,13 @@ pub(crate) fn is_same_value(a: Option<&AttributeValue>, b: Option<&AttributeValu
     encode(a) == encode(b)
 }
 
-/// Whether a node is as it was: its type, name, attributes, tags and comments, but not its children
+/// The comments on a node that are not removed
+pub(crate) fn comments_on(nodes: &NodeStore, node: NodeId) -> Vec<CommentId> {
+    let comments = nodes.comments_on(node).filter(|c| !c.is_removed);
+    comments.map(|c| c.id).collect()
+}
+
+/// Whether a node is as it was: its type, name, attributes and tags, but not its children
 pub(crate) fn has_same_content(old: &Node, now: &Node, nodes: &NodeStore) -> bool {
     let sorted = |node: &Node| {
         let is_array = |o: &Operation| {
@@ -521,8 +592,7 @@ pub(crate) fn changed_node(operation: &Operation) -> Option<NodeId> {
         | Operation::SpliceArray { node, .. }
         | Operation::RemoveAttribute { node, .. }
         | Operation::SetTag { node, .. }
-        | Operation::RemoveTag { node, .. }
-        | Operation::AddComment { node, .. } => Some(*node),
+        | Operation::RemoveTag { node, .. } => Some(*node),
         _ => None,
     }
 }
@@ -579,12 +649,5 @@ fn content(node: &Node) -> impl Iterator<Item = Operation> {
         node: id,
         tag: *tag,
     });
-    let comments = node.comments.comments.iter();
-    let comments = comments.map(move |c| Operation::AddComment {
-        node: id,
-        comment: c.text.clone(),
-        author: c.author.clone(),
-        response_to: c.response_to.unwrap_or(0),
-    });
-    name.chain(attributes).chain(tags).chain(comments)
+    name.chain(attributes).chain(tags)
 }

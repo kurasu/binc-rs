@@ -778,6 +778,8 @@ fn server_that_does_not_know_an_operation() {
         tx.apply(set_tag(node))
     });
     assert_eq!(result, (false, true));
+    let comment = edit(&|tx| tx.add_comment(ROOT, None, 1, "", "text").map(|_| ()));
+    assert_eq!(comment, (false, true));
     // Without an alias, it can store the operation as it is
     assert_eq!(edit(&|tx| tx.apply(set_tag(ROOT))), (true, false));
 
@@ -1241,7 +1243,10 @@ fn the_server_knows_the_names() {
         };
         let client = &mut setup.clients[i].0;
         client
-            .transact(*document, info, |tx| tx.add_node("", ROOT))
+            .transact(*document, info, |tx| {
+                tx.add_node("", ROOT)?;
+                tx.add_comment(ROOT, None, 1, "claimed", "text")
+            })
             .unwrap();
         let presence = Presence {
             name: "claimed".to_string(),
@@ -1261,6 +1266,11 @@ fn the_server_knows_the_names() {
     let long = "ä".repeat(200);
     let expected = [("claimed", "text"), ("Name of a", "text"), (&long, "text")];
     assert_eq!(authors.collect::<Vec<_>>(), expected);
+    let comments = stored.nodes.comments();
+    let comments: Vec<_> = comments
+        .map(|c| (c.author.as_str(), c.text.as_str()))
+        .collect();
+    assert_eq!(comments, expected);
     let people = setup.clients[0].0.people(documents[0]).unwrap();
     let names: Vec<_> = people.values().map(|p| p.name.clone()).collect();
     assert_eq!(names, ["Name of a".to_string(), "ä".repeat(128)]);

@@ -154,7 +154,7 @@ bool true | string issuer | string client id | string scopes | string audience
 - When the token expires, the server closes the connection with `Error` 2. The client gets a new token and connects
   again, as after any lost connection.
 - The server knows the name of somebody who has logged in, and uses it for [presence](#presence), and as the author of
-  every transaction in a `Submit`. The contents of `Create` stay as they are.
+  every transaction and every new comment (SP14) in a `Submit`. The contents of `Create` stay as they are.
 - A session belongs to one person. While there is a connection of the same session for somebody else, the server
   refuses a new one with `Error` 12. Clients don't send the changes of one person with the token of another.
 
@@ -186,7 +186,7 @@ user that its unsent changes don't belong there, instead of sending them.
 
 ## Submitting changes
 
-1. The client applies its own change at once, and queues it. New nodes and names get id aliases (SP5).
+1. The client applies its own change at once, and queues it. New nodes, names and comments get id aliases (SP5).
    Each transaction has a transaction id (SP1). For each node that is added or moved, the client also remembers
    its [place](#places).
 2. When no `Submit` is waiting for a reply, it sends everything in the queue as one, or as much as fits.

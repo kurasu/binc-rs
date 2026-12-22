@@ -491,6 +491,188 @@ fn an_edit_does_not_replace_one_that_undoes() {
     assert_eq!(names(&doc), [Some("a")]);
 }
 
+/// Something that this version doesn't know may be what a person wrote, as comments are for older versions (SP14)
+#[test]
+fn undo_keeps_unknown_operations() {
+    let (mut doc, ids) = document_with_root_children(1);
+    doc.transact(|tx| tx.set_name(ids[0], "a")).unwrap();
+    doc.append_operations(&from_hex("40 02 0102")).unwrap();
+    let saved = save(&doc);
+    doc.transact(|tx| tx.set_name(ids[0], "b")).unwrap();
+    doc.undo();
+    assert_eq!(save(&doc), saved);
+    doc.undo();
+    assert_eq!(names(&doc), [None]);
+    assert!(save(&doc).starts_with(&saved));
+    doc.redo();
+    assert_eq!(save(&doc), saved);
+}
+
+#[test]
+fn comments() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let node = ids[0];
+    let shown = |doc: &Document| -> Vec<String> {
+        let discussions = doc.nodes.discussions(node).into_iter();
+        discussions.map(|(_, c)| c.text.clone()).collect()
+    };
+    let add = |doc: &mut Document, parent, text: &str| {
+        let result = doc.transact(|tx| tx.add_comment(node, parent, 1, "ann", text));
+        result.unwrap()
+    };
+    let first = add(&mut doc, None, "Milk?");
+    doc.add_snapshot(TransactionInfo::default()).unwrap();
+    let answer = add(&mut doc, Some(first), "Oat");
+    doc.transact(|tx| tx.set_comment_text(answer, 2, "Oat milk"))
+        .unwrap();
+    doc.transact(|tx| tx.resolve_comment(first, true)).unwrap();
+    assert_eq!(shown(&doc), ["Milk?", "Oat milk"]);
+    assert_eq!(doc.nodes.comment(answer).unwrap().edited, 2);
+
+    // They don't change the nodes, and are only hidden while the node is gone
+    doc.transact(|tx| tx.remove_node(node)).unwrap();
+    assert_eq!(doc.nodes.comments().count(), 2);
+    assert!(!doc.nodes.exists(node));
+    doc.undo();
+    assert_eq!(shown(&doc), ["Milk?", "Oat milk"]);
+
+    // The first one is before the snapshot, so it is marked as removed instead
+    for _ in 0..4 {
+        doc.undo();
+    }
+    assert_eq!(shown(&doc), Vec::<String>::new());
+    assert!(doc.nodes.comment(first).unwrap().is_removed);
+    for _ in 0..4 {
+        doc.redo();
+    }
+    assert_eq!(shown(&doc), ["Milk?", "Oat milk"]);
+    assert!(doc.nodes.comment(first).unwrap().is_resolved);
+    let (loaded, problem) = load(&save(&doc));
+    assert_eq!((shown(&loaded), problem), (shown(&doc), None));
+
+    // An id is never used again, also when the comment is gone
+    doc.transact(|tx| tx.remove_comment(answer)).unwrap();
+    assert_eq!(add(&mut doc, None, "Bread").index(), 3);
+}
+
+#[test]
+fn invalid_comments() {
+    use binc::comments::CommentId;
+    use binc::error::InvalidOperation::*;
+    let (mut doc, ids) = document_with_root_children(2);
+    let id = CommentId::new;
+    let first = doc.transact(|tx| tx.add_comment(ids[0], None, 0, "", ""));
+    assert_eq!(first.unwrap(), id(1));
+    let add = |new: usize, node, parent: Option<usize>| Operation::AddComment {
+        id: id(new),
+        node,
+        parent: parent.map(id),
+        time: 0,
+        author: String::new(),
+        text: String::new(),
+    };
+    let missing = NodeId::new(9);
+    for (operation, reason) in [
+        (add(0, ids[0], None), CommentZero),
+        (add(1, ids[0], None), CommentExists(id(1))),
+        (add(1 << 31, ids[0], None), IdOutOfRange(1 << 31)),
+        (add(2, missing, None), NodeNotFound(missing)),
+        (add(2, ids[1], Some(1)), CommentParent(id(1))),
+        (add(2, ids[0], Some(2)), CommentParent(id(2))),
+        (add(2, ids[0], Some(3)), CommentParent(id(3))),
+        (
+            Operation::RemoveComment {
+                id: id(2),
+                is_removed: true,
+            },
+            CommentNotFound(id(2)),
+        ),
+    ] {
+        let before = save(&doc);
+        let result = doc.apply(operation);
+        assert!(matches!(result, Err(Error::Invalid(r)) if r == reason));
+        assert_eq!(save(&doc), before);
+    }
+    // Neither 0 nor 1
+    let (_, problem) = load(&file("5c 07 01 00 00 00 00 00 00 5a 02 01 02"));
+    assert!(matches!(
+        problem,
+        Some(Problem::Invalid {
+            revision: 2,
+            reason: Malformed(_)
+        })
+    ));
+}
+
+/// Undo in a shared document leaves alone what others wrote or changed
+#[test]
+fn undo_and_comments_of_others() {
+    let mut doc = Document::default();
+    doc.mark_synced();
+    let theirs = |doc: &mut Document, operation: Operation| {
+        let mut bytes = vec![];
+        operation.write(&mut bytes).unwrap();
+        doc.append_operations(&bytes).unwrap();
+    };
+    let node = doc.transact(|tx| tx.add_node("", ROOT)).unwrap();
+    let mine = doc.transact(|tx| tx.add_comment(node, None, 1, "ann", "Milk?"));
+    let mine = mine.unwrap();
+    let next = binc::comments::CommentId::new(mine.index() + 1);
+    let answer = Operation::AddComment {
+        id: next,
+        node,
+        parent: Some(mine),
+        time: 2,
+        author: "bob".to_string(),
+        text: "Oat".to_string(),
+    };
+    theirs(&mut doc, answer);
+    // The answer stays, and so does the node with it
+    doc.undo();
+    assert!(doc.nodes.comment(mine).unwrap().is_removed);
+    assert_eq!(doc.nodes.discussions(node).len(), 2);
+    doc.undo();
+    assert!(doc.nodes.exists(node));
+    doc.redo();
+    assert!(!doc.nodes.comment(mine).unwrap().is_removed);
+
+    // A text that somebody else has changed
+    doc.transact(|tx| tx.set_comment_text(mine, 3, "mine"))
+        .unwrap();
+    let text = "theirs".to_string();
+    let set = Operation::SetCommentText {
+        id: mine,
+        time: 4,
+        text,
+    };
+    theirs(&mut doc, set);
+    doc.undo();
+    doc.undo();
+    let comment = doc.nodes.comment(mine).unwrap();
+    assert_eq!(
+        (comment.text.as_str(), comment.is_removed),
+        ("theirs", false)
+    );
+
+    // Also while the comment was removed
+    let id = doc.transact(|tx| tx.add_comment(node, None, 1, "ann", "Tea?"));
+    let id = id.unwrap();
+    doc.undo();
+    let text = "theirs".to_string();
+    theirs(&mut doc, Operation::SetCommentText { id, time: 5, text });
+    doc.redo();
+    assert!(!doc.nodes.comment(id).unwrap().is_removed);
+    doc.undo();
+    assert!(!doc.nodes.comment(id).unwrap().is_removed);
+
+    // A node with comments can be removed, and undo and redo go through the same states
+    doc.transact(|tx| tx.remove_node(node)).unwrap();
+    doc.undo();
+    assert!(doc.nodes.exists(node));
+    doc.redo();
+    assert!(!doc.nodes.exists(node));
+}
+
 #[test]
 fn a_snapshot_in_a_transaction() {
     let info = TransactionInfo::default();

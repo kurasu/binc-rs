@@ -162,7 +162,7 @@ ops, which keeps SP2 off the critical path. Inverses replace the clone later, as
 **D8. Undo is per user and conditional.** Undo applies the inverse of the user's own last
 transaction at head. It skips any field whose current value is no longer what that
 transaction set, so it never overwrites someone else's later change. Moves are undone relative to a
-sibling, not to a stored index. Comments can't be undone until they have ids (SP2). Undo never rewrites history. Unshared local files can be compacted on
+sibling, not to a stored index. Undo marks a comment as removed (SP14). Undo never rewrites history. Unshared local files can be compacted on
 save.
 
 **D9. One app-facing API: `Repo` and `DocHandle`** (crate `binc-repo`). This is the heart of the
@@ -259,31 +259,29 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **4. Protocol and sync engine** | `binc-protocol`; the sans-IO engine (D2, D3, D7); deterministic simulator: seeded, simulated clock, latency, reordering, disconnects, conflicting edits, name races, lost replies. **Done 2026-12-21,** not used by the apps and the server yet. | 10k seeded runs with 8 clients converge to the server's state; every failure reproduces from its seed. |
 | **5. `binc-repo`, local backend** | `Repo`/`DocHandle` over files; port the explorer and the example apps to it, with no direct `Document` use. **Done 2026-12-21.** | All three apps run on the repo API only. |
 | **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
-| **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** except for comments with ids, which are phase 11. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
+| **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** and comments with ids in phase 11. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 | **8. Images, binary data and arrays** | [SP10](spec-proposals/sp10-binary-and-arrays.md): the values and operations, undo of ranges, a rule for old positions in the live sync protocol, memory that is shared between snapshots, test files, the Python reader, pictures and tables in the explorer. **Done 2026-12-22.** | The simulator converges with overlapping updates and splices; painting on a 4K image stays fluent, measured. |
 | **9. Throughput** | Profile the format and the protocol with large documents (many small operations, long histories, large arrays, large uploads), on one core and on several: reading, writing, replaying, validating, hashing, compressing, and catching up over the network. Find everything where the **design** and not the code sets the limit, starting with the hash chain of SP4, and propose changes (D12). Before v2 is published, because it gets hard to change afterwards. **Done 2026-12-22,** see [Throughput](throughput.md). The hash was the only design limit worth changing, and was changed on the same day ([SP12](spec-proposals/sp12-checkpoints.md)). | A benchmark that anyone can run, with its results in the documentation. For every serial step that remains, it is written down what it costs and why it stays. |
 | **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
-| **11. Comments** | A proposal for the format, and then all of [the section below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. Doesn't depend on phase 10. | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
+| **11. Comments** | [SP14](spec-proposals/sp14-comments.md), see [below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. **Done 2026-12-22,** except for compaction, which is phase 10. | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
 
 ### Comments
 
-Planned on 2026-12-22. Nothing here is decided except where it says so.
+Planned and built on 2026-12-22.
 
-**Today.** binc-rs reads comments from old files (operation 49) and doesn't write them. They have no ids, so nothing can remove or change one, an answer
-points at a position in a list, and undo stops at them if there is a snapshot after them. The history mentions them, but no application shows their text.
+**Before,** binc-rs read comments from old files (operation 49) and didn't write them. They had no ids, so nothing could remove or change one, an answer
+pointed at a position in a list, and undo stopped at them if there was a snapshot after them. No application showed their text.
 
 **Decided**
-- Comments get ids, counted like those of nodes, and a new `Add Comment` and `Remove Comment` ([SP2](spec-proposals/sp2-reversible-operations.md)). They have ids from
+- Comments have ids, counted like those of nodes, and are in one list next to the nodes. An answer has a parent. The four operations have ids from
   163 to 166, so older programs can skip them, and undo never removes operations that a program doesn't know.
 - They are operations of their own, and part of the format. The alternative was ordinary nodes with a type such as `binc.comment`, which would need nothing new in the
   format. But those would be among the children of a node, where every application has to filter them out, and they would change the indexes.
-- Old comments (operation 49) don't matter, because no files with them are in use. The new operations replace 49, which isn't read any more then, and nothing is
-  converted. Its id can be used again. Until then, the code stays as it is.
+- Old comments (operation 49) don't matter, because no files with them are in use. Operation 49 isn't read any more, and nothing was
+  converted. Its id can be used again.
 
-**To be decided by the spec owner:** question 2 in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
-
-**Work, in this order**
-1. The proposal. **Draft written on 2026-12-22.**
+**Work.** All of it is done, except the last one, which belongs to phase 10.
+1. The proposal.
 2. Library: operation 49 goes, comments by id next to the nodes, undo that never removes unknown operations, validation, `Transaction` methods, steps for undo, and differences for the history.
 3. Protocol: aliases for the ids of new comments, the author set by the server, and comments in the simulator.
 4. Conformance suite: comments in the `.tree` format, test files, exchanges, and both Python readers.
@@ -350,9 +348,8 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
-- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
-  and unsigned 24-bit integers are only read. Signed ones are in SP10.
-- **Comments.** Question 2 in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
+- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, and
+  unsigned 24-bit integers are only read. Signed ones are in SP10.
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

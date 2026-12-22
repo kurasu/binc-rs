@@ -75,11 +75,17 @@ class Reader:
         return number({253: 3, 254: 4, 255: 8}[first])
 
     def id(self):
-        """The id of a node, type, attribute or tag"""
+        """The id of a node, type, attribute, tag or comment"""
         value = self.varint()
         if value >= FIRST_ALIAS:
             raise Invalid("the id is an alias")
         return value
+
+    def flag(self):
+        value = self.bytes(1)[0]
+        if value > 1:
+            raise Invalid("neither 0 nor 1")
+        return value == 1
 
     def string(self):
         return self.bytes(self.varint()).decode("utf-8")
@@ -233,18 +239,48 @@ class Node:
         self.children = []
 
 
+class Comment:
+    def __init__(self, r, nodes, comments):
+        self.id, self.node, self.parent = r.id(), r.id(), r.id()
+        self.time, self.author, self.text = r.varint(), r.string(), r.string()
+        self.edited = 0
+        self.resolved = self.removed = False
+        if self.id == 0 or self.id in comments:
+            raise Invalid("not the id for a new comment")
+        if self.node not in nodes:
+            raise Invalid("the node doesn't exist")
+        if self.parent:
+            parent = comments.get(self.parent)
+            if not parent or parent.id > self.id or parent.node != self.node:
+                raise Invalid("not an earlier comment on the same node")
+
+    def __str__(self):
+        parent = f" parent {self.parent}" if self.parent else ""
+        time = f" time {self.time}" if self.time else ""
+        edited = f" edited {self.edited}" if self.edited else ""
+        flags = " resolved" * self.resolved + " removed" * self.removed
+        content = f"author {quote(self.author)} text {quote(self.text)}"
+        return f"comment {self.id} node {self.node}{parent}{time} {content}{edited}{flags}"
+
+
 class Document:
     def __init__(self):
         self.nodes = {0: Node(None)}
         self.types = {}
         self.attributes = {}
         self.tags = {}
+        self.comments = {}
         self.complete = True
 
     def node(self, node_id):
         if node_id not in self.nodes:
             raise Invalid("the node doesn't exist")
         return self.nodes[node_id]
+
+    def comment(self, comment_id):
+        if comment_id not in self.comments:
+            raise Invalid("the comment doesn't exist")
+        return self.comments[comment_id]
 
     def insert(self, node_id, parent, index):
         siblings = self.node(parent).children
@@ -346,6 +382,19 @@ class Document:
             if not isinstance(array, Array):
                 raise Invalid("the attribute is not an array")
             array.update(r) if operation == 83 else array.splice(r)
+        elif operation == 163:  # Add Comment (SP14)
+            comment = Comment(r, self.nodes, self.comments)
+            self.comments[comment.id] = comment
+        elif operation == 164:  # Set Comment Text (SP14)
+            comment_id, time, text = r.id(), r.varint(), r.string()
+            comment = self.comment(comment_id)
+            comment.edited, comment.text = time, text
+        elif operation == 165:  # Resolve Comment (SP14)
+            comment_id, resolved = r.id(), r.flag()
+            self.comment(comment_id).resolved = resolved
+        elif operation == 166:  # Remove Comment (SP14)
+            comment_id, removed = r.id(), r.flag()
+            self.comment(comment_id).removed = removed
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 
@@ -461,6 +510,8 @@ class File:
             for tag in sorted(node.tags):
                 yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]
+        for _, comment in sorted(d.comments.items()):
+            yield str(comment)
 
 
 def describe(data):

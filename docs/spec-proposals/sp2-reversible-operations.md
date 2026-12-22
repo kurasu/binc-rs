@@ -1,7 +1,7 @@
 # SP2: Operations that can be reversed
 
 Status: **accepted** 2026-12-22, not yet in the specification. Format change: new operations. `Remove Attribute` and
-tags as a set are in binc-rs. Ids for comments wait until comments are proposed for the format.
+tags as a set are in binc-rs. Comments with ids are in [SP14](sp14-comments.md), which replaces the outline below.
 
 ## Problem
 
@@ -46,6 +46,8 @@ a tag or it doesn't: setting one that it has changes nothing. The order has no m
 
 ### Comments have ids
 
+This was the outline. [SP14](sp14-comments.md) has what was decided: other ids, and an operation that marks a comment as removed.
+
 Comments are an extension as well (id 49). For the format:
 
 - Each comment has an id, counted like node ids: from 1, over the whole document, and never used for another
@@ -56,7 +58,7 @@ Comments are an extension as well (id 49). For the format:
 - In the live sync protocol, new comments have aliases like nodes do.
 
 The new `Add Comment` has another layout than today's, so it needs an id of its own. Suggested: 50 for `Add Comment`
-and 51 for `Remove Comment`. binc-rs would stop reading 49, because no files with it are in use (decided on 2026-12-22).
+and 51 for `Remove Comment`. binc-rs has stopped reading 49, because no files with it are in use (decided on 2026-12-22).
 
 ## Compatibility
 
@@ -73,7 +75,7 @@ and 51 for `Remove Comment`. binc-rs would stop reading 49, because no files wit
 2. **Tags as a set.** Accepted.
 3. **Comments with ids.** Accepted, for when comments themselves are proposed. The spec owner decided on 2026-12-22 that they
    belong to the format, as operations of their own. The [roadmap](../roadmap.md#comments) has the plan, and
-   [SP14](sp14-comments.md) is the draft. It suggests other ids, and an operation that marks a comment as removed.
+   [SP14](sp14-comments.md) the result.
 
 ## Alternative considered
 

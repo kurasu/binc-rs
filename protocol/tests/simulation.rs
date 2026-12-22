@@ -9,6 +9,7 @@
 
 use binc::array::Array;
 use binc::attributes::AttributeValue;
+use binc::comments::Comment;
 use binc::document::Document;
 use binc::error::Error;
 use binc::node_id::NodeId;
@@ -204,6 +205,7 @@ struct Statistics {
     operations: u64,
     checkpoints: u64,
     snapshots: u64,
+    comments: u64,
 }
 
 struct Simulation {
@@ -241,7 +243,10 @@ fn view(nodes: &NodeStore) -> String {
                 (nodes.attribute_names.get(a.key), value)
             })
             .collect();
-        let comments = &node.comments.comments;
+        let comments = nodes.discussions(node.id).into_iter();
+        let comments: Vec<_> = comments
+            .map(|(depth, c)| (depth, &c.author, &c.text, c.is_resolved, c.is_removed))
+            .collect();
         let name = &node.name;
         writeln!(
             out,
@@ -322,6 +327,16 @@ fn author(value: &str) -> Option<usize> {
 /// Undo must not change what others have set, nor remove a node where they have set something
 fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
     let is_own = |value: &str| author(value).is_none_or(|author| author == client);
+    for comment in before.comments().filter(|c| !c.is_removed) {
+        let text = &comment.text;
+        let new = after.comment(comment.id).expect("it stays in the list");
+        if new.is_removed || new.text != *text {
+            assert!(
+                is_own(text),
+                "client {client} at {now} undoes comment {text}"
+            );
+        }
+    }
     for node in before.nodes() {
         let new = after.get(node.id);
         if let Some(name) = &node.name
@@ -346,14 +361,46 @@ fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
     }
 }
 
+fn edit_comment(
+    tx: &mut Transaction,
+    random: &mut Random,
+    client: usize,
+    node: NodeId,
+) -> Result<(), Error> {
+    let ids = |comments: &mut dyn Iterator<Item = &Comment>| -> Vec<_> {
+        comments.map(|c| c.id).collect()
+    };
+    let text = format!("{client}/{}", random.below(1000));
+    let all = ids(&mut tx.nodes().comments());
+    if all.is_empty() || random.chance(40) {
+        let on_node = ids(&mut tx.nodes().comments_on(node));
+        let is_answer = !on_node.is_empty() && random.chance(70);
+        let parent = is_answer.then(|| random.pick(&on_node));
+        // The same as the server sets if people log in
+        tx.add_comment(node, parent, 1, &client.to_string(), &text)?;
+        return Ok(());
+    }
+    let comment = random.pick(&all);
+    match random.below(4) {
+        0 => tx.remove_comment(comment),
+        1 => tx.resolve_comment(comment, random.chance(50)),
+        _ => tx.set_comment_text(comment, 2, &text),
+    }
+}
+
 fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), Error> {
     let nodes: Vec<NodeId> = tx.nodes().nodes().map(|n| n.id).collect();
     let node = random.pick(&nodes);
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
-    match random.below(24) {
-        20.. => {
+    match random.below(28) {
+        24.. => {
+            // Mostly on the same one, so that several people answer
+            let node = if random.chance(60) { nodes[0] } else { node };
+            edit_comment(tx, random, client, node)
+        }
+        20..=23 => {
             // Mostly the same one, so that several people edit it
             let node = if random.chance(80) { nodes[0] } else { node };
             edit_array(tx, random, node)
@@ -967,6 +1014,12 @@ impl Simulation {
             let is_snapshot = |o: &&Operation| matches!(o, Operation::Snapshot { .. });
             let operations = stored.journal.operations().iter();
             statistics.snapshots += operations.filter(is_snapshot).count() as u64;
+            statistics.comments += stored.nodes.comments().count() as u64;
+            for operation in stored.journal.operations() {
+                if let Operation::AddComment { author, text, .. } = operation {
+                    assert!(text.starts_with(&format!("{author}/")));
+                }
+            }
             let mut ids = vec![];
             let mut authors = BTreeMap::new();
             for operation in stored.journal.operations() {
@@ -1037,6 +1090,7 @@ fn clients_converge() {
                             total.operations += s.operations;
                             total.checkpoints += s.checkpoints;
                             total.snapshots += s.snapshots;
+                            total.comments += s.comments;
                         }
                         Err(_) => failed.lock().unwrap().push(seed),
                     }
@@ -1046,13 +1100,14 @@ fn clients_converge() {
     });
     let total = total.into_inner().unwrap();
     println!(
-        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints, {} snapshots",
+        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints, {} snapshots, {} comments",
         total.made,
         total.rejected,
         total.connections,
         total.operations,
         total.checkpoints,
-        total.snapshots
+        total.snapshots,
+        total.comments
     );
     let mut failed = failed.into_inner().unwrap();
     failed.sort();

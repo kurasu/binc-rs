@@ -38,7 +38,7 @@ fn data(bytes: &[u8]) -> String {
     }
 }
 
-/// The names and nodes of a document
+/// The names, nodes and comments of a document
 pub fn dump_tree(nodes: &NodeStore) -> String {
     let mut out = String::new();
     let mut names = |kind: &str, dictionary: &NameDictionary| {
@@ -90,6 +90,28 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
             let _ = writeln!(out, "{indent} tag {tag}");
         }
         next.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
+    }
+
+    for comment in nodes.comments() {
+        let _ = write!(out, "comment {} node {}", comment.id, comment.node);
+        if let Some(parent) = comment.parent {
+            let _ = write!(out, " parent {parent}");
+        }
+        if comment.time != 0 {
+            let _ = write!(out, " time {}", comment.time);
+        }
+        let (author, text) = (quote(&comment.author), quote(&comment.text));
+        let _ = write!(out, " author {author} text {text}");
+        if comment.edited != 0 {
+            let _ = write!(out, " edited {}", comment.edited);
+        }
+        if comment.is_resolved {
+            out.push_str(" resolved");
+        }
+        if comment.is_removed {
+            out.push_str(" removed");
+        }
+        out.push('\n');
     }
     out
 }

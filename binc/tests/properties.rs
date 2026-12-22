@@ -3,6 +3,7 @@
 use binc::alias::AliasMap;
 use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::{AttributeValue, Image};
+use binc::comments::CommentId;
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::Journal;
@@ -114,6 +115,42 @@ fn info() -> impl Strategy<Value = TransactionInfo> {
     })
 }
 
+/// Edits of comments (SP14). An id for a parent that is 0 means that there is none.
+fn comment_edit(
+    id: impl Strategy<Value = usize> + 'static,
+    node: impl Strategy<Value = NodeId> + 'static,
+) -> impl Strategy<Value = Operation> {
+    let text = any::<String>;
+    let id = id.boxed();
+    let comment = id.clone().prop_map(CommentId::new).boxed();
+    let parent = id.prop_map(|id| (id != 0).then_some(CommentId::new(id)));
+    let add = (comment.clone(), node, parent, any::<u64>(), text(), text());
+    let add = add.prop_map(
+        |(id, node, parent, time, author, text)| Operation::AddComment {
+            id,
+            node,
+            parent,
+            time,
+            author,
+            text,
+        },
+    );
+    let set = (comment.clone(), any::<u64>(), text())
+        .prop_map(|(id, time, text)| Operation::SetCommentText { id, time, text });
+    let flags =
+        (comment, any::<bool>(), any::<bool>()).prop_map(|(id, flag, is_remove)| match is_remove {
+            true => Operation::RemoveComment {
+                id,
+                is_removed: flag,
+            },
+            false => Operation::ResolveComment {
+                id,
+                is_resolved: flag,
+            },
+        });
+    prop_oneof![add, set, flags]
+}
+
 /// Any operation that can be encoded, whether or not it makes sense in a document.
 fn operation() -> impl Strategy<Value = Operation> {
     let text = any::<String>;
@@ -153,14 +190,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         info().prop_map(|info| Operation::Snapshot { info }),
         any::<[u8; 32]>().prop_map(|hash| Operation::Checkpoint { hash }),
         (number(), info()).prop_map(|(count, info)| Operation::Transaction { count, info }),
-        (node_id(), text(), text(), number()).prop_map(|(node, comment, author, response_to)| {
-            Operation::AddComment {
-                node,
-                comment,
-                author,
-                response_to,
-            }
-        }),
+        comment_edit(number(), node_id()),
         array_edit(),
         // Ids from 0x1000 are not assigned to any operation
         (0x1000..u64::from(u32::MAX), vec(any::<u8>(), 0..64))
@@ -196,6 +226,7 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
+        5 => comment_edit(0..5usize, node()),
         1 => operation(),
     ]
 }
@@ -226,6 +257,11 @@ fn fit(mut operation: Operation, doc: &Document) -> Operation {
             *index_in_new_parent %= count(*new_parent).max(1);
         }
         Operation::RemoveNode { id } => pick(id),
+        Operation::AddComment { id, node, .. } => {
+            let last = doc.nodes.comments().next_back();
+            *id = CommentId::new(last.map_or(0, |c| c.id.index()) + 1);
+            pick(node);
+        }
         Operation::SetName { node, .. }
         | Operation::SetType { node, .. }
         | Operation::SetAttribute { node, .. }
@@ -314,8 +350,8 @@ fn dump(doc: &Document) -> String {
         let mut tags = n.tags.clone();
         tags.sort();
         out.push_str(&format!(
-            "{:depth$}{} {:?} {:?} {:?} {:?} {:?}\n",
-            "", n.id, n.type_id, n.name, attributes, tags, n.comments
+            "{:depth$}{} {:?} {:?} {:?} {:?}\n",
+            "", n.id, n.type_id, n.name, attributes, tags
         ));
         for child in &n.children {
             assert_eq!(doc.nodes.get(*child).unwrap().parent, Some(id));
@@ -328,7 +364,46 @@ fn dump(doc: &Document) -> String {
         doc.nodes.type_names, doc.nodes.attribute_names, doc.nodes.tag_names
     );
     dump_node(doc, NodeId::ROOT_NODE, 0, &mut out);
+    for comment in doc.nodes.comments() {
+        out.push_str(&format!("{comment:?}\n"));
+    }
     out
+}
+
+/// Without what stays after undo: names, and comments that are marked as removed
+fn state(doc: &Document) -> String {
+    let dump = dump(doc);
+    let lines = dump
+        .lines()
+        .skip(1)
+        .filter(|l| !l.contains("is_removed: true"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Give comments that are added an id that was never used, and the others one that exists. Returns false if the
+/// operation is about a comment that doesn't exist in this document. `new` has those from the same transaction.
+fn fit_comment(
+    operation: &mut Operation,
+    doc: &Document,
+    last: &mut usize,
+    new: &mut Vec<CommentId>,
+) -> bool {
+    let exists = |id: &CommentId| doc.nodes.comment(*id).is_some() || new.contains(id);
+    match operation {
+        Operation::AddComment { id, parent, .. } => {
+            if !parent.iter().all(exists) {
+                return false;
+            }
+            *last += 1;
+            *id = CommentId::new(*last);
+            new.push(*id);
+            true
+        }
+        Operation::SetCommentText { id, .. }
+        | Operation::ResolveComment { id, .. }
+        | Operation::RemoveComment { id, .. } => exists(id),
+        _ => true,
+    }
 }
 
 proptest! {
@@ -450,7 +525,6 @@ proptest! {
     /// without snapshots
     #[test]
     fn snapshots_stay(edits in vec(edit(), 0..60)) {
-        let state = |doc: &Document| dump(doc).split_once('\n').unwrap().1.to_string();
         // Skip what has no visible effect
         let step = |doc: &mut Document, is_undo: bool| {
             let before = state(doc);
@@ -464,7 +538,20 @@ proptest! {
         let mut doc = Document::default();
         let mut other = Document::default();
         let mut kept = vec![];
-        for edit in edits {
+        // In the document with snapshots, comments still exist after undo, so their ids are never used again here
+        let mut last = 0;
+        for mut edit in edits {
+            let mut new = vec![];
+            let is_possible = match &mut edit {
+                Edit::Apply(o) => fit_comment(o, &other, &mut last, &mut new),
+                Edit::Transact { operations, .. } => {
+                    operations.iter_mut().all(|o| fit_comment(o, &other, &mut last, &mut new))
+                }
+                _ => true,
+            };
+            if !is_possible {
+                continue;
+            }
             match edit {
                 Edit::Apply(o) if is_name(&o) => {}
                 Edit::Transact { operations, .. } if operations.iter().any(is_name) => {}
@@ -554,22 +641,13 @@ proptest! {
         start in vec(likely_operation(), 0..15),
         edits in vec((edit(), any::<bool>()), 0..25),
     ) {
-        let state = |doc: &Document| dump(doc).split_once('\n').unwrap().1.to_string();
         let mut doc = Document::default();
         for operation in start {
             let _ = doc.apply(operation);
         }
         doc.mark_synced();
         let first = state(&doc);
-        let mut can_undo_all = true;
         for (edit, sync) in edits {
-            let is_comment = |o: &Operation| matches!(o, Operation::AddComment { .. })
-                || matches!(o, Operation::SetAttribute { node, .. } if node.is_root());
-            can_undo_all &= match &edit {
-                Edit::Apply(o) => !is_comment(o),
-                Edit::Transact { operations, .. } => !operations.iter().any(is_comment),
-                _ => true,
-            };
             apply_edit(&mut doc, edit);
             if sync {
                 doc.mark_synced();
@@ -588,15 +666,13 @@ proptest! {
                 states.push(state(&doc));
             }
         }
-        if can_undo_all {
-            prop_assert_eq!(&states[states.len() - 1], &first);
-            states.reverse();
-            for expected in &states[1..] {
-                doc.redo();
-                prop_assert_eq!(&state(&doc), expected);
-            }
-            prop_assert!(!doc.can_redo());
+        prop_assert_eq!(&states[states.len() - 1], &first);
+        states.reverse();
+        for expected in &states[1..] {
+            doc.redo();
+            prop_assert_eq!(&state(&doc), expected);
         }
+        prop_assert!(!doc.can_redo());
         let bytes = save(&doc);
         prop_assert_eq!(dump(&Document::read(&mut bytes.as_slice()).unwrap()), dump(&doc));
     }
@@ -647,9 +723,11 @@ proptest! {
         for operation in operations {
             let mut operation = fit(operation, &copy);
             if copy.apply(operation.clone()).is_ok() {
-                // New nodes need an alias, but later operations can already use the real id
-                if let Operation::AddNode { id, .. } = &mut operation {
-                    *id = NodeId::new(FIRST_ALIAS + id.index());
+                // New things need an alias, but later operations can already use the real id
+                match &mut operation {
+                    Operation::AddNode { id, .. } => *id = NodeId::new(FIRST_ALIAS + id.index()),
+                    Operation::AddComment { id, .. } => *id = CommentId::new(FIRST_ALIAS + id.index()),
+                    _ => {}
                 }
                 possible.push(operation);
             }

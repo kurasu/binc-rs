@@ -1,13 +1,15 @@
 use crate::alias::{IdKind, defined_name};
 use crate::array::{Array, Data, Splice};
 use crate::attributes::AttributeValue;
+use crate::comments::{Comment, CommentId};
 use crate::error::{Error, InvalidOperation};
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
 use crate::reverse::{
-    Before, Position, Step, changed_node, has_same_content, is_same_value, is_still_set, reverse,
+    Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
+    is_still_set, reverse,
 };
 use std::collections::BTreeMap;
 
@@ -38,7 +40,7 @@ impl Recording {
     /// Remember what the content of an added node is, which is final now
     fn finish_node(&mut self, id: NodeId, nodes: &NodeStore) {
         if let Some(index) = self.added.remove(&id)
-            && let Some(Step::Remove { node, .. }) = self
+            && let Some(Step::Remove { node, comments, .. }) = self
                 .steps
                 .as_mut()
                 .and_then(|steps| steps.get_mut(index))
@@ -46,6 +48,7 @@ impl Recording {
             && let Some(now) = nodes.get(id)
         {
             *node = now.clone();
+            *comments = comments_on(nodes, id);
         }
     }
 }
@@ -179,13 +182,21 @@ impl<'a> Transaction<'a> {
                 };
                 self.apply_at(operation, id, &to)
             }
-            Step::Remove { node, parent } => {
+            Step::Remove {
+                node,
+                comments,
+                parent,
+            } => {
                 let id = self.nodes.resolve(node.id);
                 let now = self.nodes.get(id);
                 let now = now.ok_or(InvalidOperation::NodeNotFound(id))?;
                 let is_unchanged = now.children.is_empty()
                     && now.parent == Some(self.nodes.resolve(parent))
-                    && has_same_content(&node, now, self.nodes);
+                    && has_same_content(&node, now, self.nodes)
+                    && comments_on(self.nodes, id).iter().all(|now| {
+                        let mut before = comments.iter();
+                        before.any(|id| self.nodes.resolve_comment(*id) == *now)
+                    });
                 if is_unchanged {
                     self.apply_edit(Operation::RemoveNode { id })?;
                 }
@@ -202,6 +213,34 @@ impl<'a> Transaction<'a> {
                     self.apply_at(first, id, &position)?;
                 }
                 operations.try_for_each(|operation| self.apply_edit(operation))
+            }
+            Step::SetCommentText { id, to, from } => {
+                let now = self.comment(id)?;
+                if (now.edited, &now.text) != (from.0, &from.1) {
+                    return Ok(());
+                }
+                let (time, text) = to;
+                self.apply_edit(Operation::SetCommentText { id, time, text })
+            }
+            Step::ResolveComment { id, is_resolved } => self.resolve_comment(id, is_resolved),
+            Step::RemoveComment {
+                id,
+                is_removed,
+                text,
+            } => {
+                let now = self.comment(id)?;
+                if now.is_removed == is_removed || (is_removed && now.text != text) {
+                    return Ok(());
+                }
+                self.apply_edit(Operation::RemoveComment { id, is_removed })?;
+                // Others can change the text of a removed comment, which must not be removed with it later
+                if let Some(recording) = &mut self.recording
+                    && let Some(steps) = recording.steps.as_mut().and_then(|s| s.last_mut())
+                    && let [Step::RemoveComment { text: original, .. }] = steps.as_mut_slice()
+                {
+                    *original = text;
+                }
+                Ok(())
             }
         }
     }
@@ -437,6 +476,62 @@ impl<'a> Transaction<'a> {
     pub fn remove_tag(&mut self, node: NodeId, tag: &str) -> Result<()> {
         let tag = self.tag_id(tag)?;
         self.apply(Operation::RemoveTag { node, tag })
+    }
+
+    fn comment(&self, id: CommentId) -> Result<&Comment> {
+        let comment = self.nodes.comment(id);
+        Ok(comment.ok_or(InvalidOperation::CommentNotFound(id))?)
+    }
+
+    /// Add a comment to a node, or to the root for the document as a whole. With a parent, it is an answer to that
+    /// one, which has to be on the same node. The time is in milliseconds since 1970-01-01 UTC. If somebody has logged
+    /// in to a server, that sets the author.
+    pub fn add_comment(
+        &mut self,
+        node: NodeId,
+        parent: Option<CommentId>,
+        time: u64,
+        author: &str,
+        text: &str,
+    ) -> Result<CommentId> {
+        let id = CommentId::new(self.nodes.next_id(IdKind::Comment));
+        self.apply(Operation::AddComment {
+            id,
+            node,
+            parent,
+            time,
+            author: author.to_string(),
+            text: text.to_string(),
+        })?;
+        Ok(id)
+    }
+
+    /// Change the text of a comment. Applications should only offer this for comments of the user.
+    pub fn set_comment_text(&mut self, id: CommentId, time: u64, text: &str) -> Result<()> {
+        if self.comment(id)?.text == text {
+            return Ok(());
+        }
+        let text = text.to_string();
+        self.apply(Operation::SetCommentText { id, time, text })
+    }
+
+    /// Mark a comment as settled, together with the answers below it, or open it again
+    pub fn resolve_comment(&mut self, id: CommentId, is_resolved: bool) -> Result<()> {
+        if self.comment(id)?.is_resolved == is_resolved {
+            return Ok(());
+        }
+        self.apply(Operation::ResolveComment { id, is_resolved })
+    }
+
+    /// Remove a comment. Answers to it stay.
+    pub fn remove_comment(&mut self, id: CommentId) -> Result<()> {
+        if self.comment(id)?.is_removed {
+            return Ok(());
+        }
+        self.apply(Operation::RemoveComment {
+            id,
+            is_removed: true,
+        })
     }
 
     /// The id of a type, which is defined if needed. An empty name is the undefined type.

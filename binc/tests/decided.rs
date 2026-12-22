@@ -6,13 +6,14 @@ use binc::attributes::AttributeValue::{
     self, Bool, F32, F64, I8, I16, I24, I32, I64, String, U8, U16, U32, U64, Uuid,
 };
 use binc::attributes::{I24Ext, Image};
+use binc::comments::CommentId;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 
 /// Ids that are read from old files, but are not part of the format
-const ONLY_READ: [u64; 2] = [49, 69];
+const ONLY_READ: [u64; 1] = [69];
 
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
@@ -72,7 +73,47 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             data: Data::pack(&Array::new(&[2], &[11u8, 12]).unwrap()),
         },
     };
+    // The examples in SP14
+    let (first, second) = (CommentId::new(1), CommentId::new(2));
+    let comment = |id, parent, author: &str, text: &str| Operation::AddComment {
+        id,
+        node,
+        parent,
+        time: 1_767_225_600_000,
+        author: author.to_string(),
+        text: text.to_string(),
+    };
+    let set_text = Operation::SetCommentText {
+        id: second,
+        time: 1_767_225_600_000,
+        text: "Oat milk".to_string(),
+    };
+    let resolve = Operation::ResolveComment {
+        id: first,
+        is_resolved: true,
+    };
+    let remove = Operation::RemoveComment {
+        id: second,
+        is_removed: true,
+    };
     vec![
+        (
+            163,
+            comment(first, None, "ann", "Milk?"),
+            "5c 16 01 01 00 ff 00 00 01 9b 76 da a8 00 03 61 6e 6e 05 4d 69 6c 6b 3f",
+        ),
+        (
+            163,
+            comment(second, Some(first), "bob", "Oat"),
+            "5c 14 02 01 01 ff 00 00 01 9b 76 da a8 00 03 62 6f 62 03 4f 61 74",
+        ),
+        (
+            164,
+            set_text,
+            "5b 13 02 ff 00 00 01 9b 76 da a8 00 08 4f 61 74 20 6d 69 6c 6b",
+        ),
+        (165, resolve, "5a 02 01 01"),
+        (166, remove, "59 02 02 01"),
         (1, add, "fe 05 01 02 cd 60 04"),
         (2, Operation::RemoveNode { id: node }, "fd 01 01"),
         (3, move_node, "fc 05 01 ed 02 5c 03"),
@@ -218,9 +259,8 @@ fn every_operation_is_decided_or_only_read() {
     assert_eq!(Operation::known_ids().collect::<Vec<_>>(), expected);
 }
 
-/// A node with a comment and an unsigned 24-bit integer, as binc-rs wrote them before
-const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ce 06 01 02 68 69 00 00 \
-                   ba 06 01 01 03 00 00 07";
+/// A node with an unsigned 24-bit integer, as binc-rs wrote it before
+const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ba 06 01 01 03 00 00 07";
 
 #[test]
 fn old_operations_are_only_read() {
@@ -229,27 +269,24 @@ fn old_operations_are_only_read() {
     let mut doc = Document::read(&mut old.as_slice()).unwrap();
     let count = |doc: &Document| {
         let node = doc.nodes.get(node).unwrap();
-        (node.comments.comments.len(), node.attributes.len())
+        node.attributes.len()
     };
-    assert_eq!(count(&doc), (1, 1));
+    assert_eq!(count(&doc), 1);
 
-    let operations = doc.journal.operations()[1..3].to_vec();
-    for operation in operations {
-        let result = doc.apply(operation);
-        assert!(matches!(
-            result,
-            Err(Error::Invalid(InvalidOperation::OnlyRead))
-        ));
-    }
+    let operation = doc.journal.operations()[1].clone();
+    assert!(matches!(
+        doc.apply(operation),
+        Err(Error::Invalid(InvalidOperation::OnlyRead))
+    ));
     let mut bytes = vec![];
     doc.write(&mut bytes).unwrap();
     assert_eq!(bytes, old);
 
-    // Undo gives them back
+    // Undo gives it back
     doc.mark_synced();
     doc.transact(|tx| tx.remove_node(node)).unwrap();
     doc.undo();
-    assert_eq!(count(&doc), (1, 1));
+    assert_eq!(count(&doc), 1);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use crate::app::{Application, GuiAction, person_color, person_name};
+use crate::comments::show_comment_count;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
@@ -86,6 +87,7 @@ impl NodeTree {
                             |ui| {
                                 ui.label(icon);
                                 ui.label(node_name);
+                                show_comment_count(ui, app, node_id);
                                 show_people(ui, app, node_id);
                             },
                         );

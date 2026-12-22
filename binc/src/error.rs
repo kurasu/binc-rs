@@ -1,3 +1,4 @@
+use crate::comments::CommentId;
 use crate::node_id::NodeId;
 use std::fmt::{Display, Formatter};
 use std::io;
@@ -21,6 +22,14 @@ pub enum InvalidOperation {
     UndefinedTypeName,
     /// Another id in the same dictionary has this name
     DuplicateName { name: String, id: usize },
+    /// The operation refers to a comment that was never added (SP14)
+    CommentNotFound(CommentId),
+    /// The comment can't be added, because the id is in use
+    CommentExists(CommentId),
+    /// The id 0 means that there is no comment
+    CommentZero,
+    /// A comment can only answer one that was added before it, and that is on the same node
+    CommentParent(CommentId),
     /// A transaction can't contain another transaction
     NestedTransaction,
     /// A checkpoint can only be between transactions (SP12)
@@ -57,6 +66,12 @@ impl Display for InvalidOperation {
             IdOutOfRange(id) => write!(f, "id {id} is too large"),
             UndefinedTypeName => write!(f, "type 0 is undefined and can't have a name"),
             DuplicateName { name, id } => write!(f, "the name '{name}' is already used by id {id}"),
+            CommentNotFound(id) => write!(f, "comment {id} doesn't exist"),
+            CommentExists(id) => write!(f, "comment {id} already exists"),
+            CommentZero => write!(f, "0 is not the id of a comment"),
+            CommentParent(id) => {
+                write!(f, "comment {id} is not an earlier comment on the same node")
+            }
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
             CheckpointInTransaction => write!(f, "a transaction can't contain a checkpoint"),
             SnapshotInTransaction => write!(f, "a transaction can't contain a snapshot"),

@@ -1,6 +1,6 @@
 use crate::alias::{Aliases, IdKind, defined_name};
 use crate::attributes::{AttributeStore, AttributeValue};
-use crate::comments::Comments;
+use crate::comments::{Comment, CommentId, Comments};
 use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
@@ -19,6 +19,7 @@ pub struct NodeStore {
     // A map, since an id comes from the file and may be large
     nodes: BTreeMap<NodeId, Node>,
     pub(crate) next_node_id: usize,
+    pub(crate) comments: Comments,
     is_complete: bool,
     /// The largest number of bytes in an array that this program wants to handle
     pub(crate) max_array_size: usize,
@@ -42,8 +43,10 @@ pub(crate) struct Backup {
     nodes: BTreeMap<NodeId, Option<Node>>,
     /// In the order in which they were defined
     names: Vec<(IdKind, usize, Option<String>)>,
-    /// The next node id, and whether the document was complete
-    state: Option<(usize, bool)>,
+    /// Like the nodes
+    comments: BTreeMap<CommentId, Option<Comment>>,
+    /// The next ids of a node and a comment, and whether the document was complete
+    state: Option<(usize, usize, bool)>,
 }
 
 fn check_index(index: usize, count: usize) -> Result {
@@ -60,6 +63,7 @@ impl NodeStore {
         NodeStore {
             nodes: BTreeMap::from([(root.id, root)]),
             next_node_id: 1,
+            comments: Comments::default(),
             is_complete: true,
             max_array_size: usize::MAX,
             aliases: None,
@@ -146,7 +150,7 @@ impl NodeStore {
     pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
         backup
             .state
-            .get_or_insert((self.next_node_id, self.is_complete));
+            .get_or_insert((self.next_node_id, self.comments.next_id, self.is_complete));
         let mut keep = |id: NodeId| {
             let node = || self.nodes.get(&id).cloned();
             backup.nodes.entry(id).or_insert_with(node);
@@ -177,8 +181,14 @@ impl NodeStore {
             | Operation::SpliceArray { node, .. }
             | Operation::RemoveAttribute { node, .. }
             | Operation::SetTag { node, .. }
-            | Operation::RemoveTag { node, .. }
-            | Operation::AddComment { node, .. } => keep(*node),
+            | Operation::RemoveTag { node, .. } => keep(*node),
+            Operation::AddComment { id, .. }
+            | Operation::SetCommentText { id, .. }
+            | Operation::ResolveComment { id, .. }
+            | Operation::RemoveComment { id, .. } => {
+                let comment = || self.comment(*id).cloned();
+                backup.comments.entry(*id).or_insert_with(comment);
+            }
             Operation::DefineTypeName { .. }
             | Operation::DefineAttributeName { .. }
             | Operation::DefineTagName { .. } => {
@@ -202,16 +212,20 @@ impl NodeStore {
                 None => _ = self.nodes.remove(&id),
             }
         }
+        for (id, comment) in backup.comments {
+            self.comments.restore(id, comment);
+        }
         for (kind, id, name) in backup.names.into_iter().rev() {
             let names = match kind {
-                IdKind::Node => continue,
+                IdKind::Node | IdKind::Comment => continue,
                 IdKind::Type => &mut self.type_names,
                 IdKind::Attribute => &mut self.attribute_names,
                 IdKind::Tag => &mut self.tag_names,
             };
             names.restore(id, name);
         }
-        if let Some((next_node_id, is_complete)) = backup.state {
+        if let Some((next_node_id, next_comment_id, is_complete)) = backup.state {
+            self.comments.next_id = next_comment_id;
             self.next_node_id = next_node_id;
             self.is_complete = is_complete;
         }
@@ -242,7 +256,7 @@ impl NodeStore {
     }
 
     /// Don't use an id for something new again
-    fn mark_used(&mut self, kind: IdKind, id: usize) {
+    pub(crate) fn mark_used(&mut self, kind: IdKind, id: usize) {
         if id >= FIRST_ALIAS {
             if let Some(aliases) = &mut self.aliases {
                 let next = &mut aliases.next[kind as usize];
@@ -334,7 +348,7 @@ impl NodeStore {
     pub(crate) fn define_name(&mut self, kind: IdKind, id: usize, name: &str) -> Result {
         self.check_id(id)?;
         let names = match kind {
-            IdKind::Node => unreachable!("nodes are not defined by name"),
+            IdKind::Node | IdKind::Comment => unreachable!("these are not defined by name"),
             IdKind::Type if id == 0 => return Err(InvalidOperation::UndefinedTypeName),
             IdKind::Type => &mut self.type_names,
             IdKind::Attribute => &mut self.attribute_names,
@@ -364,7 +378,6 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub attributes: AttributeStore,
-    pub comments: Comments,
     /// Each one only once. The order has no meaning.
     pub tags: Vec<usize>,
 }
@@ -378,7 +391,6 @@ impl Node {
             type_id: None,
             children: vec![],
             attributes: AttributeStore::default(),
-            comments: Comments::default(),
             tags: vec![],
         };
         node.set_type(type_id);
@@ -436,10 +448,6 @@ impl Node {
             Some(AttributeValue::Bool(s)) => Some(*s),
             _ => None,
         }
-    }
-
-    pub(crate) fn add_comment(&mut self, comment: &str, author: &str, response_to: usize) {
-        self.comments.add_comment(comment, author, response_to);
     }
 }
 

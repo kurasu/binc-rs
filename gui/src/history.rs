@@ -1,4 +1,5 @@
 use crate::app::{Application, GuiAction};
+use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
 use binc::operation::Operation;
@@ -28,6 +29,10 @@ fn node_name(view: &View, id: NodeId) -> String {
 /// What an operation did, in words. The view may not have the node any more.
 fn describe_operation(view: &View, operation: &Operation) -> String {
     let node = |id: &NodeId| node_name(view, *id);
+    let commented = |id: &CommentId| match view.nodes().comment(*id) {
+        Some(comment) => node_name(view, comment.node),
+        None => "a node".to_string(),
+    };
     match operation {
         Operation::AddNode { id, .. } => format!("Added {}", node(id)),
         Operation::MoveNode { id, .. } => format!("Moved {}", node(id)),
@@ -87,7 +92,29 @@ fn describe_operation(view: &View, operation: &Operation) -> String {
         Operation::RemoveTag { node: id, tag } => {
             format!("Removed the tag {} from {}", view.tag_name(*tag), node(id))
         }
-        Operation::AddComment { node: id, .. } => format!("Commented on {}", node(id)),
+        Operation::AddComment {
+            node: id,
+            parent,
+            text,
+            ..
+        } => {
+            let what = match parent {
+                Some(_) => "Answered a comment",
+                None => "Commented",
+            };
+            format!("{what} on {}: “{text}”", node(id))
+        }
+        Operation::SetCommentText { id, text, .. } => {
+            format!("Changed a comment on {} to “{text}”", commented(id))
+        }
+        Operation::ResolveComment { id, is_resolved } => match is_resolved {
+            true => format!("Resolved a comment on {}", commented(id)),
+            false => format!("Reopened a comment on {}", commented(id)),
+        },
+        Operation::RemoveComment { id, is_removed } => match is_removed {
+            true => format!("Removed a comment on {}", commented(id)),
+            false => format!("Restored a comment on {}", commented(id)),
+        },
         Operation::DefineTypeName { name, .. } => format!("Defined the type {name}"),
         Operation::DefineAttributeName { name, .. } => format!("Defined the attribute {name}"),
         Operation::DefineTagName { name, .. } => format!("Defined the tag {name}"),
@@ -112,7 +139,7 @@ fn date(days: i64) -> (i64, i64, i64) {
 }
 
 /// `None` if the time was not stored
-fn format_time(milliseconds: u64) -> Option<String> {
+pub(crate) fn format_time(milliseconds: u64) -> Option<String> {
     let seconds = i64::try_from(milliseconds / 1000).ok().filter(|s| *s > 0)?;
     let (year, month, day) = date(seconds / 86_400);
     let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
@@ -194,7 +221,20 @@ fn describe_difference(
             let sign = if *is_set { "+" } else { "-" };
             (format!("{node}, tag: {sign}{}", new.tag_name(*id)), CHANGED)
         }
-        Difference::Comments(count) => (format!("{node}: {count} new comments"), CHANGED),
+        Difference::Comment { old, new } => match (old, new) {
+            (None, Some(c)) => (format!("+ {node}, comment: {}", c.text), ADDED),
+            (Some(c), None) => (format!("- {node}, comment: {}", c.text), REMOVED),
+            (Some(old), Some(new)) if old.text != new.text => {
+                let text = format!("{node}, comment: {} ➡ {}", old.text, new.text);
+                (text, CHANGED)
+            }
+            (_, new) => {
+                let is_resolved = new.as_ref().is_some_and(|c| c.is_resolved);
+                let state = if is_resolved { "resolved" } else { "open" };
+                let text = new.as_ref().map_or("", |c| &c.text);
+                (format!("{node}, comment: {text} ({state})"), CHANGED)
+            }
+        },
     }
 }
 

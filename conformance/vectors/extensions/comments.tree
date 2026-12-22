@@ -1,0 +1,8 @@
+node 0
+ node 1
+comment 1 node 1 time 1767225600000 author "ann" text "Milk?" resolved
+comment 2 node 1 parent 1 time 1767225600000 author "bob" text "Oat milk" edited 1767225600000 removed
+comment 3 node 1 parent 2 author "" text "a"
+comment 4 node 2 author "" text "x" edited 5
+comment 5 node 1 author "" text ""
+comment 9 node 0 author "" text "a\x0a\"\\\"b"

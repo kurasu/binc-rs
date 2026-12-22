@@ -1,6 +1,7 @@
 use crate::alias::IdKind;
 use crate::array::{Array, Data, ElementType, MAX_ARRAY_SIZE, MAX_DIMENSIONS, Splice, byte_length};
 use crate::attributes::{AttributeValue, Image, attribute_type};
+use crate::comments::{Comment, CommentId};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
@@ -38,8 +39,6 @@ impl OperationIds {
     pub const ADD_SOURCE: u64 = 0x21;
     pub const UPDATE_SOURCE: u64 = 0x22;
     pub const REMOVE_SOURCE: u64 = 0x23;
-
-    pub const ADD_COMMENT: u64 = 0x31;
 
     pub const SET_UUID: u64 = 0x42;
     pub const SET_UINT8: u64 = 0x43;
@@ -84,6 +83,11 @@ impl OperationIds {
     pub const TRANSACTION: u64 = 160;
     pub const CHECKPOINT: u64 = 161;
     pub const SNAPSHOT: u64 = 162;
+    // SP14
+    pub const ADD_COMMENT: u64 = 163;
+    pub const SET_COMMENT_TEXT: u64 = 164;
+    pub const RESOLVE_COMMENT: u64 = 165;
+    pub const REMOVE_COMMENT: u64 = 166;
 }
 
 /// A reader may ignore an unknown operation with one of these ids: it doesn't change the document (SP8)
@@ -205,13 +209,31 @@ pub enum Operation {
     /// only allowed between transactions.
     Snapshot { info: TransactionInfo },
 
-    /// Add a comment to a node. Only read, until comments have ids (SP2, SP9).
+    /// Add a comment to a node (SP14). A program that doesn't know the operations for comments may ignore them,
+    /// because the nodes stay the same.
     AddComment {
+        id: CommentId,
         node: NodeId,
-        comment: String,
+        /// The comment that this one answers
+        parent: Option<CommentId>,
+        /// Milliseconds since 1970-01-01 UTC, or 0 if unknown
+        time: u64,
         author: String,
-        response_to: usize,
+        text: String,
     },
+
+    /// Change the text of a comment (SP14)
+    SetCommentText {
+        id: CommentId,
+        time: u64,
+        text: String,
+    },
+
+    /// Mark a comment as settled, or open it again (SP14)
+    ResolveComment { id: CommentId, is_resolved: bool },
+
+    /// Mark a comment as removed, or restore it (SP14)
+    RemoveComment { id: CommentId, is_removed: bool },
 
     /// Set an attribute to an array (SP10). `Transaction` makes this from `SetAttribute`.
     SetArray {
@@ -286,6 +308,19 @@ fn read_size(r: &mut &[u8]) -> io::Result<usize> {
         return Err(invalid_data("an array can't have 2^63 elements or more"));
     }
     usize::try_from(size).map_err(|_| io::ErrorKind::FileTooLarge.into())
+}
+
+fn read_comment_id(r: &mut &[u8]) -> io::Result<CommentId> {
+    r.read_length().map(CommentId::new)
+}
+
+/// Unlike the value of an attribute, this can only be 0 or 1
+fn read_flag(r: &mut &[u8]) -> io::Result<bool> {
+    match r.read_u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(invalid_data("expected 0 or 1")),
+    }
 }
 
 fn write_data<T: Write>(w: &mut T, data: &Data) -> io::Result<()> {
@@ -405,13 +440,34 @@ impl Operation {
                 array_mut(nodes, *node, *attribute)?.splice(*element, splice, limit)?
             }
             Operation::AddComment {
+                id,
                 node,
-                comment,
+                parent,
+                time,
                 author,
-                response_to,
-            } => nodes
-                .node_mut(*node)?
-                .add_comment(comment, author, *response_to),
+                text,
+            } => nodes.add_comment(Comment {
+                id: *id,
+                node: *node,
+                parent: *parent,
+                time: *time,
+                author: author.clone(),
+                text: text.clone(),
+                edited: 0,
+                is_resolved: false,
+                is_removed: false,
+            })?,
+            Operation::SetCommentText { id, time, text } => {
+                let comment = nodes.comment_mut(*id)?;
+                comment.text.clone_from(text);
+                comment.edited = *time;
+            }
+            Operation::ResolveComment { id, is_resolved } => {
+                nodes.comment_mut(*id)?.is_resolved = *is_resolved;
+            }
+            Operation::RemoveComment { id, is_removed } => {
+                nodes.comment_mut(*id)?.is_removed = *is_removed;
+            }
             Operation::Transaction { .. }
             | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. } => {}
@@ -447,9 +503,19 @@ impl Operation {
                 f(IdKind::Node, false, &mut node.id);
                 f(IdKind::Type, false, type_id);
             }
-            Operation::SetName { node, .. } | Operation::AddComment { node, .. } => {
+            Operation::SetName { node, .. } => f(IdKind::Node, false, &mut node.id),
+            Operation::AddComment {
+                id, node, parent, ..
+            } => {
                 f(IdKind::Node, false, &mut node.id);
+                if let Some(parent) = parent {
+                    f(IdKind::Comment, false, &mut parent.id);
+                }
+                f(IdKind::Comment, true, &mut id.id);
             }
+            Operation::SetCommentText { id, .. }
+            | Operation::ResolveComment { id, .. }
+            | Operation::RemoveComment { id, .. } => f(IdKind::Comment, false, &mut id.id),
             Operation::SetAttribute {
                 node, attribute, ..
             }
@@ -595,10 +661,7 @@ impl Operation {
     /// Whether this is an edit that is not frozen (SP9). It is read from old files, but applications can't make it.
     pub(crate) fn is_only_read(&self) -> bool {
         use AttributeValue::U24;
-        matches!(
-            self,
-            Operation::AddComment { .. } | Operation::SetAttribute { value: U24(_), .. }
-        )
+        matches!(self, Operation::SetAttribute { value: U24(_), .. })
     }
 
     pub fn read<T: Read>(r: &mut T) -> io::Result<Operation> {
@@ -946,17 +1009,31 @@ impl Operation {
                 Ok(Operation::DefineTagName { id, name })
             }
             OperationIds::ADD_COMMENT => {
+                let id = read_comment_id(r)?;
                 let node = r.read_id()?;
-                let comment = r.read_string()?;
-                let author = r.read_string()?;
-                let response_to = r.read_length()?;
+                let parent = read_comment_id(r)?;
                 Ok(Operation::AddComment {
+                    id,
                     node,
-                    comment,
-                    author,
-                    response_to,
+                    parent: (parent.index() != 0).then_some(parent),
+                    time: r.read_varint()?,
+                    author: r.read_string()?,
+                    text: r.read_string()?,
                 })
             }
+            OperationIds::SET_COMMENT_TEXT => Ok(Operation::SetCommentText {
+                id: read_comment_id(r)?,
+                time: r.read_varint()?,
+                text: r.read_string()?,
+            }),
+            OperationIds::RESOLVE_COMMENT => Ok(Operation::ResolveComment {
+                id: read_comment_id(r)?,
+                is_resolved: read_flag(r)?,
+            }),
+            OperationIds::REMOVE_COMMENT => Ok(Operation::RemoveComment {
+                id: read_comment_id(r)?,
+                is_removed: read_flag(r)?,
+            }),
             OperationIds::ADD_TAG => {
                 let node = r.read_id()?;
                 let tag = r.read_length()?;
@@ -1127,15 +1204,35 @@ impl Operation {
                 }
             }
             Operation::AddComment {
+                id,
                 node,
-                comment,
+                parent,
+                time,
                 author,
-                response_to,
+                text,
             } => {
+                w.write_length(id.index())?;
                 w.write_id(node)?;
-                w.write_string(comment)?;
+                w.write_length(parent.map_or(0, |p| p.index()))?;
+                w.write_varint(*time)?;
                 w.write_string(author)?;
-                w.write_length(*response_to)
+                w.write_string(text)
+            }
+            Operation::SetCommentText { id, time, text } => {
+                w.write_length(id.index())?;
+                w.write_varint(*time)?;
+                w.write_string(text)
+            }
+            Operation::ResolveComment {
+                id,
+                is_resolved: flag,
+            }
+            | Operation::RemoveComment {
+                id,
+                is_removed: flag,
+            } => {
+                w.write_length(id.index())?;
+                w.write_u8(u8::from(*flag))
             }
             Operation::UnknownOperation { operation: _, data } => w.write_all(data),
         }
@@ -1198,12 +1295,10 @@ impl Operation {
             Operation::SetArray { .. } => OperationIds::SET_ARRAY,
             Operation::UpdateArray { .. } => OperationIds::UPDATE_ARRAY,
             Operation::SpliceArray { .. } => OperationIds::SPLICE_ARRAY,
-            Operation::AddComment {
-                node: _,
-                comment: _,
-                author: _,
-                response_to: _,
-            } => OperationIds::ADD_COMMENT,
+            Operation::AddComment { .. } => OperationIds::ADD_COMMENT,
+            Operation::SetCommentText { .. } => OperationIds::SET_COMMENT_TEXT,
+            Operation::ResolveComment { .. } => OperationIds::RESOLVE_COMMENT,
+            Operation::RemoveComment { .. } => OperationIds::REMOVE_COMMENT,
             Operation::UnknownOperation { operation, data: _ } => *operation,
         }
     }
@@ -1265,6 +1360,12 @@ impl Operation {
             (
                 Operation::DefineTagName { id: id1, .. },
                 Operation::DefineTagName { id: id2, .. },
+            ) => id1 == id2,
+
+            // SetCommentText: last text wins for the same comment
+            (
+                Operation::SetCommentText { id: id1, .. },
+                Operation::SetCommentText { id: id2, .. },
             ) => id1 == id2,
             _ => false,
         }
@@ -1378,15 +1479,28 @@ impl Display for Operation {
                 write!(f, "UnknownChange({}, {} bytes)", change_type, data.len())
             }
             Operation::AddComment {
+                id,
                 node,
-                comment,
+                parent,
                 author,
-                response_to,
-            } => write!(
-                f,
-                "AddComment({}, '{}' by '{}' in response to {})",
-                node, comment, author, response_to
-            ),
+                text,
+                ..
+            } => {
+                write!(f, "AddComment({id} on {node}, '{text}' by '{author}'")?;
+                match parent {
+                    Some(parent) => write!(f, " in response to {parent})"),
+                    None => write!(f, ")"),
+                }
+            }
+            Operation::SetCommentText { id, text, .. } => {
+                write!(f, "SetCommentText({id}, '{text}')")
+            }
+            Operation::ResolveComment { id, is_resolved } => {
+                write!(f, "ResolveComment({id}, {is_resolved})")
+            }
+            Operation::RemoveComment { id, is_removed } => {
+                write!(f, "RemoveComment({id}, {is_removed})")
+            }
         }
     }
 }

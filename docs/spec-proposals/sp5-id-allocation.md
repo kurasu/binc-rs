@@ -15,7 +15,7 @@ store nodes in a flat vector. binc-rs does exactly that. Any solution should kee
 ### In files
 
 - A new node gets the id after the highest node id **ever used** in the file, including removed nodes.
-  The same goes for new type and attribute ids, each counted on their own.
+  The same goes for new type and attribute ids, and those of comments (SP14), each counted on their own.
 - Names are unique within a dictionary. To use a type or attribute by name, a writer first looks for an
   existing id with that name.
 - Ids from 2<sup>31</sup> up are never used in a file.
@@ -26,7 +26,7 @@ Ids from 2<sup>31</sup> to 2<sup>32</sup> - 2 are **aliases**. A client picks on
 creates, and uses it right away, without waiting for the server. The server assigns the real id when it
 accepts the change:
 
-- `Add Node` with an alias gets the next free node id.
+- `Add Node` with an alias gets the next free node id, and `Add Comment` the next free comment id.
 - `Define … Name` with an alias gets the existing id if the name is already defined, otherwise
   the next free id.
 - Every later use of the alias in the same submission is replaced to match. An unknown alias is invalid.

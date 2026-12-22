@@ -23,8 +23,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), SetArray, UpdateArray, SpliceArray (SP10), Transaction, Checkpoint (SP12), Snapshot
-  (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), AddComment, SetCommentText, ResolveComment,
+  RemoveComment (SP14), Transaction, Checkpoint (SP12), Snapshot (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
   the original bytes of ops it would encode differently, because the hash depends on them.
@@ -35,7 +35,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 - `document.rs` — `Document` = journal + `NodeStore` at the current revision. Its journal is always valid.
   **All edits go through `transact`** (or `apply` for one op), which changes nothing if it fails. A single edit
   that supersedes the previous single edit replaces it. Undo steps by transaction, removes it from the journal and replays the rest.
-  `add_snapshot` marks a version. Undo never removes a snapshot or what is before it, but adds edits that reverse those. `same` tells where the next undo goes on then.
+  `add_snapshot` marks a version. Undo never removes a snapshot, an operation that it doesn't know, or what is before them, but adds edits that reverse those. `same` tells where the next undo goes on then.
   `load` reads as much of a damaged file as possible and returns the `Problem`; `read` fails instead.
   After `mark_synced`, which clients call when they open or send a document, it is *shared*: synced ops are
   never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`), and only
@@ -61,6 +61,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 - `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid.
 - `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
   and tags. Maps, not vectors, because ids come from the file.
+- `comments.rs` — `Comment` and `CommentId` (SP14), in one list next to the nodes, from which nothing is ever taken out: a comment is marked as
+  removed, and doesn't count while its node is gone. `NodeStore::discussions` has those of a node as they are read.
 - `node_id.rs` — `NodeId`, where 0 is the root. "No node" is `Option<NodeId>`. New ids come from
   `NodeStore::next_node_id`.
 - `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64, Binary, Image, Array) and a
@@ -164,7 +166,7 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
 are the two tree views, `history.rs` the transactions and what they changed,
-`login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
+`comments.rs` the comments on the selected node, with the texts that were not sent yet in `UiState::drafts`, `login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
@@ -253,8 +255,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- Comments and uint 24 (69) are only read from old files (SP9). `Transaction::apply` refuses comments and uint 24, and only undo
-  restores them. Tags are a set.
+- Uint 24 (69) is only read from old files (SP9). `Transaction::apply` refuses it, and only undo restores it. Tags are a set.
+- Comments change no node, so older programs skip their operations. The server sets the author of new ones for people who have logged in.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.
 - A document with unknown ops that may have changed it is read-only: `transact` returns `Error::ReadOnly`.

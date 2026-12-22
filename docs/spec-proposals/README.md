@@ -27,7 +27,7 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 | Proposal | Question | Decision |
 |---|---|---|
 | [SP2](sp2-reversible-operations.md) Reversible operations | Add `Remove Attribute` with id 10? | Yes |
-| [SP2](sp2-reversible-operations.md) | Are tags a set, and do comments get ids? | Yes. Tags are a set now, and comments get ids when they are proposed for the format. |
+| [SP2](sp2-reversible-operations.md) | Are tags a set, and do comments get ids? | Yes. Tags are a set now, and comments got ids in SP14. |
 | [SP7](sp7-document-type.md) Document type | A root attribute `binc.type` with a URI, and no schema? | Yes |
 | [Presence](live-sync-protocol.md#presence) | Add two messages to the live sync protocol? | Yes |
 
@@ -53,7 +53,7 @@ edits, which was corrected.
 
 ## Round 6
 
-Draft, to be decided by the spec owner: [SP14](sp14-comments.md), comments. Everything is decided except the data model, question 2.
+**Accepted by the spec owner on 2026-12-22:** [SP14](sp14-comments.md), comments, with ids from 163 to 166. A program never removes operations that it doesn't know since then.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

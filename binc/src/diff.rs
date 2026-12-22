@@ -1,6 +1,7 @@
 //! What is different between two states of a document
 
 use crate::attributes::AttributeValue;
+use crate::comments::{Comment, CommentId};
 use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
 use crate::reverse::is_same_value;
@@ -31,8 +32,11 @@ pub enum Difference {
         id: usize,
         is_set: bool,
     },
-    /// The number of comments that are new
-    Comments(usize),
+    /// A comment on the node, or `None` where it doesn't exist or is removed
+    Comment {
+        old: Option<Comment>,
+        new: Option<Comment>,
+    },
 }
 
 /// The nodes that are different, by id. What a new node has is not mentioned, only that it is new.
@@ -57,6 +61,20 @@ pub fn compare(old: &NodeStore, new: &NodeStore) -> Vec<(NodeId, Difference)> {
             moved.extend(moved_children(before, node));
         }
         compare_content(before, node, &mut result);
+    }
+    let find = |nodes: &NodeStore, id: CommentId| {
+        let comment = nodes.comment(id).filter(|c| !c.is_removed);
+        comment.cloned()
+    };
+    // None is ever taken out, so the new state has all of them, unless it is the older one
+    let comments = old.comments().chain(new.comments());
+    for (id, node) in comments.map(|c| (c.id, c.node)).collect::<BTreeSet<_>>() {
+        if old.exists(node) && new.exists(node) {
+            let (old, new) = (find(old, id), find(new, id));
+            if old != new {
+                result.push((node, Difference::Comment { old, new }));
+            }
+        }
     }
     result.extend(moved.into_iter().map(|id| (id, Difference::Moved)));
     // Stable, so that the differences of one node stay in order
@@ -127,10 +145,6 @@ fn compare_content(old: &Node, new: &Node, result: &mut Vec<(NodeId, Difference)
         let is_set = new_tags.contains(&id);
         add(Difference::Tag { id, is_set });
     }
-    let count = |node: &Node| node.comments.comments.len();
-    if count(new) > count(old) {
-        add(Difference::Comments(count(new) - count(old)));
-    }
 }
 
 #[cfg(test)]
@@ -186,6 +200,18 @@ mod tests {
             tx.remove_node(n(1))
         });
         assert_eq!(added, ["1 Removed", "5 Moved", "6 Added"]);
+    }
+
+    #[test]
+    fn comments() {
+        let add = |tx: &mut Transaction| tx.add_comment(n(1), None, 0, "ann", "a");
+        let changed = |edit: &dyn Fn(&mut Transaction) -> Result<(), Error>| {
+            after(|tx| add(tx).and_then(|_| edit(tx))).len()
+        };
+        assert_eq!(changed(&|_| Ok(())), 1);
+        assert_eq!(changed(&|tx| tx.remove_comment(CommentId::new(1))), 0);
+        // What a new node has is not mentioned, nor what a removed one had
+        assert_eq!(changed(&|tx| tx.remove_node(n(1))), 1);
     }
 
     #[test]

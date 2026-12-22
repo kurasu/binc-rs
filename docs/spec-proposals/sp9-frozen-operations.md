@@ -36,7 +36,7 @@ from 160 to 191 is like that can be decided later.
 
 ## B. Tags: the real gap
 
-The todo application and the web client write tags, for example for everything that is done. SP2 decided that tags are a set,
+The todo application writes tags, for example for everything that is done. SP2 decided that tags are a set,
 but the operations themselves were never proposed. Suggested: freeze them as they are.
 
 | Id | Operation | Payload |

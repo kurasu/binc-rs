@@ -307,4 +307,5 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Which of binc-rs's current extension ops (tags, comments, typed numbers, checksum)
   should become spec proposals, and which should be dropped?
+- **Logging in.** Is the design in [login.md](login.md) right? It works with any OpenID Connect provider.
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

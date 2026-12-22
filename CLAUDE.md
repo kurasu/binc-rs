@@ -200,7 +200,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions. `docs/login.md` is a draft for logging in, not built yet. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

@@ -267,8 +267,8 @@ each connection.
 
 The implementation assumes an answer to the two questions from the outline:
 
-1. **A token in `Connect` is enough** for the first version. The spec owner wants authorization, which is being
-   designed. A login can use this field.
+1. **A token in `Connect` is enough** for the first version. The spec owner wants authorization, and
+   there is a [draft for logging in](../login.md). It uses this field.
 2. **Paths are part of the protocol**, as in the `binc://` URLs. **Accepted 2026-12-22.**
 
 Writing and testing it led to these additions:

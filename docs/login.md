@@ -1,0 +1,179 @@
+# Logging in to a server
+
+Status: **draft** 2026-12-22, for a decision. Nothing here is built yet.
+
+Today everyone who has the server's token can do everything, and nobody is known by name. This is a design for
+logging in with an existing account instead.
+
+- `binc-server` works with any provider for **OpenID Connect**, such as Authelia, Keycloak or a commercial one. It
+  stores no passwords and has no user accounts of its own.
+- The provider says who somebody is. The server decides if they may come in.
+- Everybody who may come in can read and edit everything. Rights for each path can be [added later](#later).
+- Login is optional. The shared token, and a server only for this computer, work as they do today.
+
+## How it works
+
+1. The app connects without a token. The server refuses, and its answer says where to log in.
+2. The app opens the provider's login page in a browser, and gets an *access token*, usually valid for about an hour,
+   and a *refresh token* to get the next one.
+3. The app connects again with the access token in `Connect`, in the field that has the shared token today.
+4. The server checks the token and the list of allowed people.
+5. When the token expires, the server closes the connection. The app gets a new token without asking anyone, and
+   connects again. Nothing is lost, because this is the same as any lost connection.
+
+Someone who is removed at the provider, or taken off the list, is therefore out when their current token expires. No
+other checks are needed in between.
+
+## Configuring the server
+
+```toml
+[login]
+issuer = "https://auth.example.com"      # the rest of the provider's addresses are found from this
+client_id = "binc"                       # the name of the apps at the provider
+audience = "https://binc.example.com"    # what tokens for this server are for
+groups = ["binc"]                        # who may come in: members of these groups,
+users = []                               # and people with these ids
+```
+
+- With neither groups nor users the server doesn't start, so that nobody lets in a whole company by accident.
+- `users` has the provider's permanent id for a person (`sub`), not a user name. Names can change and be given to
+  somebody else, and at some providers people choose them. When the server refuses somebody, it logs their id, which
+  can be copied from there.
+- The claim that has the groups is called `groups` by default. OpenID Connect doesn't define one, so this can be
+  changed with `groups_claim`.
+- The shared token can be set as well, for scripts and backups. It gives access to everything.
+
+## Configuring the provider
+
+| Setting | Value |
+|---|---|
+| Client | `binc`, public (without a secret), with PKCE (S256) |
+| Ways to log in | Authorization code, device code, refresh token |
+| Redirect addresses | `http://127.0.0.1/callback` for programs, and the page of each web app |
+| Scopes | `openid`, `profile`, `groups`, `offline_access` |
+| Access tokens | Signed (JWT), with the audience from above |
+
+All binc apps can share the client.
+
+| | Authelia | Keycloak |
+|---|---|---|
+| Signed access tokens | Off by default: set `access_token_signed_response_alg`, for example to `RS256` | Always |
+| Audience | List it under `audience`, with `requested_audience_mode: implicit` | A hardcoded audience mapper on the client |
+| Groups | In UserInfo, with the scope `groups` | A group mapper |
+| Web apps | Allow the origin of the page under `cors`, for the `token` endpoint | Set "Web origins" |
+
+This is from their documentation. **None of it has been tried yet.**
+
+## Checking a token
+
+The server fetches the provider's keys when it starts, and again if a token has an unknown key, but at most once a
+minute. A token is accepted if all of this is true:
+
+- It is signed with one of these keys, by an algorithm with a public key. `none` and shared secrets are refused.
+- The issuer is the configured one, and it has not expired. The clocks may differ by a minute.
+- The audience contains the configured one. This keeps out tokens for the user's other apps, which have the same
+  issuer. It must not be the client id, because then an ID token would pass too, and those are not meant for servers.
+- It has one of the allowed groups or ids.
+
+If the name or the groups are not in the token, the server asks the provider's UserInfo endpoint, and checks that the
+answer is about the same person. That happens once for each token.
+
+Tokens that aren't signed can only be checked by asking the provider with a secret of the server (introspection).
+That is left out at first. Both providers above can sign them.
+
+## The protocol
+
+The live sync protocol needs no new version. The changes are:
+
+- **Error 2 (wrong token) can say where to log in:** issuer, client id, scopes and audience, after the known fields.
+  Older clients ignore them. This also works over TCP, where there is no HTTP to ask.
+- **Error 11, not allowed:** the token is valid, but the person may not come in. Logging in again won't help, so the
+  app says that instead of asking again.
+- **Error 12, try again later:** the provider can't be reached. The app keeps trying.
+
+Older clients don't know 11 and 12, and will keep trying to connect.
+
+The names of people are then checked:
+
+- **Presence** shows the name from the provider, whatever the client sent.
+- **The author** of a transaction is set by the server when it stores it. The history of a file that is uploaded stays
+  as it is.
+
+## What changes in the code
+
+| Where | What |
+|---|---|
+| `binc-protocol` | The engine still does no I/O. For `Connect` it returns an action "check this token", and goes on when it hears the answer. The simulator can then test late answers and expired tokens. |
+| `binc-server` | Reading the configuration, checking tokens, and closing connections when tokens expire. |
+| `binc-login`, new | Getting, storing and refreshing tokens, for programs and web pages. |
+| `binc-repo` | A hook that is asked for a token, and an event when somebody has to log in. It knows nothing of OpenID Connect, so an application can also get tokens in its own way. |
+| Explorer, notes, issues, web client | "Log in" and "Log out", instead of only a field for the token. |
+| `binc` command | `binc login <address>` and `binc logout <address>`. |
+
+Two things that work today have to change with it:
+
+- **A session belongs to a person.** A new connection replaces the older one with the same session. With logins, that
+  is only allowed if both are the same person.
+- **Changes that were not sent belong to a person too.** If somebody else logs in on the same computer, they must not
+  be sent under the new name. They are kept until the first person is back.
+
+## Logging in from each kind of app
+
+- **Programs with a window, and the command line:** the program opens the browser, and gets the answer on a temporary
+  port of this computer.
+- **The command line on another computer,** without a browser: it shows a code, which is entered on any device. Not all
+  providers support this.
+- **Web apps:** the login opens in a second window, because leaving the page would lose changes that were not sent. The
+  tokens are only kept in memory. After loading the page again, one click is enough while the provider remembers the
+  user.
+
+Programs keep the refresh token in the system's password store, so that nobody has to log in every hour. If there is
+none, they use a file that only the user can read. Several programs can share a login, so only one at a time may
+refresh it: many providers replace the refresh token each time, and end the login if an old one is used.
+
+## What can go wrong
+
+- **A malicious server** could name your provider and the audience of your real server, and so get a token for it. The
+  apps therefore ask before the first login: "binc.other.example wants you to log in at auth.example.com". They
+  remember the answer, and never send a token to another server than the one it was made for. This depends on the user
+  reading the question.
+- **Tokens could be read on the way.** Apps only send them over `bincs://`, or to this computer. The server needs a
+  proxy with HTTPS in front of it for that, as it does today.
+- **The proxy must let `/binc` through** without its own login page, or the apps can't connect. The server checks
+  everyone who connects itself.
+- **The provider is down:** those who are connected can go on until their token expires, and edit without a connection
+  after that.
+
+## Steps
+
+1. The protocol, the engine with simulator tests, and token checks in the server, tested against a small fake provider.
+2. `binc-login`, the hook in `binc-repo`, and `binc login`.
+3. The explorer, notes and issues, and then the web apps.
+4. Try it with Authelia and with Keycloak, and write down the settings that work.
+
+## To decide
+
+1. **OpenID Connect with signed access tokens,** and no other kind at first. Recommended: yes.
+2. **Everybody who may come in can do everything,** at first. Recommended: yes.
+3. **The changes to the protocol:** login details in error 2, and the errors 11 and 12. Recommended: yes.
+4. **The server sets the author of transactions.** Recommended: yes, because otherwise the history can claim that
+   somebody else made a change. It means that an app can't write another author, such as "Import", for a logged-in user.
+
+## Later
+
+- **Rights for each path:** the same file can get rules such as "group `family` may read `recipes/`". That needs
+  documents that can be opened but not edited, and lists without what somebody can't read. Nothing above has to change
+  for it.
+- **Separate tokens for scripts,** each with its own name and rights.
+- **Introspection,** for providers that can't sign access tokens.
+
+## Sources
+
+- Authelia: [clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/),
+  [provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/),
+  [supported standards](https://www.authelia.com/integration/openid-connect/introduction/),
+  [claims](https://www.authelia.com/integration/openid-connect/openid-connect-1.0-claims/)
+- Keycloak: [server administration](https://www.keycloak.org/docs/latest/server_admin/index.html)
+- Signed access tokens: [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068). It also wants the type `at+jwt` in a token.
+  The server doesn't insist on that, in case a provider leaves it out. The check of the audience is what keeps ID
+  tokens out.

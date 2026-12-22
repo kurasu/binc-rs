@@ -64,6 +64,7 @@ From the client:
 | 4 | Open | string path, uuid document id or none, varint revision, hash at that revision or none | Opened |
 | 5 | Submit | varint channel, bytes transactions, varints places | Accepted |
 | 6 | Close | varint channel | Done |
+| 7 | Present | varint channel, string name, varints ids of the selected nodes | Done |
 
 From the server:
 
@@ -76,6 +77,7 @@ From the server:
 | 69 | Appended | varint channel, varint revision after it, hash at that revision, bytes operations |
 | 70 | Accepted | varint number of transactions, bool whether one was rejected, string reason or empty |
 | 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. |
+| 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
 this connection, which the server picks.
@@ -106,6 +108,8 @@ Examples, in hexadecimal:
 05 03 01 02 aa bb 03 00 01 06           Submit, request 3: channel 1, 2 bytes of transactions, 3 places: last,
                                         first, and after node 5
 46 03 01 01 02 6e 6f                    Accepted, for request 3: 1 transaction, then one rejected: "no"
+07 04 01 03 61 6e 6e 02 00 05           Present, request 4: channel 1, "ann", who has selected the root and node 5
+48 00 01 02 01 03 61 6e 6e 02 00 05     Person: channel 1, person 2 is here: "ann", with the same nodes
 ```
 
 ## Connecting
@@ -219,6 +223,26 @@ It replaces the aliases in the rest of the queue, and remembers them for the app
 What the user sees is the confirmed copy with the queue applied on top. A queued transaction that doesn't
 fit right now is left out of the view, but stays queued: only the server decides.
 
+## Presence
+
+Who else has the document open, and what they have selected. It is optional for clients, and never stored.
+
+A client sends `Present` for a channel, and again whenever something changes. From the first one on, it hears about
+the others who have sent one for the same document: first a `Person` for each who is there, and then one for every
+change. When somebody closes the document or the connection ends, the others get a `Person` that is not here. A client
+that never sends `Present` gets no `Person`, and nobody hears about it.
+
+- The person is a number that the server picks. It stays the same as long as the channel is open. After connecting
+  again, a client is another person.
+- The name is what the user wants others to see. It is not checked, so it proves nothing.
+- The ids are real ones. A client leaves out nodes that the server has not confirmed, and sends them once they are. The
+  server doesn't check them: a node can be gone, or be unknown to the receiver for a moment, which ignores it then.
+- A name has at most 256 bytes, and there are at most 1000 ids. More is malformed.
+- A client should wait for `Done` before it sends the next one, and then only send the latest state.
+- When a client's connection is lost, it doesn't know who is there until it has opened the document again.
+
+A server from before this addition answers with `Error` 5, and the client then doesn't try again on that connection.
+
 ## Losing the connection
 
 If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
@@ -229,7 +253,6 @@ each connection.
 ## Not covered yet
 
 - Access control beyond the token, and deleting documents.
-- Presence: who else has the document open, and what they have selected (phase 7).
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -267,3 +290,8 @@ And these came from the review of the first complete text:
 And this came from writing the server:
 
 12. **Pings, and the check of the origin**, under Transport.
+
+And this from phase 7, **not decided yet**:
+
+13. **[Presence](#presence)**, with `Present` and `Person`. It works with older clients and servers, so it needs no new
+    protocol version.

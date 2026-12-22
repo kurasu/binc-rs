@@ -48,6 +48,7 @@ CLIENT = {
     4: ("Open", string, uuid, number, digest),
     5: ("Submit", number, data, varints),
     6: ("Close", number),
+    7: ("Present", number, string, varints),
 }
 SERVER = {
     65: ("Connected", number, string, number, varints),
@@ -57,6 +58,7 @@ SERVER = {
     69: ("Appended", number, number, digest, data),
     70: ("Accepted", number, boolean, string),
     71: ("Error", number, string),
+    72: ("Person", number, number, boolean, string, varints),
 }
 CLOSING = {1, 2, 3, 4}
 
@@ -114,6 +116,7 @@ def transactions(operations):
 def check(path):
     before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
     submitted, appended, ended = {}, {}, set()
+    present, people = {}, {}
     for line in open(path, encoding="utf-8"):
         words = line.split("#")[0].split()
         if not words:
@@ -161,12 +164,24 @@ def check(path):
                 for i, (identity, operations) in enumerate(sent):
                     same = appended.get(identity) == operations
                     assert same == (i < count), "accepted, but not appended, or the other way round"
+            elif name == "Person":
+                channel, person, is_here, *presence = fields
+                key = first, channel, person
+                assert request == 0 and (is_here or key in people), "someone unknown left"
+                if is_here:
+                    people[key] = presence
+                else:
+                    del people[key]
             elif name == "Listing":
                 assert asked[0] == "List"
             elif name == "Done":
-                assert asked[0] in ("Create", "Close")
+                assert asked[0] in ("Create", "Close", "Present")
+                if asked[0] == "Present":
+                    present[first, asked[1][0]] = asked[1][1:]
                 if asked[0] == "Create":
                     documents[asked[1][0]] = HEADER + asked[1][1]
+    for first, channel, _ in people:
+        assert (first, channel) in present, "heard about others without telling anything"
     for file, content in after.items():
         assert content == documents.get(file, before.get(file)), "not what the clients have"
         if file in documents:

@@ -1,6 +1,7 @@
 //! The messages and their encoding
 
 use binc::journal::Hash;
+use binc::node_id::NodeId;
 use binc::place::Place;
 use binc::readwrite::{ReadExt, WriteExt};
 use std::fmt::{Display, Formatter};
@@ -90,6 +91,35 @@ pub struct Entry {
     pub is_directory: bool,
 }
 
+/// What others see of someone who has a document open
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Presence {
+    pub name: String,
+    /// The nodes that are selected, with their real ids
+    pub nodes: Vec<NodeId>,
+}
+
+impl Presence {
+    /// Limits, so that nobody can fill the memory of the others
+    pub const MAX_NAME: usize = 256;
+    pub const MAX_NODES: usize = 1000;
+
+    fn write(&self, w: &mut Vec<u8>) -> io::Result<()> {
+        w.write_str(&self.name)?;
+        write_numbers(w, self.nodes.iter().map(|id| id.index() as u64))
+    }
+
+    fn read(r: &mut &[u8]) -> io::Result<Presence> {
+        let name = r.read_string()?;
+        let nodes = read_numbers(r)?.into_iter();
+        let nodes = nodes.map(|id| NodeId::new(usize::try_from(id).unwrap_or(usize::MAX)));
+        Ok(Presence {
+            name,
+            nodes: nodes.collect(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMessage {
     /// Always the first message
@@ -123,6 +153,8 @@ pub enum ClientMessage {
     },
     /// Stop following a document
     Close { channel: u64 },
+    /// Tell others who follow the document about this client. From then on, it also hears about them.
+    Present { channel: u64, presence: Presence },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +192,14 @@ pub enum ServerMessage {
         rejected: Option<String>,
     },
     Error(RemoteError),
+    /// Someone else who follows the document came, selected something else, or left
+    Person {
+        channel: u64,
+        /// The same number as long as they are there
+        person: u64,
+        /// `None` when they left
+        presence: Option<Presence>,
+    },
 }
 
 const CONNECT: u64 = 1;
@@ -168,6 +208,7 @@ const CREATE: u64 = 3;
 const OPEN: u64 = 4;
 const SUBMIT: u64 = 5;
 const CLOSE: u64 = 6;
+const PRESENT: u64 = 7;
 
 const CONNECTED: u64 = 65;
 const LISTING: u64 = 66;
@@ -176,6 +217,7 @@ const OPENED: u64 = 68;
 const APPENDED: u64 = 69;
 const ACCEPTED: u64 = 70;
 const ERROR: u64 = 71;
+const PERSON: u64 = 72;
 
 fn read_optional<const N: usize>(r: &mut &[u8]) -> io::Result<Option<[u8; N]>> {
     let bytes = r.read_bytes()?;
@@ -284,6 +326,10 @@ impl ClientMessage {
             ClientMessage::Close { channel } => {
                 message(CLOSE, request, |w| w.write_varint(*channel))
             }
+            ClientMessage::Present { channel, presence } => message(PRESENT, request, |w| {
+                w.write_varint(*channel)?;
+                presence.write(w)
+            }),
         }
     }
 
@@ -338,6 +384,10 @@ impl ClientMessage {
             },
             CLOSE => ClientMessage::Close {
                 channel: r.read_varint()?,
+            },
+            PRESENT => ClientMessage::Present {
+                channel: r.read_varint()?,
+                presence: Presence::read(r)?,
             },
             _ => return Ok((request, None)),
         };
@@ -404,6 +454,16 @@ impl ServerMessage {
                 }
                 Ok(())
             }),
+            ServerMessage::Person {
+                channel,
+                person,
+                presence,
+            } => message(PERSON, request, |w| {
+                w.write_varint(*channel)?;
+                w.write_varint(*person)?;
+                w.write_bool(presence.is_some())?;
+                presence.clone().unwrap_or_default().write(w)
+            }),
         }
     }
 
@@ -463,6 +523,17 @@ impl ServerMessage {
                     code => ErrorCode::from_number(code),
                 };
                 ServerMessage::Error(RemoteError { code, text })
+            }
+            PERSON => {
+                let channel = r.read_varint()?;
+                let person = r.read_varint()?;
+                let is_here = r.read_bool()?;
+                let presence = Presence::read(r)?;
+                ServerMessage::Person {
+                    channel,
+                    person,
+                    presence: is_here.then_some(presence),
+                }
             }
             _ => return Ok((request, None)),
         };

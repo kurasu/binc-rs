@@ -4,9 +4,11 @@ use crate::remote::{self, Remote, ServerStatus};
 use crate::view::Source;
 use crate::{Error, Notice, View};
 use binc::document::Document;
+use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::transaction::Transaction;
-use binc_protocol::{message::Entry, url::DocumentUrl};
+use binc_protocol::message::{Entry, Presence};
+use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -507,6 +509,27 @@ impl DocHandle {
     pub fn retry(&self) {
         if let Inner::Remote(remote) = &self.inner {
             remote.retry();
+        }
+    }
+
+    /// Tell others who have the same document of a server open about this user: a name, and the nodes that are
+    /// selected. They see it until the document is closed, and this is never stored. Call it whenever the
+    /// selection changes.
+    pub fn set_presence(&self, name: &str, nodes: &[NodeId]) {
+        if let Inner::Remote(remote) = &self.inner {
+            remote.set_presence(Presence {
+                name: name.to_string(),
+                nodes: nodes.to_vec(),
+            });
+        }
+    }
+
+    /// The others who have the document open and called `set_presence`. Empty if this handle never did, without a
+    /// connection, and for a document that is not on a server. There is an `Event::People` when it changes.
+    pub fn people(&self) -> Vec<Presence> {
+        match &self.inner {
+            Inner::Local(_) => vec![],
+            Inner::Remote(remote) => remote.read(|state| state.people()),
         }
     }
 

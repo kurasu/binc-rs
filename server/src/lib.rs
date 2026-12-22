@@ -16,7 +16,7 @@ use binc_protocol::transport::{
     self, PING_INTERVAL, Reader, Received, SILENCE, Writer, websocket_config,
 };
 use binc_protocol::url::WEBSOCKET_PROTOCOL;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -104,19 +104,20 @@ fn run_engine(mut server: Server<FileStorage>, mut inputs: mpsc::Receiver<Input>
                     outboxes.remove(&id);
                     server.disconnect(id);
                 }
+                // It has not opened anything, so there is nobody to tell
                 continue;
             }
             Input::Message(id, message) => server.receive(id, &message),
             Input::Disconnect(id) => {
                 outboxes.remove(&id);
-                server.disconnect(id);
-                continue;
+                server.disconnect(id)
             }
         };
 
         // How far each client was behind before. One answer can be larger than the limit.
         let mut behind: HashMap<ConnectionId, usize> = HashMap::new();
-        for action in actions {
+        let mut actions = VecDeque::from(actions);
+        while let Some(action) = actions.pop_front() {
             match action {
                 Action::Close(id) => _ = outboxes.remove(&id),
                 Action::Send(id, message) => {
@@ -128,7 +129,7 @@ fn run_engine(mut server: Server<FileStorage>, mut inputs: mpsc::Receiver<Input>
                         log::warn!("connection {id} is too slow");
                         outbox.abort.notify_one();
                         outboxes.remove(&id);
-                        server.disconnect(id);
+                        actions.extend(server.disconnect(id));
                     } else {
                         outbox.queued.fetch_add(message.len(), Ordering::Relaxed);
                         // If this fails, the connection is closed, and the engine will be told

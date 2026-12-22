@@ -9,6 +9,8 @@ pub enum Event {
     Rejected {
         reason: String,
     },
+    /// Someone else opened or closed the document, or selected something else, see `DocHandle::people`
+    People,
     /// The status of the server has changed, see `DocHandle::location`
     Status,
 }

@@ -34,7 +34,7 @@ mod remote;
 mod time;
 mod view;
 
-pub use binc_protocol::message::Entry;
+pub use binc_protocol::message::{Entry, Presence};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Location, Repo};

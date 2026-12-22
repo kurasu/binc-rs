@@ -202,6 +202,14 @@ fn describe(message: &[u8]) -> Result<String> {
             None => format!("Accepted {count}"),
         },
         Some(ServerMessage::Error(e)) => format!("Error: {}", e.text),
+        Some(ServerMessage::Person {
+            channel,
+            person,
+            presence,
+        }) => match presence {
+            Some(p) => format!("Person {person} on channel {channel}: {}", p.name),
+            None => format!("Person {person} on channel {channel} left"),
+        },
         None => return Err("an unknown message".into()),
     })
 }

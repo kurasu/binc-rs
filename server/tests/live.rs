@@ -183,6 +183,37 @@ fn edit_together() {
 }
 
 #[test]
+fn people() {
+    let mut server = Server::new(&[]);
+    let url = server.create("a.binc");
+    let (first, second) = (open(&Repo::new(), &url), open(&Repo::new(), &url));
+    let events = first.subscribe();
+    let seen = |doc: &DocHandle| -> Vec<(String, Vec<usize>)> {
+        let ids = |p: &binc_repo::Presence| p.nodes.iter().map(|id| id.index()).collect();
+        doc.people()
+            .iter()
+            .map(|p| (p.name.clone(), ids(p)))
+            .collect()
+    };
+    first.set_presence("ann", &[ROOT]);
+    let node = add(&second, "new");
+    second.set_presence("bob", &[node]);
+    let bob = || vec![("bob".to_string(), vec![1])];
+    wait_until("ann sees bob", || seen(&first) == bob());
+    wait_until("bob sees ann", || {
+        seen(&second) == [("ann".to_string(), vec![0])]
+    });
+    assert!(events.try_iter().any(|e| e == Event::People));
+
+    server.kill();
+    wait_until("nobody without a connection", || seen(&first).is_empty());
+    server.start();
+    wait_until("bob is back", || seen(&first) == bob());
+    drop(second);
+    wait_until("bob has left", || seen(&first).is_empty());
+}
+
+#[test]
 fn work_without_a_connection() {
     let mut server = Server::new(&[]);
     let url = server.create("a.binc");

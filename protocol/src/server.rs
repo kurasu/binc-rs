@@ -1,7 +1,8 @@
 //! The server's side of the protocol
 
 use crate::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage, choose_version,
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
+    choose_version,
 };
 use binc::alias::AliasMap;
 use binc::document::Document;
@@ -54,7 +55,50 @@ struct OpenDocument {
     document: Document,
     /// The hash at the end of the document
     hash: Hash,
-    followers: Vec<(ConnectionId, u64)>,
+    followers: Vec<Follower>,
+    /// The last number that was given to a follower
+    last_person: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Follower {
+    connection: ConnectionId,
+    channel: u64,
+    /// The number that others know them by
+    person: u64,
+    /// `None` for one who has not told anything, and doesn't hear about others either
+    presence: Option<Presence>,
+}
+
+impl OpenDocument {
+    /// The messages that tell the others about one of the followers, or that they left
+    fn tell_others(
+        &self,
+        follower: &Follower,
+        is_here: bool,
+    ) -> Vec<(ConnectionId, ServerMessage)> {
+        if follower.presence.is_none() {
+            return vec![];
+        }
+        let others = self.followers.iter();
+        let others = others.filter(|f| f.person != follower.person && f.presence.is_some());
+        let tell = |other: &Follower| {
+            let presence = follower.presence.clone().filter(|_| is_here);
+            (
+                other.connection,
+                person(other.channel, follower.person, presence),
+            )
+        };
+        others.map(tell).collect()
+    }
+}
+
+fn person(channel: u64, person: u64, presence: Option<Presence>) -> ServerMessage {
+    ServerMessage::Person {
+        channel,
+        person,
+        presence,
+    }
 }
 
 pub struct Server<S> {
@@ -129,13 +173,39 @@ impl<S: Storage> Server<S> {
         self.last_connection
     }
 
-    /// Tell that a connection is closed. It is fine if the server knows already.
-    pub fn disconnect(&mut self, connection: ConnectionId) {
-        self.connections.remove(&connection);
-        self.documents.retain(|_, open| {
-            open.followers.retain(|(c, _)| *c != connection);
-            !open.followers.is_empty()
-        });
+    /// Tell that a connection is closed, and return what to tell the others. It is fine if the server knows
+    /// already.
+    pub fn disconnect(&mut self, connection: ConnectionId) -> Vec<Action> {
+        self.remove(connection);
+        std::mem::take(&mut self.actions)
+    }
+
+    fn remove(&mut self, connection: ConnectionId) {
+        if let Some(state) = self.connections.remove(&connection) {
+            for (channel, path) in state.channels {
+                self.unfollow(connection, channel, &path);
+            }
+        }
+    }
+
+    fn unfollow(&mut self, connection: ConnectionId, channel: u64, path: &str) {
+        let Some(open) = self.documents.get_mut(path) else {
+            return;
+        };
+        let is_this = |f: &Follower| f.connection == connection && f.channel == channel;
+        if let Some(index) = open.followers.iter().position(is_this) {
+            let follower = open.followers.remove(index);
+            for (to, message) in open.tell_others(&follower, false) {
+                self.send(to, 0, message);
+            }
+        }
+        if self
+            .documents
+            .get(path)
+            .is_some_and(|o| o.followers.is_empty())
+        {
+            self.documents.remove(path);
+        }
     }
 
     /// Handle a message, and return what to do. A message from a connection that is closed is ignored.
@@ -176,7 +246,7 @@ impl<S: Storage> Server<S> {
     fn refuse(&mut self, connection: ConnectionId, request: u64, e: RemoteError) {
         self.send(connection, request, ServerMessage::Error(e));
         self.actions.push(Action::Close(connection));
-        self.disconnect(connection);
+        self.remove(connection);
     }
 
     fn handle(&mut self, connection: ConnectionId, request: u64, message: Option<ClientMessage>) {
@@ -231,6 +301,12 @@ impl<S: Storage> Server<S> {
             Some(ClientMessage::Close { channel }) => {
                 self.close(connection, channel);
                 Ok(ServerMessage::Done)
+            }
+            Some(ClientMessage::Present { channel, presence }) => {
+                match self.present(connection, channel, presence) {
+                    Ok(()) => Ok(ServerMessage::Done),
+                    Err(e) => return self.refuse(connection, request, e),
+                }
             }
         };
         let reply = result.unwrap_or_else(ServerMessage::Error);
@@ -314,6 +390,7 @@ impl<S: Storage> Server<S> {
             hash: document.hash(),
             document,
             followers: vec![],
+            last_person: 0,
         })
     }
 
@@ -339,7 +416,13 @@ impl<S: Storage> Server<S> {
         state.last_channel += 1;
         let channel = state.last_channel;
         state.channels.insert(channel, path);
-        open.followers.push((connection, channel));
+        open.last_person += 1;
+        open.followers.push(Follower {
+            connection,
+            channel,
+            person: open.last_person,
+            presence: None,
+        });
 
         let journal = &open.document.journal;
         let is_known = |revision: &usize| {
@@ -364,15 +447,45 @@ impl<S: Storage> Server<S> {
     }
 
     fn close(&mut self, connection: ConnectionId, channel: u64) {
-        if let Some(state) = self.connections.get_mut(&connection)
-            && let Some(path) = state.channels.remove(&channel)
-            && let Some(open) = self.documents.get_mut(&path)
-        {
-            open.followers.retain(|f| *f != (connection, channel));
-            if open.followers.is_empty() {
-                self.documents.remove(&path);
-            }
+        let state = self.connections.get_mut(&connection);
+        if let Some(path) = state.and_then(|s| s.channels.remove(&channel)) {
+            self.unfollow(connection, channel, &path);
         }
+    }
+
+    fn present(
+        &mut self,
+        connection: ConnectionId,
+        channel: u64,
+        presence: Presence,
+    ) -> Result<(), RemoteError> {
+        let malformed = |text| Err(error(ErrorCode::Malformed, text));
+        if presence.name.len() > Presence::MAX_NAME || presence.nodes.len() > Presence::MAX_NODES {
+            return malformed("the presence is too large");
+        }
+        let state = self.connections.get(&connection);
+        let path = state.and_then(|s| s.channels.get(&channel));
+        let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
+            return malformed("unknown channel");
+        };
+        let is_this = |f: &&mut Follower| f.connection == connection && f.channel == channel;
+        let Some(this) = open.followers.iter_mut().find(is_this) else {
+            return malformed("unknown channel");
+        };
+        let is_new = this.presence.is_none();
+        this.presence = Some(presence);
+        let this = this.clone();
+        let mut messages = open.tell_others(&this, true);
+        if is_new {
+            let others = open.followers.iter();
+            let others = others.filter(|f| f.person != this.person && f.presence.is_some());
+            let others = others.map(|f| person(channel, f.person, f.presence.clone()));
+            messages.extend(others.map(|message| (connection, message)));
+        }
+        for (to, message) in messages {
+            self.send(to, 0, message);
+        }
+        Ok(())
     }
 
     fn submit(
@@ -429,16 +542,18 @@ impl<S: Storage> Server<S> {
                 // the file.
                 let e = storage_error(e);
                 let open = self.documents.remove(&path);
-                for (follower, _) in open.map(|o| o.followers).unwrap_or_default() {
-                    if self.connections.contains_key(&follower) {
-                        self.refuse(follower, 0, e.clone());
+                for follower in open.map(|o| o.followers).unwrap_or_default() {
+                    if self.connections.contains_key(&follower.connection) {
+                        self.refuse(follower.connection, 0, e.clone());
                     }
                 }
                 return;
             }
             let messages = appended(journal, range.clone(), Some(open.hash), self.max_size);
             open.hash = journal.continue_hash(open.hash, range);
-            for (follower, channel) in open.followers.clone() {
+            let followers = open.followers.iter();
+            let followers: Vec<_> = followers.map(|f| (f.connection, f.channel)).collect();
+            for (follower, channel) in followers {
                 for message in &messages {
                     self.send(follower, 0, message.for_channel(channel));
                 }

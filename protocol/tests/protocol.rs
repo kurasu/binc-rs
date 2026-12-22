@@ -8,7 +8,7 @@ use binc::place::Place;
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage,
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
 };
 use binc_protocol::server::{Action, ConnectionId, Server, Storage};
 use std::collections::BTreeMap;
@@ -662,12 +662,32 @@ fn encoding() {
         rejected: Some("no".to_string()),
     };
     assert_eq!(hex(&accepted.encode(3)), "46030101026e6f");
+
+    let presence = Presence {
+        name: "ann".to_string(),
+        nodes: vec![ROOT, NodeId::new(5)],
+    };
+    let present = ClientMessage::Present {
+        channel: 1,
+        presence: presence.clone(),
+    };
+    assert_eq!(hex(&present.encode(4)), "07040103616e6e020005");
+    let person = ServerMessage::Person {
+        channel: 1,
+        person: 2,
+        presence: Some(presence),
+    };
+    assert_eq!(hex(&person.encode(0)), "480001020103616e6e020005");
 }
 
 #[test]
 fn messages_can_be_read_again() {
     let id = Some(Uuid::from_u128(5));
     let text = || "text".to_string();
+    let presence = || Presence {
+        name: text(),
+        nodes: vec![ROOT, NodeId::new(300)],
+    };
     let client = [
         connect(1, "token"),
         ClientMessage::List { path: text() },
@@ -693,6 +713,10 @@ fn messages_can_be_read_again() {
             places: vec![Place::After(NodeId::new(1 << 31))],
         },
         ClientMessage::Close { channel: 1 },
+        ClientMessage::Present {
+            channel: 1,
+            presence: presence(),
+        },
     ];
     for message in client {
         let mut bytes = message.encode(1000);
@@ -749,6 +773,16 @@ fn messages_can_be_read_again() {
             code: ErrorCode::Other(1000),
             text: text(),
         }),
+        ServerMessage::Person {
+            channel: 1,
+            person: 300,
+            presence: Some(presence()),
+        },
+        ServerMessage::Person {
+            channel: 1,
+            person: 300,
+            presence: None,
+        },
     ];
     for message in server {
         let mut bytes = message.encode(0);
@@ -757,4 +791,107 @@ fn messages_can_be_read_again() {
         assert_eq!(ServerMessage::decode(&bytes).unwrap(), expected);
     }
     assert_eq!(ServerMessage::decode(&[100, 5]).unwrap(), (5, None));
+}
+
+#[test]
+fn people_see_each_other() {
+    let (mut setup, documents) = Setup::new(3);
+    let present = |setup: &mut Setup, i: usize, nodes: &[NodeId]| {
+        let presence = Presence {
+            name: format!("person {i}"),
+            nodes: nodes.to_vec(),
+        };
+        setup.clients[i].0.set_presence(documents[i], presence);
+    };
+    let seen = |setup: &Setup, i: usize| -> Vec<(String, Vec<usize>)> {
+        let people = setup.clients[i].0.people(documents[i]).unwrap();
+        let ids = |p: &Presence| p.nodes.iter().map(|id| id.index()).collect();
+        people.values().map(|p| (p.name.clone(), ids(p))).collect()
+    };
+    let person = |i: usize, nodes: &[usize]| (format!("person {i}"), nodes.to_vec());
+
+    // Nobody hears about others before telling something
+    present(&mut setup, 0, &[ROOT]);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 1), []);
+    present(&mut setup, 1, &[]);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 0), [person(1, &[])]);
+    assert_eq!(seen(&setup, 1), [person(0, &[0])]);
+    assert_eq!(seen(&setup, 2), []);
+    let events = setup.events(0);
+    assert!(events.iter().any(|e| matches!(e, Event::People(_))));
+
+    // A new node only has an id for others when the server has confirmed it
+    let node = setup.edit(0, documents[0], |tx| tx.add_node("", ROOT));
+    present(&mut setup, 0, &[node]);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 1), [person(0, &[1])]);
+    // Only the last of many changes matters while the server has not answered
+    for _ in 0..10 {
+        present(&mut setup, 1, &[ROOT]);
+        present(&mut setup, 1, &[node, NodeId::new(1)]);
+    }
+    let messages = std::iter::from_fn(|| setup.clients[1].0.next_message());
+    let messages: Vec<_> = messages.collect();
+    assert_eq!(messages.len(), 1);
+    let connection = setup.clients[1].1;
+    let actions = setup.server.receive(connection, &messages[0]);
+    setup.to_clients.extend(actions);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 0), [person(1, &[1])]);
+
+    // Those who leave are gone, whether they close the document or lose the connection
+    setup.clients[1].0.close(documents[1]);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 0), []);
+    present(&mut setup, 2, &[]);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 2), [person(0, &[1])]);
+    let connection = setup.clients[0].1;
+    let actions = setup.server.disconnect(connection);
+    setup.to_clients.extend(actions);
+    setup.clients[0].0.disconnected();
+    assert_eq!(seen(&setup, 0), []);
+    setup.deliver_all();
+    assert_eq!(seen(&setup, 2), []);
+}
+
+#[test]
+fn server_from_before_presence() {
+    let mut client = Client::new("", "", Uuid::nil());
+    let document = client.open("a");
+    client.set_presence(document, Presence::default());
+    client.connected();
+    let error = RemoteError {
+        code: ErrorCode::Unsupported,
+        text: String::new(),
+    };
+    let replies = [
+        ServerMessage::Connected {
+            version: 1,
+            server: String::new(),
+            max_size: 1000,
+            operations: vec![],
+        },
+        ServerMessage::Opened {
+            channel: 1,
+            id: None,
+            start: 0,
+            current: 0,
+        },
+        ServerMessage::Error(error),
+    ];
+    for (i, reply) in replies.iter().enumerate() {
+        client.receive(&reply.encode(i as u64 + 1)).unwrap();
+        assert!(client.next_message().is_some() || i == 2);
+        while client.next_message().is_some() {}
+    }
+    assert_eq!(client.status(document), Some(Status::Live));
+    let presence = Presence {
+        name: "ö".repeat(200),
+        nodes: vec![ROOT],
+    };
+    client.set_presence(document, presence);
+    assert_eq!(client.next_message(), None);
 }

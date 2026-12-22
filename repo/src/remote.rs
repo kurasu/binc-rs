@@ -10,7 +10,7 @@ use crate::{Error, Event, Notice};
 use binc::document::Document;
 use binc::replica::Replica;
 use binc_protocol::client::{self, Client, DocumentId, Status};
-use binc_protocol::message::{Entry, ErrorCode};
+use binc_protocol::message::{Entry, ErrorCode, Presence};
 use binc_protocol::transport::{self, Reader, Received, SILENCE, Writer};
 use binc_protocol::url::DocumentUrl;
 use std::io;
@@ -72,6 +72,11 @@ impl State {
         replica.expect("the document is open until the end")
     }
 
+    pub fn people(&self) -> Vec<Presence> {
+        let people = self.client.people(self.id);
+        people.map_or(vec![], |p| p.values().cloned().collect())
+    }
+
     pub fn status(&self) -> ServerStatus {
         match (&self.connection, &self.failure) {
             (Connection::Refused(reason), _) => ServerStatus::Failed(reason.clone()),
@@ -103,6 +108,7 @@ impl State {
                     self.subscribers.send(&Event::Rejected { reason });
                     self.subscribers.send(&Event::Changed);
                 }
+                client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error.text),
                 _ => {}
             }
@@ -216,6 +222,13 @@ impl Remote {
         state.handle_events();
         self.shared.wake.notify_one();
         Ok(result)
+    }
+
+    pub fn set_presence(&self, presence: Presence) {
+        let mut state = lock(&self.shared.state);
+        let id = state.id;
+        state.client.set_presence(id, presence);
+        self.shared.wake.notify_one();
     }
 
     pub fn subscribe(&self, subscribe: impl FnOnce(&mut Subscribers)) {

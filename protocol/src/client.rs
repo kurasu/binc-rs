@@ -1,10 +1,11 @@
 //! The client's side of the protocol
 
 use crate::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, RemoteError, ServerMessage,
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
 };
 use binc::document::Document;
 use binc::error::Error;
+use binc::node_store::FIRST_ALIAS;
 use binc::operation::TransactionInfo;
 use binc::replica::{Draft, Replica};
 use binc::transaction::Transaction;
@@ -22,6 +23,8 @@ pub enum Event {
     Connected,
     /// Others changed the document, or everything has been received after opening it
     Changed(DocumentId),
+    /// Someone else came, selected something else, or left, see `Client::people`
+    People(DocumentId),
     /// The server didn't accept a transaction, so it is undone. The user should be told.
     Rejected {
         document: DocumentId,
@@ -97,6 +100,34 @@ struct OpenDocument {
     submitted: Option<(usize, usize)>,
     /// How many times in a row this client couldn't make sense of the document
     failures: usize,
+    /// What to tell others about this client, if anything
+    presence: Option<Presence>,
+    /// What the server knows of it
+    sent_presence: Option<Presence>,
+    is_presence_waiting: bool,
+    /// The others who have the document open
+    people: BTreeMap<u64, Presence>,
+}
+
+impl OpenDocument {
+    /// What the server is told now. It doesn't know the nodes that it has not confirmed.
+    fn presence(&self) -> Option<Presence> {
+        let presence = self.presence.as_ref()?;
+        let nodes = self.replica.nodes();
+        let ids = presence.nodes.iter().map(|id| nodes.resolve(*id));
+        let ids = ids.filter(|id| id.index() < FIRST_ALIAS && nodes.exists(*id));
+        Some(Presence {
+            name: presence.name.clone(),
+            nodes: ids.take(Presence::MAX_NODES).collect(),
+        })
+    }
+
+    /// There is no connection to the server for this document any more
+    fn forget_people(&mut self) {
+        self.sent_presence = None;
+        self.is_presence_waiting = false;
+        self.people.clear();
+    }
 }
 
 /// After the first failure, the document is received again from the start. If that fails as well, trying again
@@ -110,6 +141,7 @@ enum Request {
     Open(DocumentId),
     /// The channel is that of the document when it was submitted
     Submit(DocumentId, u64),
+    Present(DocumentId, u64),
     Close,
 }
 
@@ -132,6 +164,8 @@ pub struct Client {
     connections: u64,
     /// The operations that the server knows
     known_operations: BTreeSet<u64>,
+    /// False for a server from before there was presence
+    has_presence: bool,
     connection: Connection,
     documents: BTreeMap<DocumentId, OpenDocument>,
     last_document: u64,
@@ -169,6 +203,7 @@ impl Client {
             session,
             connections: 0,
             known_operations: BTreeSet::new(),
+            has_presence: true,
             connection: Connection::None,
             documents: BTreeMap::new(),
             last_document: 0,
@@ -251,12 +286,16 @@ impl Client {
             };
             self.events.push_back(event);
         }
-        for open in self.documents.values_mut() {
+        for (id, open) in &mut self.documents {
             open.state = match open.failures {
                 MAX_FAILURES.. => State::Failed,
                 _ => State::Offline,
             };
             open.submitted = None;
+            if !open.people.is_empty() {
+                self.events.push_back(Event::People(*id));
+            }
+            open.forget_people();
         }
     }
 
@@ -318,6 +357,10 @@ impl Client {
             state: State::Offline,
             submitted: None,
             failures: 0,
+            presence: None,
+            sent_presence: None,
+            is_presence_waiting: false,
+            people: BTreeMap::new(),
         };
         self.documents.insert(id, open);
         self.send_open(id);
@@ -386,6 +429,44 @@ impl Client {
         }
     }
 
+    /// Tell others who have the document open about this user, now and after connecting again. From then on,
+    /// `people` has the others.
+    pub fn set_presence(&mut self, id: DocumentId, mut presence: Presence) {
+        let end = (0..=Presence::MAX_NAME.min(presence.name.len()))
+            .rev()
+            .find(|i| presence.name.is_char_boundary(*i));
+        presence.name.truncate(end.unwrap_or(0));
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.presence = Some(presence);
+            self.send_presence(id);
+        }
+    }
+
+    /// The others who have the document open, by a number that each keeps while they are there. Only known with a
+    /// connection, and after `set_presence`.
+    pub fn people(&self, id: DocumentId) -> Option<&BTreeMap<u64, Presence>> {
+        self.documents.get(&id).map(|open| &open.people)
+    }
+
+    /// Tell the server about a new selection. If it still has to answer the last time, that is done later, so
+    /// that it isn't flooded.
+    fn send_presence(&mut self, id: DocumentId) {
+        if !self.has_presence {
+            return;
+        }
+        if let Some(open) = self.documents.get_mut(&id)
+            && let State::Live { channel } = open.state
+            && !open.is_presence_waiting
+            && let Some(presence) = open.presence()
+            && open.sent_presence.as_ref() != Some(&presence)
+        {
+            open.sent_presence = Some(presence.clone());
+            open.is_presence_waiting = true;
+            let message = ClientMessage::Present { channel, presence };
+            self.request(message, Request::Present(id, channel));
+        }
+    }
+
     fn send_open(&mut self, id: DocumentId) {
         if !matches!(self.connection, Connection::Ready { .. }) {
             return;
@@ -394,6 +475,7 @@ impl Client {
             && open.failures < MAX_FAILURES
         {
             open.state = State::Opening;
+            open.forget_people();
             let replica = &open.replica;
             let revision = replica.revision() as u64;
             let message = ClientMessage::Open {
@@ -503,6 +585,14 @@ impl Client {
                     operations,
                     hash,
                 } => self.appended(channel, revision, &operations, hash),
+                ServerMessage::Person {
+                    channel,
+                    person,
+                    presence,
+                } => {
+                    self.person(channel, person, presence);
+                    Ok(())
+                }
                 ServerMessage::Error(e) => Err(ConnectionError::Refused(e)),
                 _ => Ok(()),
             };
@@ -521,6 +611,7 @@ impl Client {
                 },
             ) => {
                 self.known_operations = operations.into_iter().collect();
+                self.has_presence = true;
                 let max_size = usize::try_from(max_size).unwrap_or(usize::MAX);
                 self.connection = Connection::Ready { max_size };
                 self.events.push_back(Event::Connected);
@@ -562,6 +653,17 @@ impl Client {
             }
             (Request::Submit(id, channel), ServerMessage::Accepted { count, rejected }) => {
                 self.accepted(id, channel, count, rejected);
+            }
+            (Request::Present(..), ServerMessage::Error(e)) if e.code == ErrorCode::Unsupported => {
+                self.has_presence = false;
+            }
+            (Request::Present(id, channel), ServerMessage::Done) => {
+                if let Some(open) = self.documents.get_mut(&id)
+                    && open.state == (State::Live { channel })
+                {
+                    open.is_presence_waiting = false;
+                    self.send_presence(id);
+                }
             }
             (_, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
             (Request::Close, _) => {}
@@ -606,6 +708,17 @@ impl Client {
         Ok(())
     }
 
+    fn person(&mut self, channel: u64, person: u64, presence: Option<Presence>) {
+        let is_open = |o: &OpenDocument| o.state == (State::Live { channel });
+        if let Some((id, open)) = self.documents.iter_mut().find(|(_, o)| is_open(o)) {
+            match presence {
+                Some(presence) => _ = open.people.insert(person, presence),
+                None => _ = open.people.remove(&person),
+            }
+            self.events.push_back(Event::People(*id));
+        }
+    }
+
     /// When everything has been received after opening, show it, and send what is waiting
     fn check_live(&mut self, id: DocumentId) {
         if let Some(open) = self.documents.get_mut(&id)
@@ -617,6 +730,7 @@ impl Client {
             open.replica.update_view();
             self.events.push_back(Event::Changed(id));
             self.submit(id);
+            self.send_presence(id);
         }
     }
 
@@ -655,6 +769,8 @@ impl Client {
         if matches!(open.state, State::Live { .. }) {
             open.replica.update_view();
             self.events.push_back(Event::Changed(id));
+            // A selected node may have got its real id, or be gone
+            self.send_presence(id);
         }
         self.check_live(id);
         Ok(())
@@ -668,6 +784,7 @@ impl Client {
         };
         open.replica.restart();
         open.submitted = None;
+        open.forget_people();
         open.failures += 1;
         if open.failures < MAX_FAILURES {
             self.send_open(id);

@@ -11,11 +11,13 @@ use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
 use binc::node_id::NodeId;
-use binc::node_store::{Node, NodeStore};
+use binc::node_store::{FIRST_ALIAS, Node, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
-use binc_protocol::message::{ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::message::{
+    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, ServerMessage,
+};
 use binc_protocol::server::{Action, ConnectionId, Server, Storage};
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -146,6 +148,8 @@ struct Peer {
     latency: u64,
     /// The transactions that were made, in order, and those that the server rejected
     made: Vec<Vec<Uuid>>,
+    /// The nodes that the user selected last, if any, for each document
+    selected: Vec<Option<Vec<NodeId>>>,
     rejected: BTreeSet<Uuid>,
 }
 
@@ -335,6 +339,7 @@ impl Simulation {
             Peer {
                 client,
                 made: vec![vec![]; documents.len()],
+                selected: vec![None; documents.len()],
                 documents,
                 link: None,
                 latency: random.time(latency),
@@ -453,7 +458,8 @@ impl Simulation {
                 if std::mem::take(&mut state.server_is_open)
                     && let Some(connection) = state.connection
                 {
-                    self.server.disconnect(connection);
+                    let actions = self.server.disconnect(connection);
+                    self.perform(actions);
                 }
             }
             What::DiskFailure => {
@@ -632,8 +638,17 @@ impl Simulation {
     fn edit(&mut self, i: usize) {
         let d = self.random.below(self.peers[i].documents.len());
         let document = self.peers[i].documents[d];
-        let client = &mut self.peers[i].client;
+        let peer = &mut self.peers[i];
+        let client = &mut peer.client;
         let random = &mut self.random;
+        if random.chance(20) {
+            let nodes: Vec<_> = client.replica(document).unwrap().nodes().nodes().collect();
+            let nodes = (0..random.below(3)).map(|_| nodes[random.below(nodes.len())].id);
+            let nodes: Vec<_> = nodes.collect();
+            peer.selected[d] = Some(nodes.clone());
+            let name = format!("{i}");
+            client.set_presence(document, Presence { name, nodes });
+        }
         match random.below(20) {
             0..=1 => {
                 let before = client.replica(document).unwrap().snapshot();
@@ -689,7 +704,40 @@ impl Simulation {
         self.send(i);
     }
 
+    /// In the end, everyone knows what the others have selected
+    fn check_people(&mut self) {
+        for d in 0..self.peers[0].documents.len() {
+            let mut all = vec![];
+            for peer in &self.peers {
+                let nodes = peer.client.replica(peer.documents[d]).unwrap().nodes();
+                let selected = peer.selected[d].as_ref().map(|selected| {
+                    let ids = selected.iter().map(|id| nodes.resolve(*id));
+                    let ids = ids.filter(|id| nodes.exists(*id) && id.index() < FIRST_ALIAS);
+                    ids.collect::<Vec<_>>()
+                });
+                all.push(selected);
+            }
+            for (i, peer) in self.peers.iter().enumerate() {
+                let people = peer.client.people(peer.documents[d]).unwrap();
+                let mut people: Vec<_> = people.values().cloned().collect();
+                people.sort_by(|a, b| a.name.cmp(&b.name));
+                let mut expected = vec![];
+                for (j, nodes) in all.iter().enumerate() {
+                    if let Some(nodes) = nodes
+                        && j != i
+                        && all[i].is_some()
+                    {
+                        let (name, nodes) = (j.to_string(), nodes.clone());
+                        expected.push(Presence { name, nodes });
+                    }
+                }
+                assert_eq!(people, expected, "client {i} sees other people");
+            }
+        }
+    }
+
     fn check(mut self) -> Statistics {
+        self.check_people();
         let mut statistics = Statistics {
             connections: self.links.len() as u64,
             ..Default::default()

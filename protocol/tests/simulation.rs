@@ -36,6 +36,8 @@ const CLIENTS: usize = 8;
 const END: u64 = 20_000;
 const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
 const ARRAY: &str = "rows";
+/// Much less than usual, so that there are many
+const CHECKPOINT_DISTANCE: usize = 500;
 const NAMES: [&str; 5] = ["red", "green", "blue", "white", ""];
 
 /// SplitMix64
@@ -200,6 +202,7 @@ struct Statistics {
     rejected: u64,
     connections: u64,
     operations: u64,
+    checkpoints: u64,
 }
 
 struct Simulation {
@@ -401,6 +404,7 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
 
 fn start_server(disk: Disk, max_size: usize, has_login: bool) -> Server<Disk> {
     let server = Server::new(disk, "simulation", "secret", max_size);
+    let server = server.with_checkpoint_distance(CHECKPOINT_DISTANCE);
     match has_login {
         true => server.with_login(LoginInfo {
             issuer: "issuer".to_string(),
@@ -786,6 +790,7 @@ impl Simulation {
                 Operation::Transaction { info, .. } => info.id.is_some_and(|id| {
                     self.peers[i].made[d].contains(&id) && !given_up.contains(&id)
                 }),
+                Operation::Checkpoint { .. } => true,
                 _ => false,
             };
             if journal.transactions_from(before.2).all(is_own) {
@@ -945,6 +950,9 @@ impl Simulation {
             let stored = Document::read(&mut file.as_slice()).unwrap();
             let tree = view(&stored.nodes);
             statistics.operations += stored.num_operations() as u64;
+            let is_checkpoint = |o: &&Operation| matches!(o, Operation::Checkpoint { .. });
+            let operations = stored.journal.operations().iter();
+            statistics.checkpoints += operations.filter(is_checkpoint).count() as u64;
             let mut ids = vec![];
             let mut authors = BTreeMap::new();
             for operation in stored.journal.operations() {
@@ -1011,6 +1019,7 @@ fn clients_converge() {
                             total.rejected += s.rejected;
                             total.connections += s.connections;
                             total.operations += s.operations;
+                            total.checkpoints += s.checkpoints;
                         }
                         Err(_) => failed.lock().unwrap().push(seed),
                     }
@@ -1020,8 +1029,8 @@ fn clients_converge() {
     });
     let total = total.into_inner().unwrap();
     println!(
-        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations",
-        total.made, total.rejected, total.connections, total.operations
+        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints",
+        total.made, total.rejected, total.connections, total.operations, total.checkpoints
     );
     let mut failed = failed.into_inner().unwrap();
     failed.sort();

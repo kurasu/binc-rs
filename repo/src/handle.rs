@@ -255,6 +255,14 @@ impl State {
         result
     }
 
+    /// The contents for the file, with a checkpoint (SP12) if it is time for one
+    fn encode_to_save(&mut self) -> Result<Vec<u8>, Error> {
+        if self.is_changed && self.document.needs_checkpoint() {
+            self.change(Document::add_checkpoint);
+        }
+        encode(&self.document)
+    }
+
     fn changed(&mut self) {
         self.is_changed = true;
         self.subscribers.send(&Event::Changed);
@@ -477,7 +485,7 @@ impl DocHandle {
         match &self.inner {
             Inner::Local(state) => {
                 let mut state = lock(state);
-                let bytes = encode(&state.document)?;
+                let bytes = state.encode_to_save()?;
                 state.file.as_mut().ok_or(Error::NeedsPath)?.save(&bytes)?;
                 state.saved();
                 Ok(())
@@ -508,7 +516,7 @@ impl DocHandle {
             }
         };
         let mut state = lock(this);
-        let bytes = encode(&state.document)?;
+        let bytes = state.encode_to_save()?;
         match &mut state.file {
             Some(file) if file.path == path && file.can_write() => file.overwrite(&bytes)?,
             _ => {

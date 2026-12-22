@@ -1,6 +1,7 @@
 # SP4: Document identity and hash
 
-Status: **accepted** 2026-12-21, not yet in the specification. [SP12](sp12-checkpoints.md) proposes another hash. Format change: one conventional attribute, and one optional informational operation.
+Status: **accepted** 2026-12-21, not yet in the specification. **Only the identity is still valid.** The hash and the checksum were replaced by [SP12](sp12-checkpoints.md) on 2026-12-22, and are
+only here for the reasons. Format change: one conventional attribute.
 
 ## Problem
 
@@ -23,7 +24,7 @@ needs nothing beyond v1.
 
 Names starting with `binc.` would be reserved for the spec.
 
-### Hash
+### Hash (replaced)
 
 Each revision has a hash that covers everything before it. With SHA-256 as `H`:
 
@@ -35,12 +36,12 @@ The bytes are used as they are in the file, so a tool that copies operations mus
 Two copies are the same up to revision n if their `h(n)` are equal. To continue from any point, a program
 only has to store 32 bytes.
 
-### Checksum operation
+### Checksum operation (replaced)
 
 Informational. Its data is the 32 bytes of `h(n-1)`, where n is its own revision: the hash of everything
 before it. A reader can check it to detect damage. How often to write one is up to the writer.
 
-Operation ID: 161. It replaces the experimental `Checksum` in binc-rs.
+Operation ID: 161, which is now `Checkpoint`. It replaced the experimental `Checksum` in binc-rs.
 
 ## Alternative considered
 
@@ -52,7 +53,7 @@ binc in a short time. Files are hashed once when loaded, so speed matters little
 
 v1 readers see an ordinary attribute, and skip the checksum.
 
-## Test vector
+## Test vector (replaced)
 
 For the file in SP1:
 

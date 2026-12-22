@@ -4,6 +4,7 @@ use binc::array::{Array, ElementType};
 use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
+use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
@@ -70,8 +71,13 @@ struct Setup {
 impl Setup {
     /// All clients are connected, and have opened a new document
     fn new(count: usize) -> (Setup, Vec<DocumentId>) {
+        Setup::with_checkpoints(count, Journal::CHECKPOINT_DISTANCE)
+    }
+
+    fn with_checkpoints(count: usize, distance: usize) -> (Setup, Vec<DocumentId>) {
+        let server = Server::new(Memory::default(), "test", "secret", 10_000);
         let mut setup = Setup {
-            server: Server::new(Memory::default(), "test", "secret", 10_000),
+            server: server.with_checkpoint_distance(distance),
             clients: vec![],
             to_clients: vec![],
         };
@@ -324,10 +330,13 @@ fn refused_connections() {
     };
     let good = connect(PROTOCOL_VERSION, "secret").encode(1);
     let version = ErrorCode::Version {
-        lowest: 1,
-        highest: 1,
+        lowest: PROTOCOL_VERSION,
+        highest: PROTOCOL_VERSION,
     };
-    assert_eq!(refused(&[connect(2, "").encode(1)]), version);
+    assert_eq!(
+        refused(&[connect(PROTOCOL_VERSION + 1, "").encode(1)]),
+        version
+    );
     assert_eq!(refused(&[connect(1, "guess").encode(1)]), ErrorCode::Token);
     assert_eq!(refused(&[list.encode(1)]), ErrorCode::Malformed);
     assert_eq!(refused(&[good.clone(), good.clone()]), ErrorCode::Malformed);
@@ -447,7 +456,7 @@ fn gives_up_on_a_document_it_cannot_read() {
             let (request, message) = ClientMessage::decode(&message).unwrap();
             let reply = match message.unwrap() {
                 ClientMessage::Connect { .. } => ServerMessage::Connected {
-                    version: 1,
+                    version: PROTOCOL_VERSION,
                     server: String::new(),
                     max_size: 1000,
                     operations: vec![],
@@ -521,7 +530,7 @@ fn copies_of_a_client_can_both_connect() {
 
     // The first message of an old connection doesn't replace a newer one
     let connect = |number| ClientMessage::Connect {
-        versions: (1, 1),
+        versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
         client: String::new(),
         token: String::new(),
         session: Uuid::from_u128(8),
@@ -532,6 +541,83 @@ fn copies_of_a_client_can_both_connect() {
     let actions = server.receive(old, &connect(1).encode(1));
     assert_eq!(actions.last(), Some(&Action::Close(old)));
     assert_eq!(actions.len(), 2);
+}
+
+#[test]
+fn the_server_writes_checkpoints() {
+    let (mut setup, documents) = Setup::with_checkpoints(2, 300);
+    for i in 0..20 {
+        let name = format!("{i} {}", "x".repeat(30));
+        setup.edit(i % 2, documents[i % 2], |tx| tx.set_name(ROOT, &name));
+        setup.deliver_all();
+    }
+    let stored = setup.stored();
+    let is_checkpoint = |o: &&Operation| matches!(o, Operation::Checkpoint { .. });
+    let count = stored.journal.operations().iter().filter(is_checkpoint);
+    assert!((3..10).contains(&count.count()));
+    for (i, document) in documents.iter().enumerate() {
+        let replica = setup.clients[i].0.replica(*document).unwrap();
+        assert_eq!(replica.revision(), stored.revision());
+        assert_eq!(replica.hash(), stored.hash());
+        assert_eq!(replica.drafts().len(), 0);
+        let events = setup.events(i);
+        assert!(!events.iter().any(|e| matches!(e, Event::Rejected { .. })));
+    }
+
+    // A client can't submit one, even if it is right
+    let info = TransactionInfo {
+        id: Some(Uuid::from_u128(9)),
+        ..Default::default()
+    };
+    let hash = stored.hash();
+    let checkpoint = encode(&Operation::Checkpoint { hash });
+    let transaction = encode(&Operation::Transaction { count: 1, info });
+    let submissions = [checkpoint.clone(), [transaction, checkpoint].concat()];
+    for (i, transactions) in submissions.into_iter().enumerate() {
+        let connection = setup.clients[i].1;
+        let submit = ClientMessage::Submit {
+            channel: 1,
+            transactions,
+            places: vec![],
+            revision: None,
+        };
+        let actions = setup.server.receive(connection, &submit.encode(90));
+        let is_close = |a: &Action| matches!(a, Action::Close(c) if *c == connection);
+        assert!(actions.iter().any(is_close), "{actions:?}");
+    }
+    assert_eq!(setup.stored().hash(), hash);
+}
+
+#[test]
+fn damaged_uploads_are_refused() {
+    let (mut setup, _) = Setup::new(1);
+    let mut document = Document::default();
+    document.assign_new_id().unwrap();
+    document.transact(|tx| tx.set_name(ROOT, "mine")).unwrap();
+    document.add_checkpoint();
+    document.transact(|tx| tx.set_name(ROOT, "last")).unwrap();
+    let mut operations = vec![];
+    let all = 0..document.num_operations();
+    let journal = &document.journal;
+    journal.write_operations(all, &mut operations).unwrap();
+    let mut create = |path: &str, operations: &[u8]| {
+        let create = ClientMessage::Create {
+            path: path.to_string(),
+            operations: operations.to_vec(),
+        };
+        let connection = setup.clients[0].1;
+        let actions = setup.server.receive(connection, &create.encode(90));
+        let [Action::Send(_, reply)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        ServerMessage::decode(reply).unwrap().1.unwrap()
+    };
+    assert_eq!(create("good.binc", &operations), ServerMessage::Done);
+    let position = operations.windows(4).position(|w| w == b"mine").unwrap();
+    operations[position] = b'x';
+    let reply = create("bad.binc", &operations);
+    let is_invalid = |r: &ServerMessage| matches!(r, ServerMessage::Error(e) if e.code == ErrorCode::InvalidDocument);
+    assert!(is_invalid(&reply), "{reply:?}");
 }
 
 #[test]
@@ -604,7 +690,7 @@ fn server_that_does_not_know_an_operation() {
     let v1 = (1..=9).collect();
     let replies = [
         ServerMessage::Connected {
-            version: 1,
+            version: PROTOCOL_VERSION,
             server: String::new(),
             max_size: 1000,
             operations: v1,
@@ -746,7 +832,7 @@ fn messages_can_be_read_again() {
     };
     let server = [
         ServerMessage::Connected {
-            version: 1,
+            version: PROTOCOL_VERSION,
             server: text(),
             max_size: 1 << 20,
             operations: vec![1, 300],
@@ -882,7 +968,7 @@ fn server_from_before_presence() {
     let error = RemoteError::new(ErrorCode::Unsupported, String::new());
     let replies = [
         ServerMessage::Connected {
-            version: 1,
+            version: PROTOCOL_VERSION,
             server: String::new(),
             max_size: 1000,
             operations: vec![],

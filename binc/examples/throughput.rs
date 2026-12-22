@@ -132,6 +132,23 @@ fn files() -> Result<Document, Error> {
     Ok(document)
 }
 
+/// The same document with checkpoints, as a server writes them
+fn with_checkpoints(document: &Document) -> Result<Document, Error> {
+    let journal = &document.journal;
+    let mut result = Document::default();
+    let mut bytes = vec![];
+    for transaction in journal.transactions() {
+        journal.write_operations(transaction, &mut bytes)?;
+        if bytes.len() >= Journal::CHECKPOINT_DISTANCE {
+            result.append_operations(&bytes)?;
+            result.add_checkpoint();
+            bytes.clear();
+        }
+    }
+    result.append_operations(&bytes)?;
+    Ok(result)
+}
+
 fn fastest<R>(mut run: impl FnMut() -> R) -> Duration {
     let time = |_| {
         let start = Instant::now();
@@ -156,7 +173,8 @@ fn scan(file: &[u8]) -> usize {
     count
 }
 
-fn measure(name: &str, document: Document) {
+fn measure(name: &str, original: Document) {
+    let document = with_checkpoints(&original).unwrap();
     let mut file = vec![];
     document.write(&mut file).unwrap();
     let count = scan(&file);
@@ -181,6 +199,7 @@ fn measure(name: &str, document: Document) {
     let build = || Document::new(copies.borrow_mut().pop().unwrap()).unwrap();
     print("check them and build nodes", fastest(build));
     print("hash", fastest(|| document.hash()));
+    print("hash without checkpoints", fastest(|| original.hash()));
     print(
         "write",
         fastest(|| {

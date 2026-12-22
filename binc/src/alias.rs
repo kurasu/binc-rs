@@ -180,7 +180,7 @@ impl Document {
             let original = &journal.operations()[index];
             if matches!(
                 original,
-                Operation::Checksum { .. } | Operation::Snapshot { .. }
+                Operation::Checkpoint { .. } | Operation::Snapshot { .. }
             ) {
                 return Err(InvalidOperation::NotAnEdit);
             }

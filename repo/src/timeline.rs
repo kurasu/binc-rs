@@ -45,6 +45,14 @@ pub(crate) fn log(document: &Document, revision: usize, limit: usize) -> Vec<Log
     let done = transactions.skip_while(|range| range.end > revision);
     let entry =
         |range: Range<usize>| LogEntry::new(Some(range.clone()), &journal.operations()[range]);
+    // A checkpoint is not a change
+    let is_checkpoint = |range: &Range<usize>| {
+        matches!(
+            journal.operations()[range.start],
+            Operation::Checkpoint { .. }
+        )
+    };
+    let done = done.filter(|range| !is_checkpoint(range));
     let mut entries: Vec<_> = done.take(limit).map(entry).collect();
     entries.reverse();
     entries

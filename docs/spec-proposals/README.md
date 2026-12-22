@@ -16,7 +16,7 @@ Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPEC
 | 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations. **On hold** since. | No |
 | 4 | [SP1](sp1-transactions.md) Transactions | How are operations grouped? | A header operation before the group | Yes, optional |
 | 5 | [SP5](sp5-id-allocation.md) Id allocation | How do several clients create nodes without colliding? | The server assigns the ids; files stay contiguous | No |
-| 6 | [SP4](sp4-identity-and-hash.md) Identity and hash | How is a document identified, and drift detected? | A root attribute, and a SHA-256 chain | Yes, optional |
+| 6 | [SP4](sp4-identity-and-hash.md) Identity and hash | How is a document identified, and drift detected? | A root attribute. The hash was replaced by SP12. | Yes, optional |
 | 7 | [SP3](sp3-operation-size.md) Operation size | What if the size of a *known* operation doesn't match its fields? | Later fields: skip them, keep them when copying | No |
 | 8 | [Live sync protocol](live-sync-protocol.md) | Is the outline the right shape to write out in full? | Yes; the full text is now a draft to decide on | No |
 
@@ -33,7 +33,7 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 
 ## Round 3
 
-**Accepted by the spec owner on 2026-12-22:** [SP9](sp9-frozen-operations.md), the operations that are frozen. Everything beyond v1
+**Accepted by the spec owner on 2026-12-22:** [SP9](sp9-frozen-operations.md), the operations that are decided. Only v1 is stable. Everything beyond it
 is now the [draft of binc v2](binc-v2.md), which also lists what is still to be decided, and the richer data types for later.
 
 ## Round 4
@@ -45,8 +45,8 @@ Draft, to be decided by the spec owner: [SP11](sp11-compaction.md), compaction, 
 
 ## Round 5
 
-From phase 9, which measured the [throughput](../throughput.md). Draft, to be decided by the spec owner: [SP12](sp12-checkpoints.md), checkpoints in
-the file, where the document hash starts again, instead of the chain of SP4.
+**Accepted by the spec owner on 2026-12-22,** from phase 9, which measured the [throughput](../throughput.md): [SP12](sp12-checkpoints.md), checkpoints in
+the file, where the document hash starts again, instead of the chain of SP4. The live sync protocol has version 2 since then.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

@@ -7,10 +7,10 @@ It decodes every message of the server as the protocol describes it, follows eac
 `Appended` messages with the hash after each one, and compares the result with the file that is stored.
 """
 
-import hashlib
 import sys
 
-from binc import HEADER, TRANSACTION, File, Reader
+from binc import CHECKPOINT, HEADER, TRANSACTION, File, Reader
+from blake3 import blake3
 
 
 def boolean(r):
@@ -92,18 +92,19 @@ class Copy:
     """What a client has of a document"""
 
     def __init__(self, operations):
-        self.operations = list(operations)
-        self.hash = hashlib.sha256(HEADER).digest()
-        for operation in self.operations:
-            self.add_hash(operation)
-
-    def add_hash(self, operation):
-        self.hash = hashlib.sha256(self.hash + operation).digest()
+        self.operations = []
+        self.piece = HEADER  # what the hash covers (SP12)
+        self.append(b"".join(operations))
 
     def append(self, operations):
-        for _, operation, _ in split(operations):
+        for number, operation, _ in split(operations):
             self.operations.append(operation)
-            self.add_hash(operation)
+            if number == CHECKPOINT:
+                self.piece = b""
+            self.piece += operation
+
+    def hash(self):
+        return blake3(self.piece)
 
 
 def transactions(operations):
@@ -113,7 +114,7 @@ def transactions(operations):
         if number == TRANSACTION:
             content.varint()
             current = result.setdefault(data(content), [])
-        else:
+        elif number != CHECKPOINT:
             current.append(number)
     return result
 
@@ -150,7 +151,7 @@ def check(path):
                 stored = [o for _, o, _ in split(File(known).data[8 : File(known).length])]
                 copy = copies[first, channel] = Copy(stored[:start])
                 assert start in (0, asked[1][2]), "an unexpected start"
-                assert start == 0 or copy.hash == asked[1][3], "a start with another hash"
+                assert start == 0 or copy.hash() == asked[1][3], "a start with another hash"
                 assert current == len(stored), "wrong current revision"
                 copy.file = file
             elif name == "Appended":
@@ -158,7 +159,7 @@ def check(path):
                 copy = copies[first, channel]
                 copy.append(operations)
                 assert len(copy.operations) == revision, "wrong revision"
-                assert copy.hash == expected, "wrong hash"
+                assert copy.hash() == expected, "wrong hash"
                 documents[copy.file] = HEADER + b"".join(copy.operations)
                 appended.update(transactions(operations))
             elif name == "Accepted":

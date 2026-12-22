@@ -1,7 +1,7 @@
 # SP10: Images, binary data and arrays
 
 Status: **accepted** by the spec owner, 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: six new operations.
-Implemented in binc-rs. The operations are not declared frozen (SP9) yet.
+Implemented in binc-rs.
 
 **Changed on the same day** by the spec owner: Zstandard instead of zlib, no practical limit for the size, integers with 24 bits, and undo that rather does less
 than something wrong. While implementing this, four details were chosen, for the spec owner to confirm. They are marked with **†**.

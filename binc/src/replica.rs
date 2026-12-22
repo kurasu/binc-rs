@@ -3,6 +3,7 @@
 use crate::alias::{AliasMap, Aliases, IdKind, defined_name};
 use crate::document::Document;
 use crate::error::Error;
+use crate::hash::RunningHash;
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
@@ -152,7 +153,7 @@ impl Draft {
 /// queue: only the server decides whether it is rejected.
 pub struct Replica {
     confirmed: Document,
-    hash: Hash,
+    hash: RunningHash,
     /// The view: the confirmed nodes with the drafts applied
     nodes: Arc<NodeStore>,
     drafts: VecDeque<Draft>,
@@ -180,7 +181,7 @@ impl Replica {
     pub fn new(session: Uuid) -> Replica {
         let confirmed = Document::default();
         let mut replica = Replica {
-            hash: confirmed.hash(),
+            hash: RunningHash::new(),
             nodes: Arc::default(),
             confirmed,
             drafts: VecDeque::new(),
@@ -203,7 +204,7 @@ impl Replica {
     /// would get the same ids as earlier ones.
     pub fn resume(session: Uuid, confirmed: Document, drafts: Vec<Draft>) -> Replica {
         let mut replica = Replica::new(session);
-        replica.hash = confirmed.hash();
+        replica.hash = confirmed.journal.running_hash(confirmed.journal.len());
         replica.confirmed = confirmed;
         let mut aliases = Aliases::default();
         for operation in drafts.iter().flat_map(|d| &d.operations) {
@@ -267,7 +268,7 @@ impl Replica {
 
     /// The hash of the confirmed document
     pub fn hash(&self) -> Hash {
-        self.hash
+        self.hash.value()
     }
 
     /// The transactions that the server has not confirmed, in order
@@ -410,7 +411,7 @@ impl Replica {
         self.is_stale = true;
         self.confirmed.append_operations(operations)?;
         let journal = &self.confirmed.journal;
-        self.hash = journal.continue_hash(self.hash, start..journal.len());
+        self.hash.add(journal, start..journal.len());
 
         let mut count = 0;
         let mut moved = Moved::default();
@@ -560,7 +561,7 @@ impl Replica {
             }
         }
         self.confirmed = Document::default();
-        self.hash = self.confirmed.hash();
+        self.hash = RunningHash::new();
         self.is_stale = true;
         self.moved = Moved::default();
     }

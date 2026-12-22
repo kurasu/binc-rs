@@ -151,7 +151,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         (text(), text()).prop_map(|(author, message)| Operation::Snapshot { author, message }),
-        any::<[u8; 32]>().prop_map(|hash| Operation::Checksum { hash }),
+        any::<[u8; 32]>().prop_map(|hash| Operation::Checkpoint { hash }),
         (number(), info()).prop_map(|(count, info)| Operation::Transaction { count, info }),
         (node_id(), text(), text(), number()).prop_map(|(node, comment, author, response_to)| {
             Operation::AddComment {
@@ -244,7 +244,7 @@ enum Edit {
         info: TransactionInfo,
         fail: bool,
     },
-    Checksum,
+    Checkpoint,
     Undo,
     Redo,
 }
@@ -254,7 +254,7 @@ fn edit() -> impl Strategy<Value = Edit> {
         12 => likely_operation().prop_map(Edit::Apply),
         3 => (vec(likely_operation(), 0..5), info(), any::<bool>())
             .prop_map(|(operations, info, fail)| Edit::Transact { operations, info, fail }),
-        1 => Just(Edit::Checksum),
+        1 => Just(Edit::Checkpoint),
         2 => Just(Edit::Undo),
         1 => Just(Edit::Redo),
     ]
@@ -280,8 +280,8 @@ fn apply_edit(doc: &mut Document, edit: Edit) -> bool {
             });
             result.is_ok()
         }
-        Edit::Checksum => {
-            doc.add_checksum().unwrap();
+        Edit::Checkpoint => {
+            doc.add_checkpoint();
             true
         }
         Edit::Undo => {
@@ -336,6 +336,25 @@ proptest! {
         let mut again = vec![];
         copy.write(&mut again).unwrap();
         prop_assert_eq!(again, bytes);
+    }
+
+    /// Following along gives the same hash as reading the whole document, wherever checkpoints are
+    #[test]
+    fn running_hashes(edits in vec(edit(), 0..40), cuts in vec(any::<prop::sample::Index>(), 0..6)) {
+        let mut doc = Document::default();
+        for edit in edits {
+            apply_edit(&mut doc, edit);
+        }
+        let journal = &doc.journal;
+        let mut cuts: Vec<usize> = cuts.iter().map(|c| c.index(journal.len() + 1)).collect();
+        cuts.sort();
+        let mut hash = journal.running_hash(0);
+        let mut start = 0;
+        for cut in cuts {
+            hash.add(journal, start..cut);
+            start = cut;
+            prop_assert_eq!(hash.value(), journal.hash_at(cut));
+        }
     }
 
     /// Compared with doing it element by element
@@ -596,7 +615,7 @@ proptest! {
         }
         let loaded = Document::load(&mut file.as_slice()).unwrap();
         let bytes = save(&loaded.document);
-        if !matches!(loaded.problem, Some(Problem::Checksum { .. })) {
+        if !matches!(loaded.problem, Some(Problem::Checkpoint { .. })) {
             prop_assert!(Document::read(&mut bytes.as_slice()).is_ok());
             prop_assert!(file.starts_with(&bytes));
         }

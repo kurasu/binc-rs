@@ -15,9 +15,11 @@ import sys
 import uuid
 from compression import zstd
 
+from blake3 import blake3
+
 HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
-TRANSACTION, CHECKSUM = 160, 161
+TRANSACTION, CHECKPOINT = 160, 161
 UUID = 66
 # Operation: name, size in bytes, and whether it is signed (SP9). 69 and 74 are not part of the format, and 85 is in SP10.
 INTEGERS = {
@@ -363,14 +365,14 @@ class File:
             raise SystemExit("not a binc file, or an unsupported version")
         self.data = data
         self.problem = "none"
-        wrong_checksum = None
+        wrong_checkpoint = None
 
         # Read as far as possible. `boundary` is the end of the last complete transaction.
         document = Document()
         position = len(HEADER)
-        digest = hashlib.sha256(HEADER).digest()
+        piece = 0  # where the hash starts (SP12)
         revision = transactions = missing = 0
-        boundary = (position, digest, revision, transactions)
+        boundary = (position, piece, revision, transactions)
         while position < len(data):
             try:
                 frame = Reader(data, position)
@@ -387,16 +389,18 @@ class File:
                     count = read_transaction(content)
                     if missing:
                         raise Invalid("a transaction in a transaction")
-                elif operation == CHECKSUM:
-                    if content.bytes(32) != digest and wrong_checksum is None:
-                        wrong_checksum = (position, revision)
+                elif operation == CHECKPOINT:
+                    if missing:
+                        raise Invalid("a checkpoint in a transaction")
+                    if content.bytes(32) != blake3(data[piece:position]) and wrong_checkpoint is None:
+                        wrong_checkpoint = (position, revision)
+                    piece = position
                 else:
                     document.apply(operation, content)
             except (Invalid, Torn, UnicodeDecodeError):
                 self.problem = f"invalid {revision}"
                 break
 
-            digest = hashlib.sha256(digest + data[position : frame.position]).digest()
             position = frame.position
             if missing:
                 missing -= 1
@@ -404,16 +408,17 @@ class File:
                 missing = count
                 transactions += 1
             if not missing:
-                boundary = (position, digest, revision, transactions)
+                boundary = (position, piece, revision, transactions)
 
         if missing and self.problem == "none":
             self.problem = "torn"
-        self.length, self.hash, self.revision, self.transactions = boundary
+        self.length, piece, self.revision, self.transactions = boundary
+        self.hash = blake3(data[piece : self.length])
         # Leave out the last transaction if it was not complete, or not valid
         is_whole = position == self.length and not self.problem.startswith("invalid")
         self.document = document if is_whole else self.replay()
-        if wrong_checksum and wrong_checksum[0] < self.length:
-            self.problem = f"checksum {wrong_checksum[1]}"
+        if wrong_checkpoint and wrong_checkpoint[0] < self.length:
+            self.problem = f"checkpoint {wrong_checkpoint[1]}"
 
     def replay(self):
         document = Document()

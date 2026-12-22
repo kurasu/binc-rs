@@ -100,7 +100,7 @@ pub fn dump_info(loaded: &Loaded) -> String {
         None => "none".to_string(),
         Some(Problem::Torn) => "torn".to_string(),
         Some(Problem::Invalid { revision, .. }) => format!("invalid {revision}"),
-        Some(Problem::Checksum { revision }) => format!("checksum {revision}"),
+        Some(Problem::Checkpoint { revision }) => format!("checkpoint {revision}"),
     };
     let document = &loaded.document;
     let hash = hex(&document.hash());

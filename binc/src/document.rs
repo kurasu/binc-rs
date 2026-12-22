@@ -1,4 +1,5 @@
 use crate::error::{Error, InvalidOperation, Problem};
+use crate::hash::is_checkpoint;
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_id::NodeId;
@@ -135,8 +136,8 @@ impl Document {
             None => problem,
         };
         // Damage is the most likely cause of any other problem, so report that first
-        let problem = match journal.find_wrong_checksum() {
-            Some(revision) => Some(Problem::Checksum { revision }),
+        let problem = match journal.find_wrong_checkpoint(0) {
+            Some(revision) => Some(Problem::Checkpoint { revision }),
             None => problem,
         };
         // Nothing is wrong with the file, so don't leave out the rest
@@ -292,14 +293,26 @@ impl Document {
         self.transact_with(info, |_| Ok(()))
     }
 
-    /// Add a checksum of everything up to now, so that damage to the file can be detected
-    pub fn add_checksum(&mut self) -> Result<(), Error> {
+    /// Add a checkpoint (SP12), so that damage to the file before it is found, and that the hash of what follows
+    /// doesn't depend on the size of the document.
+    pub fn add_checkpoint(&mut self) {
         self.discard_undone();
-        let hash = self.hash();
-        let checksum = Operation::Checksum { hash };
-        self.journal
-            .append(Journal::from_operations(vec![checksum])?);
-        Ok(())
+        self.add_checkpoint_with(self.hash());
+    }
+
+    /// Like `add_checkpoint`, if the hash is known already
+    pub fn add_checkpoint_with(&mut self, hash: Hash) {
+        debug_assert_eq!(hash, self.hash());
+        let checkpoint = Journal::from_operations(vec![Operation::Checkpoint { hash }]);
+        self.journal.append(checkpoint.expect("it is complete"));
+    }
+
+    /// Whether whoever writes the file should add a checkpoint now. Not if something was undone, because then it could
+    /// not be redone any more.
+    pub fn needs_checkpoint(&self) -> bool {
+        let is_at_end = self.undo_revision.is_none();
+        let length = || self.journal.running_hash(self.journal.len()).piece_length();
+        is_at_end && length() >= Journal::CHECKPOINT_DISTANCE
     }
 
     /// Add operations that were made elsewhere, encoded as in a file. If the document is not
@@ -316,12 +329,9 @@ impl Document {
             let revision = from + index + 1;
             problem = Some(Problem::Invalid { revision, reason });
         }
-        let has_checksum = self.journal.operations()[from..]
-            .iter()
-            .any(|o| matches!(o, Operation::Checksum { .. }));
-        if problem.is_none() && has_checksum {
-            let wrong = self.journal.find_wrong_checksum();
-            problem = wrong.map(|revision| Problem::Checksum { revision });
+        if problem.is_none() {
+            let wrong = self.journal.find_wrong_checkpoint(from);
+            problem = wrong.map(|revision| Problem::Checkpoint { revision });
         }
 
         if let Some(problem) = problem {
@@ -368,7 +378,7 @@ impl Document {
         self.undo_revision.unwrap_or(self.journal.len())
     }
 
-    /// The hash of the document at the current revision (SP4)
+    /// The hash of the document at the current revision (SP12)
     pub fn hash(&self) -> Hash {
         self.journal.hash_at(self.revision())
     }
@@ -441,7 +451,11 @@ impl Document {
                 }
             }
         } else if self.can_undo() {
-            self.go_to(self.journal.previous_boundary(self.revision()));
+            let mut revision = self.journal.previous_boundary(self.revision());
+            while revision > 0 && self.is_checkpoint(revision) {
+                revision = self.journal.previous_boundary(revision);
+            }
+            self.go_to(revision);
         }
     }
 
@@ -458,8 +472,18 @@ impl Document {
                 }
             }
         } else if self.can_redo() {
-            self.go_to(self.journal.next_boundary(self.revision()));
+            let mut revision = self.journal.next_boundary(self.revision());
+            while self.is_checkpoint(revision) {
+                revision += 1;
+            }
+            self.go_to(revision);
         }
+    }
+
+    /// Whether the operation after a revision is a checkpoint, which isn't a change that can be undone
+    fn is_checkpoint(&self, revision: usize) -> bool {
+        let next = self.journal.operations().get(revision);
+        next.is_some_and(is_checkpoint)
     }
 
     fn go_to(&mut self, revision: usize) {

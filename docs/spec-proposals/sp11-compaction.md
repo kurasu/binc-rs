@@ -27,7 +27,7 @@ before them. "Keep nothing" is possible as well.
    2. If the highest node id that was ever used belongs to a node that is gone: `Add Node` with that id, and `Remove Node`.
    3. The nodes, each parent before its children, and children in their order. For each one `Add Node`, then the name, the
       attributes and the tags, by id. The root has no `Add Node`, and gets a `Set Type` if it has a type.
-3. All operations after the new beginning, byte for byte, except `Checksum`, which is left out.
+3. All operations after the new beginning, byte for byte, except `Checkpoint` (SP12), because the hashes are different. New ones are written instead.
 
 The operations of step 2 are a transaction, with a new id, the time of the last removed transaction, no author, and a message
 such as "Earlier history was removed". So the history shows where it starts. If that would be larger than a message of the live
@@ -45,7 +45,7 @@ The new file replaces the old one in one step, by renaming it. A crash leaves th
 
 ### What is lost
 
-Who changed what and when before the new beginning, labels from that time, going back to it, and `Checksum` operations. The
+Who changed what and when before the new beginning, labels from that time, going back to it, and the old checkpoints. The
 program should say so before it does it, and an application should never do it by itself unless somebody has set it up.
 
 It also deletes: what was removed from the document before the new beginning is really gone from the file. Backups and

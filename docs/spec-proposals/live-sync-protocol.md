@@ -1,8 +1,11 @@
-# Live sync protocol, version 1
+# Live sync protocol, version 2
 
 Status: **draft for the spec owner.** The outline was accepted on 2026-12-21; this is the complete text, with
 some additions listed [at the end](#to-be-decided). A separately versioned appendix to the spec. Implemented in
-[`protocol/`](../../protocol/src/lib.rs). Depends on SP1, SP4, SP5 and SP6.
+[`protocol/`](../../protocol/src/lib.rs). Depends on SP1, SP4, SP5, SP6 and SP12.
+
+Version 2 has the same messages as version 1, but the hash is that of [SP12](sp12-checkpoints.md), a client doesn't have to compute it, and
+the server adds checkpoints. Version 1 was a draft, and nobody has to support it.
 
 ## Purpose
 
@@ -48,7 +51,7 @@ Fields use the encodings of the file format:
 | varint | As in the spec |
 | string | varint size, then UTF-8 |
 | bytes | varint size, then the bytes |
-| uuid, hash | bytes, with a size of 16 or 32. Size 0 means that there is none, where that is allowed. |
+| uuid, hash | bytes, with a size of 16 or 32. A hash is that of the document at some revision (SP12). Size 0 means that there is none, where that is allowed. |
 | bool | One byte, 0 or 1 |
 | varints | varint count, then each varint |
 
@@ -158,14 +161,16 @@ bool true | string issuer | string client id | string scopes | string audience
 ## Creating a document
 
 `Create` has the operations of the new file, without the file header. They can be those of an existing file, with its
-whole history. The document must be valid and have an id (SP4), which the client picks for a new one.
+whole history. The document must be valid and have an id (SP4), which the client picks for a new one. That includes all
+checkpoints (SP12), which the server compares before it stores anything.
 
 If the path exists already, and that document starts with exactly these operations, the reply is `Done`. So a client
 that didn't get the reply can send the same message again.
 
 ## Opening a document
 
-1. The client sends the last revision it has and the hash there, or revision 0.
+1. The client sends the last revision it has and the hash there, or revision 0. It can compute the hash, or send the one that it got with
+   that revision in the last `Appended`.
 2. If the id and hash match, the server starts from that revision. Otherwise it answers with start
    revision 0, and the client discards its confirmed copy. Changes it hasn't sent yet are kept, and so
    is what the user sees until everything has been received.
@@ -200,7 +205,10 @@ user that its unsent changes don't belong there, instead of sending them.
 If writing fails, the server closes the connections of all clients that have the document open, and reads the file
 again when it is opened. It cuts off a last transaction that was not completely written.
 
-A transaction without an id, `Checksum`, and an alias that is not defined in the same `Submit` are not allowed.
+A transaction without an id, `Checkpoint`, and an alias that is not defined in the same `Submit` are not allowed.
+
+Only the server adds checkpoints (SP12): after a transaction, once there is about 1 MB since the last one. It sends them in `Appended` like
+everything else, but not as part of a transaction, so they have no id.
 
 The server keeps the number and order of the operations in a transaction, because the client compares them. It keeps
 bytes after the known fields of an operation (SP3), also when it changes the operation.
@@ -260,8 +268,8 @@ a rejected one.
 
 ## Receiving changes
 
-For each `Appended`, the client applies the operations to its confirmed copy and compares the hash. If it
-differs, or an operation is invalid, the client closes the document and opens it again from revision 0. If that fails as
+For each `Appended`, the client applies the operations to its confirmed copy. It may also compute the hash and compare it, to find mistakes
+of its own, but it doesn't have to. If the hash differs, or an operation is invalid, the client closes the document and opens it again from revision 0. If that fails as
 well, the client and the server disagree about what is valid. The client then stops, tells the user, and keeps the
 changes that it hasn't sent.
 

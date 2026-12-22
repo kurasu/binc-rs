@@ -1,8 +1,8 @@
 use crate::error::{Error, InvalidOperation, Problem};
+use crate::hash::{RunningHash, is_checkpoint};
 use crate::operation::Operation;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::{self, Read, Write};
@@ -22,6 +22,8 @@ pub struct Journal {
     raw: BTreeMap<usize, Vec<u8>>,
     /// The index of the first operation of each transaction
     starts: Vec<usize>,
+    /// The indexes of all checkpoints
+    checkpoints: Vec<usize>,
 }
 
 /// What could be read from a sequence of operations
@@ -93,6 +95,9 @@ fn parse(bytes: &[u8]) -> Parsed {
             Ok((Operation::Transaction { .. }, _)) if missing > 0 => {
                 Err(InvalidOperation::NestedTransaction)
             }
+            Ok((Operation::Checkpoint { .. }, _)) if missing > 0 => {
+                Err(InvalidOperation::CheckpointInTransaction)
+            }
             decoded => decoded,
         };
         let (operation, is_same) = match decoded {
@@ -112,6 +117,9 @@ fn parse(bytes: &[u8]) -> Parsed {
             if let Operation::Transaction { count, .. } = operation {
                 missing = count;
             }
+        }
+        if is_checkpoint(&operation) {
+            journal.checkpoints.push(journal.len());
         }
         if !is_same {
             journal.raw.insert(journal.len(), frame.to_vec());
@@ -140,6 +148,8 @@ impl Journal {
     pub const CONTAINER_ID: u32 = u32::from_be_bytes(*b"binc");
     pub const CONTAINER_VERSION: u32 = 1;
     pub const HEADER_LENGTH: usize = 8;
+    /// Those who write files add a checkpoint after this many bytes
+    pub const CHECKPOINT_DISTANCE: usize = 1 << 20;
 
     pub fn new() -> Journal {
         Journal::default()
@@ -242,7 +252,7 @@ impl Journal {
     }
 
     /// Call a function with operations exactly as they are stored
-    fn for_each_encoded<E>(
+    pub(crate) fn for_each_encoded<E>(
         &self,
         range: Range<usize>,
         mut f: impl FnMut(&[u8]) -> Result<(), E>,
@@ -287,54 +297,38 @@ impl Journal {
         length
     }
 
-    /// The hash at a revision, which covers everything before it (SP4)
-    pub fn hash_at(&self, revision: usize) -> Hash {
-        self.continue_hash(Self::first_hash(), 0..revision)
+    /// The index of the last checkpoint before a revision
+    pub(crate) fn last_checkpoint(&self, revision: usize) -> Option<usize> {
+        let count = self.checkpoints.partition_point(|index| *index < revision);
+        self.checkpoints[..count].last().copied()
     }
 
-    /// The hash after some operations, from the hash before them
-    pub fn continue_hash(&self, hash: Hash, range: Range<usize>) -> Hash {
-        let mut hash = hash;
-        let Ok(()) = self.for_each_encoded(range, |bytes| {
-            hash = Self::next_hash(hash, bytes);
-            Ok::<_, Infallible>(())
-        });
+    /// The hash at a revision, which stands for everything before it (SP12)
+    pub fn hash_at(&self, revision: usize) -> Hash {
+        self.running_hash(revision).value()
+    }
+
+    /// Like `hash_at`, and it can go on from there
+    pub fn running_hash(&self, revision: usize) -> RunningHash {
+        let mut hash = RunningHash::new();
+        hash.add(self, 0..revision);
         hash
     }
 
-    fn first_hash() -> Hash {
-        let mut header = vec![];
-        Journal::new()
-            .write(&mut header)
-            .expect("writing to memory can't fail");
-        Sha256::digest(&header).into()
-    }
-
-    fn next_hash(hash: Hash, operation: &[u8]) -> Hash {
-        Sha256::new()
-            .chain_update(hash)
-            .chain_update(operation)
-            .finalize()
-            .into()
-    }
-
-    /// The revision of the first checksum that doesn't match
-    pub(crate) fn find_wrong_checksum(&self) -> Option<usize> {
-        let is_checksum = |o: &Operation| matches!(o, Operation::Checksum { .. });
-        let last = self.operations.iter().rposition(is_checksum)?;
-        let mut actual = Self::first_hash();
-        let mut index = 0;
-        let result = self.for_each_encoded(0..last + 1, |bytes| {
-            if let Operation::Checksum { hash } = &self.operations[index]
-                && *hash != actual
-            {
-                return Err(index + 1);
-            }
-            actual = Self::next_hash(actual, bytes);
-            index += 1;
-            Ok(())
+    /// The revision of the first checkpoint that doesn't match, of those from an index on
+    pub(crate) fn find_wrong_checkpoint(&self, from: usize) -> Option<usize> {
+        let first = self.checkpoints.partition_point(|index| *index < from);
+        let checkpoints = &self.checkpoints[first..];
+        // The pieces don't depend on each other
+        let is_wrong = in_parallel(checkpoints.len(), |i| {
+            let index = checkpoints[i];
+            let Operation::Checkpoint { hash } = &self.operations[index] else {
+                return false;
+            };
+            *hash != self.hash_at(index)
         });
-        result.err()
+        let wrong = is_wrong.iter().position(|is_wrong| *is_wrong)?;
+        Some(checkpoints[wrong] + 1)
     }
 
     /// The last operation, if it is a transaction of its own
@@ -350,18 +344,26 @@ impl Journal {
         self.raw.split_off(&revision);
         let count = self.starts.partition_point(|start| *start < revision);
         self.starts.truncate(count);
+        let count = self.checkpoints.partition_point(|index| *index < revision);
+        self.checkpoints.truncate(count);
     }
 
     pub(crate) fn append(&mut self, other: Journal) {
         let offset = self.len();
         self.operations.extend(other.operations);
         self.starts.extend(other.starts.iter().map(|i| i + offset));
+        let checkpoints = other.checkpoints.iter();
+        self.checkpoints.extend(checkpoints.map(|i| i + offset));
         self.raw
             .extend(other.raw.into_iter().map(|(i, bytes)| (i + offset, bytes)));
     }
 
     /// Replace an operation with another edit, or a transaction with one of the same length
     pub(crate) fn replace(&mut self, index: usize, operation: Operation) {
+        debug_assert_eq!(
+            is_checkpoint(&self.operations[index]),
+            is_checkpoint(&operation)
+        );
         self.raw.remove(&index);
         self.operations[index] = operation;
     }

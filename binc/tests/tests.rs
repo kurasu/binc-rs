@@ -157,7 +157,7 @@ fn huge_ids_are_invalid() {
 // ---- Test vectors in docs/spec-proposals
 
 #[test]
-fn sp1_and_sp4_vectors() {
+fn sp1_vectors() {
     let transaction = "5f 25 02 10 000102030405060708090a0b0c0d0e0f ff0000019b76daa800 \
         03 616e6e 05 6669727374";
     let bytes = file(&format!("{transaction} fe0401000000 f903010141"));
@@ -175,13 +175,6 @@ fn sp1_and_sp4_vectors() {
     })
     .unwrap();
     assert_eq!(save(&doc), bytes);
-
-    let sp4 = include_str!("../../docs/spec-proposals/sp4-identity-and-hash.md");
-    for revision in 0..=3 {
-        let hash = doc.journal.hash_at(revision);
-        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-        assert!(sp4.contains(&format!("| {revision} | `{hex}` |")), "{hex}");
-    }
 
     // Without the last operation, the transaction is incomplete
     let (doc, problem) = load(&bytes[..bytes.len() - 5]);
@@ -287,24 +280,119 @@ fn documents_with_unknown_edits_are_read_only() {
 }
 
 #[test]
-fn checksum_detects_damage() {
+fn a_checkpoint_detects_damage() {
     let (mut doc, ids) = document_with_root_children(1);
     let name = Operation::SetName {
         node: ids[0],
         name: "abc".to_string(),
     };
     doc.apply(name).unwrap();
-    doc.add_checksum().unwrap();
+    doc.add_checkpoint();
     let mut bytes = save(&doc);
     assert_eq!(load(&bytes).1, None);
 
     let position = bytes.windows(3).position(|w| w == b"abc").unwrap();
     bytes[position] = b'x';
-    let problem = Problem::Checksum {
+    let problem = Problem::Checkpoint {
         revision: doc.revision(),
     };
     assert_eq!(load(&bytes).1, Some(problem));
     assert!(repair(&mut bytes.as_slice()).is_err());
+}
+
+#[test]
+fn damage_is_between_two_checkpoints() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let mut checkpoints = vec![];
+    for name in ["first", "second", "third"] {
+        doc.transact(|tx| tx.set_name(ids[0], name)).unwrap();
+        doc.add_checkpoint();
+        checkpoints.push(doc.revision());
+    }
+    doc.transact(|tx| tx.set_name(ids[0], "fourth")).unwrap();
+    let bytes = save(&doc);
+    assert_eq!(load(&bytes).1, None);
+    let damage = |name: &str| {
+        let mut bytes = bytes.clone();
+        let length = name.len();
+        let position = bytes.windows(length).position(|w| w == name.as_bytes());
+        bytes[position.unwrap()] = b'x';
+        let (doc, problem) = load(&bytes);
+        assert_eq!(doc.num_operations(), 8);
+        (problem, doc.hash())
+    };
+    for (name, revision) in ["first", "second", "third"].iter().zip(checkpoints) {
+        assert_eq!(damage(name).0, Some(Problem::Checkpoint { revision }));
+    }
+    // There is no checkpoint after it yet
+    let (problem, hash) = damage("fourth");
+    assert_eq!(problem, None);
+    assert_ne!(hash, doc.hash());
+}
+
+#[test]
+fn sp12_example() {
+    let bytes = file(
+        "5f 25 02 10 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ff 00 00 01 9b 76 da a8 00 03 61 6e 6e 05
+         66 69 72 73 74 fe 04 01 00 00 00 f9 03 01 01 41
+         5e 20 5c 02 84 68 b0 4b f5 a0 e5 d4 a8 8a cd dc c9 83 74 86 58 da d8 a4 e6 61 0f 39 18 73 cc d7 14 79
+         f9 03 00 01 41",
+    );
+    let (doc, problem) = load(&bytes);
+    assert_eq!(problem, None);
+    let sp12 = include_str!("../../docs/spec-proposals/sp12-checkpoints.md");
+    for revision in 0..=5 {
+        let hash = doc.journal.hash_at(revision);
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(sp12.contains(&format!("| {revision} | `{hex}` |")), "{hex}");
+    }
+}
+
+#[test]
+fn a_checkpoint_is_not_a_change() {
+    let (mut doc, ids) = document_with_root_children(1);
+    doc.transact(|tx| tx.set_name(ids[0], "a")).unwrap();
+    doc.add_checkpoint();
+    // It must not be replaced, because the checkpoint depends on it
+    doc.transact(|tx| tx.set_name(ids[0], "b")).unwrap();
+    assert_eq!(load(&save(&doc)).1, None);
+    let name = |doc: &Document| {
+        doc.nodes
+            .get(ids[0])
+            .unwrap()
+            .get_name()
+            .map(str::to_string)
+    };
+    doc.undo();
+    assert_eq!(name(&doc).as_deref(), Some("a"));
+    doc.undo();
+    assert_eq!(name(&doc), None);
+    doc.redo();
+    assert_eq!(name(&doc).as_deref(), Some("a"));
+    doc.redo();
+    assert_eq!(name(&doc).as_deref(), Some("b"));
+    assert!(!doc.can_redo());
+
+    doc.add_checkpoint();
+    doc.undo();
+    assert_eq!(name(&doc).as_deref(), Some("a"));
+    doc.redo();
+    assert_eq!(name(&doc).as_deref(), Some("b"));
+    assert!(!doc.can_redo());
+}
+
+#[test]
+fn a_checkpoint_in_a_transaction() {
+    let hash = [7; 32];
+    let info = TransactionInfo::default();
+    let transaction = Operation::Transaction { count: 1, info };
+    let result = Journal::from_operations(vec![transaction, Operation::Checkpoint { hash }]);
+    let reason = InvalidOperation::CheckpointInTransaction;
+    let problem = Problem::Invalid {
+        revision: 2,
+        reason,
+    };
+    assert!(matches!(result.err(), Some(Error::Damaged(p)) if p == problem));
 }
 
 // ---- Editing

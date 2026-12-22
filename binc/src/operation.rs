@@ -87,7 +87,7 @@ impl OperationIds {
 
     // Informational (SP8)
     pub const TRANSACTION: u64 = 160;
-    pub const CHECKSUM: u64 = 161;
+    pub const CHECKPOINT: u64 = 161;
 }
 
 /// A reader may ignore an unknown operation with one of these ids: it doesn't change the document (SP8)
@@ -165,8 +165,9 @@ pub enum Operation {
     /// operations, it labels the current state.
     Transaction { count: usize, info: TransactionInfo },
 
-    /// The hash of everything before this operation (SP4). Used to detect a damaged document.
-    Checksum { hash: [u8; 32] },
+    /// The hash of the operations since the last checkpoint, which includes that one (SP12). It is only allowed
+    /// between transactions.
+    Checkpoint { hash: [u8; 32] },
 
     /// A label written by earlier versions. New documents use `Transaction` instead.
     Snapshot { author: String, message: String },
@@ -379,7 +380,7 @@ impl Operation {
                 .node_mut(*node)?
                 .add_comment(comment, author, *response_to),
             Operation::Transaction { .. }
-            | Operation::Checksum { .. }
+            | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. } => {}
             Operation::UnknownOperation { operation, .. } => {
                 if !is_informational(*operation) {
@@ -443,7 +444,7 @@ impl Operation {
             Operation::DefineAttributeName { id, .. } => f(IdKind::Attribute, true, id),
             Operation::DefineTagName { id, .. } => f(IdKind::Tag, true, id),
             Operation::Transaction { .. }
-            | Operation::Checksum { .. }
+            | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. }
             | Operation::UnknownOperation { .. } => {}
         }
@@ -544,7 +545,7 @@ impl Operation {
         !matches!(
             self,
             Operation::Transaction { .. }
-                | Operation::Checksum { .. }
+                | Operation::Checkpoint { .. }
                 | Operation::Snapshot { .. }
                 | Operation::UnknownOperation { .. }
         )
@@ -670,10 +671,10 @@ impl Operation {
                     },
                 })
             }
-            OperationIds::CHECKSUM => {
+            OperationIds::CHECKPOINT => {
                 let mut hash = [0; 32];
                 r.read_exact(&mut hash)?;
-                Ok(Operation::Checksum { hash })
+                Ok(Operation::Checkpoint { hash })
             }
             OperationIds::SET_STRING => {
                 let node = r.read_id()?;
@@ -1054,7 +1055,7 @@ impl Operation {
                 w.write_string(&info.author)?;
                 w.write_string(&info.message)
             }
-            Operation::Checksum { hash } => w.write_all(hash),
+            Operation::Checkpoint { hash } => w.write_all(hash),
             Operation::SetName { node, name: label } => {
                 w.write_id(node)?;
                 w.write_string(label)
@@ -1152,7 +1153,7 @@ impl Operation {
                 message: _,
             } => OperationIds::SNAPSHOT,
             Operation::Transaction { .. } => OperationIds::TRANSACTION,
-            Operation::Checksum { .. } => OperationIds::CHECKSUM,
+            Operation::Checkpoint { .. } => OperationIds::CHECKPOINT,
             Operation::SetName { node: _, name: _ } => OperationIds::SET_NAME,
             Operation::SetType {
                 node: _,
@@ -1302,8 +1303,8 @@ impl Display for Operation {
                 }
                 write!(f, ")")
             }
-            Operation::Checksum { hash } => {
-                write!(f, "Checksum({:02x}{:02x}…)", hash[0], hash[1])
+            Operation::Checkpoint { hash } => {
+                write!(f, "Checkpoint({:02x}{:02x}…)", hash[0], hash[1])
             }
             Operation::SetType { node, type_id } => write!(f, "SetType({}, {})", node, type_id),
             Operation::SetName { node, name: label } => {

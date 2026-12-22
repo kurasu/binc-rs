@@ -1,8 +1,7 @@
 # SP12: Checkpoints
 
-Status: **draft**, 2026-12-22, for the spec owner to decide. Part of the [draft of v2](binc-v2.md). It would replace the hash and the checksum of
-[SP4](sp4-identity-and-hash.md). Format change: one new optional informational operation. The live sync protocol gets a new version.
-Tried in a prototype; nothing is implemented in binc-rs.
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md). It replaces the hash and the checksum of
+[SP4](sp4-identity-and-hash.md). Format change: one optional informational operation. The live sync protocol has version 2.
 
 Earlier versions of this draft kept one hash over the whole file and only made it faster, first with a tree of SHA-256, then with BLAKE3.
 
@@ -23,9 +22,10 @@ only use one core. A provider wants to store a document in pieces, open it on an
 
 ### The operation
 
-`Checkpoint`, with the suggested id 162. Its data is 32 bytes: the hash of the document before it, as defined below. With the id and the size it is 34 bytes long, and starts with `5d 20`.
+`Checkpoint`, with the id 161. Its data is 32 bytes: the hash of the document before it, as defined below. With the id and the size it is 34 bytes long, and starts with `5e 20`.
 
-It is informational: a reader can skip it. It is an operation like any other, so it counts as a revision. It is only allowed between transactions.
+It is informational: a reader can skip it. It is an operation like any other, so it counts as a revision. It is only allowed between transactions; one inside a transaction makes that transaction invalid.
+It isn't a change, so a program doesn't show it in the history, and undo skips it.
 
 ### The hash
 
@@ -55,14 +55,15 @@ history, but only the last piece is needed to compute it. A file without checkpo
 
 ### What it replaces
 
-`Checksum` (161) is frozen ([SP9](sp9-frozen-operations.md)), so its meaning can't change. It would only be read from now on, with the hash of SP4.
+The hash of SP4, and its operation `Checksum`, which had the same id and layout, but the hash of SP4. Beyond v1 nothing is stable before v2 is published ([SP9](sp9-frozen-operations.md)), so
+the id can be used again. No existing file has to be converted, because no program has ever written a `Checksum`, except for tests. If there was one after all, it would be reported as damage.
 Compaction ([SP11](sp11-compaction.md)) leaves out checkpoints like checksums, and writes new ones.
 
 ### Live sync protocol
 
 Version 2, because the hash in `Open` and `Appended` is another one. The messages look the same.
 
-- **A client doesn't have to compute the hash.** It can keep the one from the last `Appended`, and send it back in `Open`. Today it has to compare each one.
+- **A client doesn't have to compute the hash.** It can keep the one from the last `Appended`, and send it back in `Open`. In version 1 it had to compare each one.
   It still may, and then finds its own mistakes. That keeps simple clients simple.
 - The server sends its checkpoints in `Appended` like other operations.
 
@@ -84,9 +85,11 @@ and only refer to them. Images inside a document (SP10) are for small ones, or w
 
 What such a reference looks like isn't defined yet. It should have the hash of the contents, so that it is certain that they are the right ones.
 
-## Measurements
+## Measurements of the prototype
 
-The prototype with files of random operations. The best of seven runs. "One piece" is a file without checkpoints, and the last piece is as large as it can get.
+What binc-rs reaches is in [throughput.md](../throughput.md).
+
+With files of random operations. The best of seven runs. "One piece" is a file without checkpoints, and the last piece is as large as it can get.
 
 ### 1 GB, 500,000 operations
 
@@ -136,7 +139,7 @@ Both processors have instructions for SHA-256. BLAKE3 uses the general wide ones
 - One flipped bit, 400,000 times. If operations still started in the same places, exactly the right checkpoint didn't match. If the bit was in the size or the id of an operation, the file may not
   be readable after that, as today.
 - A second implementation in plain Python has the same results for the example below.
-- binc-rs and the Python reader of today skip the new operation, and binc-rs can edit such a document and keeps the checkpoint.
+- binc-rs and the Python reader, as they were before, skipped the operation with an id that they didn't know, and binc-rs could edit such a document and kept the checkpoint.
 
 ## What gets worse
 
@@ -146,7 +149,8 @@ Both processors have instructions for SHA-256. BLAKE3 uses the general wide ones
 
 ## Alternatives considered
 
-- **SP4 as it is.** Simple, and fast enough for small documents. But the work grows with the history, on one core.
+- **SP4 as it was.** Simple, and fast enough for small documents. But the work grows with the history, on one core.
+- **A new id, 162,** and `Checksum` stays readable. An operation that nobody has written, and two hashes in every implementation, forever.
 - **BLAKE3 over the whole file.** As fast for checking everything, but opening still needs the whole file.
 - **SHA-256 for the pieces,** which every language has. Several pieces can be checked at once, but a large transaction can't be, unless we specify a tree of our own. It is 1.3 times as fast on one core of
   the Mac, and 3.4 times slower on the Ryzen.
@@ -164,7 +168,7 @@ The file in SP1, then a checkpoint, then the root is named "A":
 5f 25 02 10 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ff 00 00 01 9b 76 da a8 00 03 61 6e 6e 05 66 69 72 73 74
 fe 04 01 00 00 00
 f9 03 01 01 41
-5d 20 5c 02 84 68 b0 4b f5 a0 e5 d4 a8 8a cd dc c9 83 74 86 58 da d8 a4 e6 61 0f 39 18 73 cc d7 14 79
+5e 20 5c 02 84 68 b0 4b f5 a0 e5 d4 a8 8a cd dc c9 83 74 86 58 da d8 a4 e6 61 0f 39 18 73 cc d7 14 79
 f9 03 00 01 41
 ```
 
@@ -174,13 +178,15 @@ f9 03 00 01 41
 | 1 | `35ca4c28dcd51618e4d2b01a21a4aea218ff8799958bf023a8dfaba5799158e5` |
 | 2 | `eb2895635d35606bb4cb141bb49d61baea74aec14ba017c08079f03be278471f` |
 | 3 | `5c028468b04bf5a0e5d4a88acddcc983748658dad8a4e6610f391873ccd71479` |
-| 4 | `a7ed5dccd4bf1a35d9777e123af649fe4876a69f26a2ab6f08a8b6129a941b87` |
-| 5 | `4f7e439afab9a8c6a54f3e2f064b8e94776747b779c246597c899169b04487c3` |
+| 4 | `f8ed24dc75e88c530691f9dd08dc2c029b36fdfd7d551cee93239477e749f83e` |
+| 5 | `e735f4351c0e8b9fffb56d074d56458ed69be099f1226c5ad9b82b1e7d26d2ac` |
 
-## To be decided
+## Decided
 
-1. **Checkpoints, with BLAKE3,** instead of the hash and the checksum of SP4. Suggested: yes, before v2 is published.
-2. **The id 162.** Suggested: yes.
-3. **The distance of 1 MB is only a suggestion** for writers, and not a rule. Suggested: yes.
-4. **Clients don't have to compute the hash.** Suggested: yes.
-5. **Only version 2 of the protocol,** without the old one. Suggested: yes. As far as we know, only programs that we can update use it.
+By the spec owner on 2026-12-22:
+
+1. **Checkpoints with BLAKE3** replace the hash and the checksum of SP4.
+2. **The id is 161.** `Checksum` is removed.
+3. **The distance of 1 MB is only a suggestion** for writers, and not a rule.
+4. **Clients don't have to compute the hash.** binc-rs still does, to find mistakes.
+5. **Only version 2 of the protocol,** without the old one.

@@ -80,7 +80,7 @@ The table also gives the order in which they block the work.
 | SP1 | **Transactions.** An informational header operation before the grouped ops, with count, transaction id, time, author and message. An op outside a transaction is its own transaction. **Revision = number of ops from the start of the file.** Replaces `Snapshot`. | Atomic transactions on disk, in replay and in the protocol, readable by v1 readers. Gives history and undo their unit. | Phase 2 |
 | SP2 | **Missing ops so every op can be inverted.** `RemoveAttribute`; clearing a type; tags as a set (adding an existing tag is a no-op); comments with ids, plus `RemoveComment`. | Undo and rebasing need inverses, and today several ops have none (review C1). | Phase 7 (undo) |
 | SP3 | **Operation size.** Readers parse a known op inside its declared size and skip trailing bytes; lengths inside an op may not exceed it. | Forward compatibility and safe decoding. A clarification, already implemented. | Phase 0 |
-| SP4 | **Identity and hash.** A UUID in the root attribute `binc.id`, and a SHA-256 chain over the ops. `Checksum` holds the chain value. | Detects a path reused for a different document, and silent drift. Makes `validate` meaningful. | Phase 2 |
+| SP4, SP12 | **Identity and hash.** A UUID in the root attribute `binc.id`, and a hash of the ops, which starts again at each `Checkpoint`. | Detects a path reused for a different document, and silent drift. Makes `validate` meaningful. | Phase 2 |
 | SP5 | **Id allocation.** Ids in files stay contiguous, and names are unique. Ids from 2^31 are aliases: a client uses them until the server assigns the real id, and they never appear in a file. | Multi-writer ids without a format change (review C4, C5). | Phase 4 |
 | SP6 | **Apply semantics.** Defines the `Move Node` index (decided: after removal) and which ops are invalid. | Every implementation computes the same tree from the same file (review C6). | Phase 2 |
 | SP7 | **Document type declaration (optional schema).** A standard root attribute naming the document type (a URI). Schema format deferred. | Lets generic tools (explorer, validator, server) know what kind of document they hold. | Phase 7 |
@@ -221,8 +221,8 @@ one hardly gets faster:
 - Lengths come before contents, so that a reader can skip parts and find where the next ones start.
 - It must stay possible to read a part of a document without the rest, even if programs don't do that yet.
 
-Known violation: the hash of a document (SP4) is a chain of SHA-256, where each operation needs the result of the one before.
-[SP12](spec-proposals/sp12-checkpoints.md) proposes checkpoints instead. [Throughput](throughput.md) lists every other serial step, what it costs, and
+The hash of a document was a chain of SHA-256 at first, where each operation needs the result of the one before. Since
+[SP12](spec-proposals/sp12-checkpoints.md) it starts again at every checkpoint. [Throughput](throughput.md) lists every other serial step, what it costs, and
 why it stays.
 
 ## 7. Crate layout
@@ -260,7 +260,7 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** except for comments with ids, which wait until comments are proposed for the format. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 | **8. Images, binary data and arrays** | [SP10](spec-proposals/sp10-binary-and-arrays.md): the values and operations, undo of ranges, a rule for old positions in the live sync protocol, memory that is shared between snapshots, test files, the Python reader, pictures and tables in the explorer. **Done 2026-12-22.** | The simulator converges with overlapping updates and splices; painting on a 4K image stays fluent, measured. |
-| **9. Throughput** | Profile the format and the protocol with large documents (many small operations, long histories, large arrays, large uploads), on one core and on several: reading, writing, replaying, validating, hashing, compressing, and catching up over the network. Find everything where the **design** and not the code sets the limit, starting with the hash chain of SP4, and propose changes (D12). Before 80–85 are frozen and v2 is published, because it gets hard to change afterwards. **Done 2026-12-22,** see [Throughput](throughput.md). The hash is the only design limit worth changing, and waits for a decision ([SP12](spec-proposals/sp12-checkpoints.md)). | A benchmark that anyone can run, with its results in the documentation. For every serial step that remains, it is written down what it costs and why it stays. |
+| **9. Throughput** | Profile the format and the protocol with large documents (many small operations, long histories, large arrays, large uploads), on one core and on several: reading, writing, replaying, validating, hashing, compressing, and catching up over the network. Find everything where the **design** and not the code sets the limit, starting with the hash chain of SP4, and propose changes (D12). Before v2 is published, because it gets hard to change afterwards. **Done 2026-12-22,** see [Throughput](throughput.md). The hash was the only design limit worth changing, and was changed on the same day ([SP12](spec-proposals/sp12-checkpoints.md)). | A benchmark that anyone can run, with its results in the documentation. For every serial step that remains, it is written down what it costs and why it stays. |
 | **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
 
 ## 9. The explorer and the example apps
@@ -316,15 +316,12 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 
 ## 11. Open questions for the spec owner
 
-- **The document hash is serial** (SP4, against D12). It also covers the whole file, so the
-  work grows with the history. Proposed: [SP12](spec-proposals/sp12-checkpoints.md), checkpoints where the hash starts again. It needs a new operation,
-  and a new version of the live sync protocol.
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
-- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are frozen, comments
+- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
   and the old 24-bit integers are only read. Signed ones are back with a new id, in SP10.
-- **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11, and whether the operations of SP10 are frozen now.
+- **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

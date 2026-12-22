@@ -23,6 +23,8 @@ pub enum InvalidOperation {
     DuplicateName { name: String, id: usize },
     /// A transaction can't contain another transaction
     NestedTransaction,
+    /// A checkpoint can only be between transactions (SP12)
+    CheckpointInTransaction,
     /// This kind of operation can't be added by an application
     NotAnEdit,
     /// Old files may have this operation, but new ones are not written (SP9)
@@ -54,6 +56,7 @@ impl Display for InvalidOperation {
             UndefinedTypeName => write!(f, "type 0 is undefined and can't have a name"),
             DuplicateName { name, id } => write!(f, "the name '{name}' is already used by id {id}"),
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
+            CheckpointInTransaction => write!(f, "a transaction can't contain a checkpoint"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),
@@ -82,8 +85,9 @@ pub enum Problem {
         revision: usize,
         reason: InvalidOperation,
     },
-    /// The checksum at `revision` doesn't match the operations before it. Nothing is left out.
-    Checksum { revision: usize },
+    /// The checkpoint at `revision` doesn't match the operations between the one before and this one (SP12), so there
+    /// is damage. Nothing is left out.
+    Checkpoint { revision: usize },
 }
 
 impl Display for Problem {
@@ -93,9 +97,9 @@ impl Display for Problem {
             Problem::Invalid { revision, reason } => {
                 write!(f, "operation {revision} is invalid: {reason}")
             }
-            Problem::Checksum { revision } => write!(
+            Problem::Checkpoint { revision } => write!(
                 f,
-                "the checksum at operation {revision} is wrong, so the data before it is damaged"
+                "the checkpoint at operation {revision} doesn't match, so the data before it is damaged"
             ),
         }
     }

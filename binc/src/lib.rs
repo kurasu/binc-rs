@@ -24,6 +24,7 @@ pub mod diff;
 pub mod document;
 pub mod dump;
 pub mod error;
+pub mod hash;
 pub mod journal;
 pub mod moved;
 pub mod name_dictionary;

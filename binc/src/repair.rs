@@ -30,9 +30,9 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
         Some(Problem::Torn) => changes.push("Removed an incomplete change at the end".to_string()),
         Some(problem) => return Err(problem.into()),
     }
-    // Don't hide damage by writing new checksums
-    if let Some(revision) = journal.find_wrong_checksum() {
-        return Err(Problem::Checksum { revision }.into());
+    // Don't hide damage by writing new checkpoints
+    if let Some(revision) = journal.find_wrong_checkpoint(0) {
+        return Err(Problem::Checkpoint { revision }.into());
     }
 
     let mut nodes = NodeStore::new();
@@ -89,7 +89,7 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
                     change = Some("replaced a snapshot with a label".to_string());
                 }
             }
-            Operation::Checksum { hash } if is_changed => *hash = journal.hash_at(index),
+            Operation::Checkpoint { hash } if is_changed => *hash = journal.hash_at(index),
             _ => {}
         }
 
@@ -97,8 +97,8 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
         fixed
             .apply(&mut nodes)
             .map_err(|reason| Problem::Invalid { revision, reason })?;
-        let is_checksum = matches!(fixed, Operation::Checksum { .. });
-        if change.is_some() || (is_checksum && is_changed) {
+        let is_checkpoint = matches!(fixed, Operation::Checkpoint { .. });
+        if change.is_some() || (is_checkpoint && is_changed) {
             journal.replace(index, fixed);
         }
         if let Some(change) = change {

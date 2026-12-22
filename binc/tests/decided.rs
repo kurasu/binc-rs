@@ -1,7 +1,5 @@
-//! The bytes of the operations that are frozen (SP9). Files depend on them, so **never change the expected bytes
-//! here.** An operation that has to be different is a new operation with a new id.
-//!
-//! Those of SP10 are accepted, but not declared frozen yet.
+//! The bytes of the operations that are decided (SP9). Files depend on them, so **only change the expected bytes here
+//! after a decision of the spec owner.** Those of v1, 1 to 9, never change.
 
 use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::AttributeValue::{
@@ -13,10 +11,10 @@ use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 
-/// Ids that are read from old files, but are not frozen
+/// Ids that are read from old files, but are not part of the format
 const ONLY_READ: [u64; 4] = [16, 49, 69, 74];
 
-fn frozen() -> Vec<(u64, Operation, &'static str)> {
+fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
     let name = || "a".to_string();
     let set = |value: AttributeValue| Operation::SetAttribute {
@@ -168,7 +166,7 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
         ),
         (
             161,
-            Operation::Checksum { hash },
+            Operation::Checkpoint { hash },
             "5e 20 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 \
              07 07 07 07",
         ),
@@ -192,8 +190,8 @@ fn from_hex(hex: &str) -> Vec<u8> {
 }
 
 #[test]
-fn frozen_operations_keep_their_bytes() {
-    for (id, operation, expected) in frozen() {
+fn decided_operations_keep_their_bytes() {
+    for (id, operation, expected) in decided() {
         let mut bytes = vec![];
         operation.write(&mut bytes).unwrap();
         assert_eq!(hex(&bytes), expected, "operation {id}");
@@ -205,10 +203,10 @@ fn frozen_operations_keep_their_bytes() {
     }
 }
 
-/// Decide in SP9 or a later proposal whether a new operation is frozen
+/// Decide in SP9 or a later proposal about a new operation
 #[test]
-fn every_operation_is_frozen_or_only_read() {
-    let mut expected: Vec<u64> = frozen().iter().map(|(id, ..)| *id).collect();
+fn every_operation_is_decided_or_only_read() {
+    let mut expected: Vec<u64> = decided().iter().map(|(id, ..)| *id).collect();
     expected.extend(ONLY_READ);
     expected.sort();
     expected.dedup();

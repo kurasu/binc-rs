@@ -7,6 +7,7 @@ use crate::message::{
 use binc::alias::AliasMap;
 use binc::document::Document;
 use binc::error::Problem;
+use binc::hash::RunningHash;
 use binc::journal::{Hash, Journal};
 use binc::moved::Moved;
 use binc::operation::Operation;
@@ -80,7 +81,7 @@ struct Connection {
 struct OpenDocument {
     document: Document,
     /// The hash at the end of the document
-    hash: Hash,
+    hash: RunningHash,
     followers: Vec<Follower>,
     /// The last number that was given to a follower
     last_person: u64,
@@ -137,6 +138,7 @@ pub struct Server<S> {
     login: Option<LoginInfo>,
     max_size: usize,
     max_array_size: usize,
+    checkpoint_distance: usize,
     connections: BTreeMap<ConnectionId, Connection>,
     last_connection: ConnectionId,
     /// The documents that someone follows
@@ -183,6 +185,7 @@ impl<S: Storage> Server<S> {
             login: None,
             max_size,
             max_array_size: DEFAULT_MAX_ARRAY_SIZE,
+            checkpoint_distance: Journal::CHECKPOINT_DISTANCE,
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
@@ -194,6 +197,12 @@ impl<S: Storage> Server<S> {
     /// one, so without a limit, anyone could fill the memory.
     pub fn with_max_array_size(mut self, size: usize) -> Self {
         self.max_array_size = size;
+        self
+    }
+
+    /// Add a checkpoint (SP12) to a document after this number of bytes. Only tests need another one.
+    pub fn with_checkpoint_distance(mut self, distance: usize) -> Self {
+        self.checkpoint_distance = distance;
         self
     }
 
@@ -544,7 +553,7 @@ impl<S: Storage> Server<S> {
             Some(problem) => return Err(error(ErrorCode::Storage, problem)),
         }
         Ok(OpenDocument {
-            hash: document.hash(),
+            hash: document.journal.running_hash(document.num_operations()),
             document,
             followers: vec![],
             last_person: 0,
@@ -589,7 +598,8 @@ impl<S: Storage> Server<S> {
         };
         let revision = usize::try_from(revision).ok();
         let start = revision.filter(is_known).unwrap_or(0);
-        let messages = appended(journal, start..journal.len(), None, self.max_size);
+        let mut hash = journal.running_hash(start);
+        let messages = appended(journal, start..journal.len(), &mut hash, self.max_size);
         let opened = ServerMessage::Opened {
             channel,
             id: open.document.id(),
@@ -719,11 +729,19 @@ impl<S: Storage> Server<S> {
         }
 
         if count > 0 {
+            let accepted = start..open.document.num_operations();
             let journal = &open.document.journal;
-            let range = start..journal.len();
+            let mut messages = appended(journal, accepted.clone(), &mut open.hash, self.max_size);
+            if open.hash.piece_length() >= self.checkpoint_distance {
+                open.document.add_checkpoint_with(open.hash.value());
+                let journal = &open.document.journal;
+                let checkpoint = accepted.end..journal.len();
+                messages.extend(appended(journal, checkpoint, &mut open.hash, self.max_size));
+            }
+            let journal = &open.document.journal;
             let mut data = vec![];
             let result = journal
-                .write_operations(range.clone(), &mut data)
+                .write_operations(start..journal.len(), &mut data)
                 .and_then(|()| self.storage.append(&path, &data));
             if let Err(e) = result {
                 // What is in memory is not what is stored. The clients have to connect again, which reads
@@ -737,8 +755,6 @@ impl<S: Storage> Server<S> {
                 }
                 return;
             }
-            let messages = appended(journal, range.clone(), Some(open.hash), self.max_size);
-            open.hash = journal.continue_hash(open.hash, range);
             let followers = open.followers.iter();
             let followers: Vec<_> = followers.map(|f| (f.connection, f.channel)).collect();
             for (follower, channel) in followers {
@@ -777,30 +793,36 @@ impl Chunk {
 }
 
 /// Split operations into messages. Each has at least one whole transaction, and ends before it gets much
-/// larger than `size`.
-fn appended(journal: &Journal, range: Range<usize>, hash: Option<Hash>, size: usize) -> Vec<Chunk> {
+/// larger than `size`. `hash` is the one before them, and afterwards the one at the end.
+fn appended(
+    journal: &Journal,
+    range: Range<usize>,
+    hash: &mut RunningHash,
+    size: usize,
+) -> Vec<Chunk> {
     let size = size.min(CHUNK_SIZE);
-    let mut hash = hash.unwrap_or_else(|| journal.hash_at(range.start));
-    let mut chunks: Vec<Chunk> = vec![];
+    let mut parts: Vec<(Range<usize>, Vec<u8>)> = vec![];
     for transaction in journal.transactions_from(range.start) {
         let mut operations = vec![];
         journal
             .write_operations(transaction.clone(), &mut operations)
             .expect("writing to memory can't fail");
-        hash = journal.continue_hash(hash, transaction.clone());
-        let revision = transaction.end;
-        match chunks.last_mut() {
-            Some(last) if last.operations.len() + operations.len() <= size => {
-                last.operations.extend(operations);
-                last.revision = revision;
-                last.hash = hash;
+        match parts.last_mut() {
+            Some((range, last)) if last.len() + operations.len() <= size => {
+                last.extend(operations);
+                range.end = transaction.end;
             }
-            _ => chunks.push(Chunk {
-                revision,
-                hash,
-                operations,
-            }),
+            _ => parts.push((transaction, operations)),
         }
     }
-    chunks
+    let chunks = parts.into_iter().map(|(range, operations)| {
+        let revision = range.end;
+        hash.add(journal, range);
+        Chunk {
+            revision,
+            hash: hash.value(),
+            operations,
+        }
+    });
+    chunks.collect()
 }

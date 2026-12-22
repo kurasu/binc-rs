@@ -17,5 +17,8 @@ resolver = "2"
 debug-assertions = false
 
 # Every document is hashed when it is opened, which is slow without optimisation
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.dev.package.sha2]
 opt-level = 3

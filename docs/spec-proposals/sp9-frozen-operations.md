@@ -1,7 +1,7 @@
-# SP9: Operations to freeze
+# SP9: Operations that are decided
 
-Status: **accepted** 2026-12-22, as part of the [draft of v2](binc-v2.md). Format change: none. This only promises that what programs
-write today stays readable.
+Status: **accepted** 2026-12-22, as part of the [draft of v2](binc-v2.md). Format change: none.
+**Corrected** by the spec owner on 2026-12-22: only v1 is stable. Everything else here is decided, but not unchangeable until v2 is published.
 
 ## Problem
 
@@ -11,19 +11,28 @@ type. Before people keep documents that matter to them, it has to be clear what 
 
 ## What frozen means
 
+**For v1, ids 1–9,** it means stable:
+
 - The id, the layout and the meaning stay the same in every later version, and the id is never used for something else.
 - Fields can still be added at the end (SP3). Any other change is a new operation with a new id.
+
+**For all others,** it means decided. Programs can use them, and nobody changes them by accident. But v2 is a draft, so the spec owner can still change or
+remove one when there is a better design. Whoever proposes that says which files exist that have it, and how they are converted.
+When v2 is published, its operations become stable like those of v1.
+
+For both:
+
 - Every reader of the format understands it. Writers may stop writing it.
 - There are test files for it in the conformance suite.
 
-## A. Decided already, only to be confirmed as final
+## A. Decided already
 
 | Id | Operation | From |
 |---|---|---|
 | 1–9 | `Add Node` (with the type), `Remove Node`, `Move Node`, `Set Type`, `Define Type Name`, `Set Name`, `Define Attribute Name`, `Set Bool`, `Set String` | v1 |
 | 10 | `Remove Attribute` | SP2 |
 | 160 | `Transaction` | SP1 |
-| 161 | `Checksum` | SP4 |
+| 161 | `Checkpoint`. It was `Checksum` (SP4) at first, which no program had written. | [SP12](sp12-checkpoints.md) |
 
 With them:
 
@@ -115,7 +124,7 @@ No bytes change. The Java implementation knows 1–9 and skips the rest, so it d
 
 All as suggested, by the spec owner on 2026-12-22.
 
-1. **Group A is final,** and v1 is no longer a draft. Suggested: yes.
+1. **Group A is final,** and v1 is no longer a draft. Suggested: yes. Later corrected: only v1 is, see [above](#what-frozen-means).
 2. **Tags are frozen as they are,** with ids 20, 24 and 25. Suggested: yes.
 3. **The eleven attribute types are frozen.** Suggested: yes.
 4. **24-bit integers are left out.** Suggested: yes. The alternative is to freeze them with the odd length.

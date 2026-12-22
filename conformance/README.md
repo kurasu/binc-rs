@@ -21,7 +21,7 @@ Each case in `vectors/` has up to four files:
 | `v1` | Valid files with the operations of the current specification | SP6 (index of Move Node) |
 | `invalid` | Operations that are not valid | SP5, SP6 |
 | `transactions` | Transactions, labels and incomplete files | SP1 |
-| `extensions` | Fields and operations from later versions, checksums, the document id, removing attributes, tags, and numbers and UUIDs as attributes | SP2, SP3, SP4, SP8, SP9 |
+| `extensions` | Fields and operations from later versions, checkpoints, the document id, removing attributes, tags, and numbers and UUIDs as attributes | SP2, SP3, SP4, SP8, SP9, SP12 |
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
@@ -81,13 +81,13 @@ hash 27dfa2be…
 | `revision` | The number of operations that were used, including transaction operations |
 | `transactions` | The number of transactions. An operation outside of a transaction counts as one. |
 | `length` | The size in bytes of the part of the file that was used, including the header |
-| `hash` | The hash at that revision (SP4) |
+| `hash` | The hash at that revision (SP12) |
 
 The problem is the first of these that applies:
 
 | Problem | Meaning | What is used |
 |---|---|---|
-| `checksum N` | The checksum that is operation N doesn't match. N is the first one, if there are several. | The same as without a wrong checksum |
+| `checkpoint N` | The checkpoint that is operation N doesn't match (SP12). N is the first one, if there are several. | The same as without a wrong checkpoint |
 | `invalid N` | Operation N is the first invalid one, counting from 1. That includes operations in an incomplete transaction. | Everything before the transaction with that operation |
 | `torn` | The file ends in the middle of an operation or a transaction | Everything before that operation or transaction |
 | `none` | | Everything |
@@ -110,6 +110,7 @@ Between connections, only this order matters: a client sends a message after eve
 
 The server has the token `secret`, and its largest message has 1000 bytes. These may differ from the recording:
 the name of the server, the list of operations it knows, and the texts of errors and of rejected transactions.
+The documents are so small that the server isn't expected to add checkpoints (SP12).
 
 To test a server, start it with an empty directory. Clients have to reach it by TCP:
 
@@ -141,7 +142,7 @@ out `info` and `copy`. Without a command, it tests binc-rs, which `cargo test` d
 
 ## The reference reader
 
-`reference/binc.py` is a complete reader in about 500 lines of Python, without dependencies. It needs Python 3.14, which has Zstandard. It was written
+`reference/binc.py` is a complete reader in about 500 lines of Python, without dependencies. It needs Python 3.14, which has Zstandard. `reference/blake3.py` is a slow, but short BLAKE3. It was written
 from the specification and the proposals, independently of binc-rs. As long as both give the same results,
 the expected results don't just repeat a mistake in one of them.
 

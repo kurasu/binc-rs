@@ -1,5 +1,6 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
+use binc::operation::Operation;
 use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,44 @@ fn undo_after_saving_is_saved() {
     drop(doc);
     assert_eq!(names(&Repo::new().open(&path).unwrap()), ["a", "c"]);
     assert_eq!(folder.names(), ["a.binc"]);
+}
+
+#[test]
+fn large_files_have_checkpoints() {
+    let folder = Folder::new();
+    let path = folder.file("a.binc");
+    let doc = Repo::new().create();
+    let node = add(&doc, "a");
+    let checkpoints = || {
+        let file = std::fs::read(&path).unwrap();
+        let document = Document::read(&mut file.as_slice()).unwrap();
+        let operations = document.journal.operations().iter();
+        let is_checkpoint = |o: &&Operation| matches!(o, Operation::Checkpoint { .. });
+        operations.filter(is_checkpoint).count()
+    };
+    doc.save_as(&path).unwrap();
+    assert_eq!(checkpoints(), 0);
+    for (i, expected) in [1, 1, 2, 3].into_iter().enumerate() {
+        let size = if i == 1 { 10 } else { 1 << 20 };
+        let text = i.to_string().repeat(size);
+        doc.transact(|tx| tx.set_string(node, "text", &text))
+            .unwrap();
+        doc.save().unwrap();
+        doc.save().unwrap();
+        assert_eq!(checkpoints(), expected, "after change {i}");
+    }
+    // They are not changes for the user. The third change has replaced the second one.
+    assert_eq!(doc.log(usize::MAX).len(), 4);
+    doc.undo();
+    let value = |doc: &DocHandle| {
+        let view = doc.view();
+        view.string_attribute(node, "text").unwrap()[..1].to_string()
+    };
+    assert_eq!(value(&doc), "2");
+    // Saving doesn't prevent redoing
+    doc.save().unwrap();
+    doc.redo();
+    assert_eq!(value(&doc), "3");
 }
 
 #[test]

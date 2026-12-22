@@ -113,7 +113,7 @@ impl From<io::Error> for Error {
 pub enum Notice {
     /// The last change was not completely saved, and has been left out
     Torn,
-    /// Only a part of the file could be read, or its checksum is wrong
+    /// Only a part of the file could be read, or a checkpoint (SP12) does not match
     Damaged(Problem),
     /// The file is from an earlier version, and has been converted
     Converted,

@@ -23,12 +23,15 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), SetArray, UpdateArray, SpliceArray (SP10), Transaction, Checksum, Snapshot
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), SetArray, UpdateArray, SpliceArray (SP10), Transaction, Checkpoint (SP12), Snapshot
   (only read, from old files) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
-  the original bytes of ops it would encode differently, because the SHA-256 hash chain depends on them.
+  the original bytes of ops it would encode differently, because the hash depends on them.
   A *revision* is a number of ops from the start; `is_boundary` tells if it is between transactions.
+- `hash.rs` — `RunningHash`: BLAKE3 of the operations since the last `Checkpoint`, which holds the hash before it (SP12). So the hash
+  of a document only needs its last piece, and all pieces are checked in parallel. `repo` adds a checkpoint when it saves a file, and
+  the server after a transaction, once the piece has 1 MB. A checkpoint isn't a change: undo and the history skip it.
 - `document.rs` — `Document` = journal + `NodeStore` at the current revision. Its journal is always valid.
   **All edits go through `transact`** (or `apply` for one op), which changes nothing if it fails. A single edit
   that supersedes the previous single edit replaces it. Undo steps by transaction and replays the journal.
@@ -73,7 +76,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant (see SP8 for the ranges),
 `apply` with its validation, `is_edit`, `read_content`, `write_content`, `operation_id`, `Display`, `for_each_id` (or aliases are not replaced), and
 `can_replace` if consecutive ops should merge. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip,
-and to `binc/tests/frozen.rs` if it is accepted. **Never change the bytes of a frozen operation (SP9).** Changing the wire layout of v1 ops breaks compatibility with the spec and the
+and to `binc/tests/decided.rs` if it is accepted. Only v1 (ids 1–9) is stable. The others are decided, and can change until v2 is published,
+but **only by the spec owner's decision** (SP9): say which existing files have to be converted. Changing the wire layout of v1 ops breaks compatibility with the spec and the
 Java implementation — avoid unless asked.
 
 ## Live sync protocol (`protocol/src`)

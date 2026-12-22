@@ -27,7 +27,7 @@ fuzz_target!(|data: &[u8]| {
     // Exactly the start of the original file
     let bytes = save(&loaded.document);
     assert!(file.starts_with(&bytes));
-    if !matches!(loaded.problem, Some(Problem::Checksum { .. })) {
+    if !matches!(loaded.problem, Some(Problem::Checkpoint { .. })) {
         assert!(Document::read(&mut bytes.as_slice()).is_ok());
     }
 

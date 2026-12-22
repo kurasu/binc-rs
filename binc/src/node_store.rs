@@ -188,7 +188,7 @@ impl NodeStore {
                 }
             }
             Operation::Transaction { .. }
-            | Operation::Checksum { .. }
+            | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. }
             | Operation::UnknownOperation { .. } => {}
         }

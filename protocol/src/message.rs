@@ -8,7 +8,7 @@ use std::fmt::{Display, Formatter};
 use std::io;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = 2;
 
 /// The server's error codes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

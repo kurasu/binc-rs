@@ -1,4 +1,4 @@
-use crate::app::{Application, GuiAction};
+use crate::app::{Application, GuiAction, person_color, person_name};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
@@ -10,6 +10,14 @@ use eframe::{egui, emath};
 
 enum DragDropPayload {
     WithNode(NodeId),
+}
+
+/// A mark for everyone else who has selected a node
+pub(crate) fn show_people(ui: &mut Ui, app: &Application, node: NodeId) {
+    for person in app.people_at(node) {
+        ui.colored_label(person_color(person), "👤")
+            .on_hover_text(person_name(person));
+    }
 }
 
 pub struct NodeTree {
@@ -78,6 +86,7 @@ impl NodeTree {
                             |ui| {
                                 ui.label(icon);
                                 ui.label(node_name);
+                                show_people(ui, app, node_id);
                             },
                         );
                     },

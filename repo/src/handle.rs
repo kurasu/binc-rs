@@ -1,6 +1,7 @@
 use crate::events::{Event, Subscribers};
 use crate::file::{OpenFile, canonical, read};
 use crate::remote::{self, Remote, ServerStatus};
+use crate::timeline::{LogEntry, Timeline, log};
 use crate::view::Source;
 use crate::{Error, Notice, View};
 use binc::document::Document;
@@ -365,6 +366,34 @@ impl DocHandle {
                 }
             }),
         }
+    }
+
+    /// The last transactions, at most `limit`, without those that were undone. The last one is the newest.
+    pub fn log(&self, limit: usize) -> Vec<LogEntry> {
+        match &self.inner {
+            Inner::Local(state) => {
+                let document = &lock(state).document;
+                log(document, document.revision(), limit)
+            }
+            Inner::Remote(remote) => remote.read(|state| {
+                let replica = state.replica();
+                let mut entries = log(replica.confirmed(), replica.revision(), limit);
+                entries.extend(replica.drafts().map(|draft| LogEntry {
+                    info: draft.info.clone(),
+                    ..LogEntry::new(None, &draft.operations)
+                }));
+                entries.split_off(entries.len().saturating_sub(limit))
+            }),
+        }
+    }
+
+    /// All earlier states of the document. On a server, that is without the changes that it has not confirmed.
+    /// This is a copy, and like a `View`, it should not be kept while the document is edited.
+    pub fn timeline(&self) -> Timeline {
+        Timeline::new(match &self.inner {
+            Inner::Local(state) => lock(state).document.clone(),
+            Inner::Remote(remote) => Arc::new(remote.read(|s| s.replica().confirmed().clone())),
+        })
     }
 
     pub fn location(&self) -> Location {

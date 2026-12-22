@@ -895,3 +895,44 @@ fn server_from_before_presence() {
     client.set_presence(document, presence);
     assert_eq!(client.next_message(), None);
 }
+
+/// Damaged messages are either refused, or mean the same after encoding them again
+#[test]
+fn damaged_messages() {
+    let presence = Presence {
+        name: "ann".to_string(),
+        nodes: vec![ROOT, NodeId::new(300)],
+    };
+    let client = ClientMessage::Present {
+        channel: 1,
+        presence: presence.clone(),
+    };
+    let server = ServerMessage::Person {
+        channel: 1,
+        person: 2,
+        presence: Some(presence),
+    };
+    let submit = ClientMessage::Submit {
+        channel: 1,
+        transactions: vec![1; 20],
+        places: vec![Place::Last, Place::After(NodeId::new(500))],
+    };
+    for bytes in [client.encode(3), server.encode(0), submit.encode(4)] {
+        for i in 0..bytes.len() {
+            for value in 0..=255 {
+                let mut bytes = bytes.clone();
+                bytes[i] = value;
+                for bytes in [&bytes[..], &bytes[..i], &bytes[i..]] {
+                    if let Ok((request, Some(message))) = ClientMessage::decode(bytes) {
+                        let again = ClientMessage::decode(&message.encode(request)).unwrap();
+                        assert_eq!(again, (request, Some(message)));
+                    }
+                    if let Ok((request, Some(message))) = ServerMessage::decode(bytes) {
+                        let again = ServerMessage::decode(&message.encode(request)).unwrap();
+                        assert_eq!(again, (request, Some(message)));
+                    }
+                }
+            }
+        }
+    }
+}

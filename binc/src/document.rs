@@ -53,6 +53,8 @@ fn compute_nodes(journal: &Journal, revision: usize) -> NodeStore {
 impl Document {
     /// The root attribute with the identity of the document (SP4)
     pub const ID_ATTRIBUTE: &str = "binc.id";
+    /// The root attribute that tells what kind of document it is, with a URI (SP7, not decided yet)
+    pub const TYPE_ATTRIBUTE: &str = "binc.type";
 
     /// Create a document from a journal, which must be valid
     pub fn new(journal: Journal) -> Result<Document, Error> {
@@ -137,6 +139,21 @@ impl Document {
             },
             problem,
         }
+    }
+
+    /// The nodes at an earlier revision. It is faster if the nodes at some revision before that are known, such as
+    /// from the last time.
+    pub fn nodes_at(&self, revision: usize, known: Option<(usize, &NodeStore)>) -> NodeStore {
+        let (start, mut nodes) = match known {
+            Some((start, nodes)) if start <= revision => (start, nodes.clone()),
+            _ => (0, NodeStore::new()),
+        };
+        for operation in &self.journal.operations()[start..revision] {
+            operation
+                .apply(&mut nodes)
+                .expect("the journal of a document is valid");
+        }
+        nodes
     }
 
     /// Bring the nodes back in line with the journal, after a change that was given up. Only needed if the

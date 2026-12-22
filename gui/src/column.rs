@@ -1,4 +1,5 @@
 use crate::app::{Application, GuiAction};
+use crate::tree::show_people;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::Operation;
@@ -187,6 +188,8 @@ impl Columns {
                             on_action(GuiAction::ToggleEditing);
                         }
                     }
+
+                    show_people(ui, app, node_id);
 
                     let space = ui.available_size() - emath::vec2(20.0, 0.0);
                     if space.x > 0.0 {

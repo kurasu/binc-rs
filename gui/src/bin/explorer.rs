@@ -37,7 +37,7 @@ impl ExplorerApp {
     fn node_type(&self, id: NodeId) -> String {
         match self.get_node(id).type_id {
             Some(id) => self.application.view().type_name(Some(id)),
-            None => format!("Type #{}", id),
+            None => "none".to_string(),
         }
     }
 
@@ -111,6 +111,9 @@ impl ExplorerApp {
 
     fn create_inspector(&mut self, ui: &mut Ui, on_action: &mut impl FnMut(GuiAction)) {
         ui.vertical(|ui| {
+            if self.application.past().is_some() {
+                ui.disable();
+            }
             if let Some(node) = self.application.get_selected_node() {
                 egui::Grid::new("inspector_grid")
                     .num_columns(2)
@@ -144,6 +147,14 @@ impl ExplorerApp {
                         }*/
                         ui.label(self.node_type(node.id));
                         ui.end_row();
+
+                        if node.id.is_root()
+                            && let Some(kind) = self.application.view().document_type()
+                        {
+                            ui.label("document type");
+                            ui.label(kind);
+                            ui.end_row();
+                        }
 
                         ui.label("ID");
                         ui.label(node.id.to_string());
@@ -197,12 +208,8 @@ impl eframe::App for ExplorerApp {
                 .default_height(160f32)
                 .resizable(true)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            self.history
-                                .create_history(ui, self.application.doc(), &mut on_action);
-                        });
+                    self.history
+                        .create_history(ui, &mut self.application, &mut on_action);
                 });
         }
 
@@ -231,6 +238,7 @@ impl eframe::App for ExplorerApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     env_logger::init(); // Log to stderr (if you run with `RUST_LOG=debug`).
 
@@ -244,4 +252,27 @@ fn main() -> eframe::Result {
         options,
         Box::new(|_cc| Ok(Box::new(ExplorerApp::new()))),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast;
+
+    eframe::WebLogger::init(log::LevelFilter::Info).ok();
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window().and_then(|w| w.document());
+        let document = document.expect("a page has a document");
+        let canvas = document.get_element_by_id("explorer");
+        let canvas = canvas.expect("index.html has the canvas");
+        let canvas = canvas.dyn_into().expect("it is a canvas");
+        let runner = eframe::WebRunner::new();
+        let start = runner.start(
+            canvas,
+            eframe::WebOptions::default(),
+            Box::new(|_cc| Ok(Box::new(ExplorerApp::new()))),
+        );
+        if let (Err(error), Some(body)) = (start.await, document.body()) {
+            body.set_text_content(Some(&format!("The explorer can't start: {error:?}")));
+        }
+    });
 }

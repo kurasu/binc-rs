@@ -184,6 +184,9 @@ fn validate(path: &str) -> io::Result<()> {
         .map_or("none".to_string(), |id| id.to_string());
     let hash: String = document.hash().iter().map(|b| format!("{b:02x}")).collect();
     println!("Document id:  {}", id);
+    if let Some(kind) = document.string_attribute(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE) {
+        println!("Type:         {}", kind);
+    }
     println!("Operations:   {}", document.num_operations());
     println!("Transactions: {}", document.journal.transactions().count());
     println!("Nodes:        {}", document.node_count());

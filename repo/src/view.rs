@@ -63,6 +63,11 @@ impl View {
         self.nodes().tag_name(id)
     }
 
+    /// What kind of document it is, usually a URI, if it tells (SP7)
+    pub fn document_type(&self) -> Option<&str> {
+        self.string_attribute(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE)
+    }
+
     /// False if the document has operations from a later version. It can't be edited then.
     pub fn can_edit(&self) -> bool {
         self.nodes().is_complete()

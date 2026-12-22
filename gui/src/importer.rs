@@ -16,8 +16,8 @@ pub enum Importer {
 pub trait Import {
     /// Add everything to a document, as one transaction
     fn import<R: Read>(&self, reader: &mut R, doc: &DocHandle) -> Result<(), binc_repo::Error>;
-    fn get_name(&self) -> &str;
-    fn file_extensions(&self) -> Vec<&str>;
+    fn get_name(&self) -> &'static str;
+    fn file_extensions(&self) -> Vec<&'static str>;
 }
 
 impl Import for Importer {
@@ -27,13 +27,13 @@ impl Import for Importer {
         }
     }
 
-    fn get_name(&self) -> &str {
+    fn get_name(&self) -> &'static str {
         match self {
             Importer::Xml => "XML",
         }
     }
 
-    fn file_extensions(&self) -> Vec<&str> {
+    fn file_extensions(&self) -> Vec<&'static str> {
         match self {
             Importer::Xml => vec!["xml"],
         }

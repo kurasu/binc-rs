@@ -32,6 +32,7 @@ mod handle;
 mod remote;
 #[cfg(target_arch = "wasm32")]
 mod time;
+mod timeline;
 mod view;
 
 pub use binc_protocol::message::{Entry, Presence};
@@ -39,6 +40,7 @@ pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Location, Repo};
 pub use remote::ServerStatus;
+pub use timeline::{LogEntry, Timeline};
 pub use view::View;
 
 use binc::error::Problem;

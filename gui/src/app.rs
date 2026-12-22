@@ -1,15 +1,18 @@
+use crate::files::{self, Picked, Tasks};
 use crate::importer::{IMPORTERS, Import, Importer};
+use binc::diff::Difference;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
-use binc_repo::{DocHandle, Error, Event, Location, Repo, ServerStatus, View};
+use binc_repo::{
+    DocHandle, Error, Event, Location, LogEntry, Presence, Repo, ServerStatus, Timeline, View,
+};
 use eframe::egui;
 use eframe::egui::{Id, Modal, TextEdit, Ui};
 use std::collections::HashSet;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::uiext::UiExt;
 
@@ -53,6 +56,12 @@ pub enum GuiAction {
         node: NodeId,
     },
     ToggleEditing,
+    /// Show the document as it was at a revision
+    ShowRevision {
+        revision: usize,
+    },
+    /// Go back from an earlier revision
+    ShowNow,
 }
 
 #[derive(Debug)]
@@ -64,6 +73,8 @@ pub struct UiState {
     pub is_editing: bool,
     address: String,
     token: String,
+    /// What others see on documents of servers
+    pub user_name: String,
     show_connect_dialog: bool,
     /// What the user should know, until it is closed
     messages: Vec<String>,
@@ -79,17 +90,60 @@ impl Default for UiState {
             is_editing: false,
             address: "binc://localhost/".to_string(),
             token: String::new(),
+            user_name: Application::get_author(),
             show_connect_dialog: false,
             messages: vec![],
         }
     }
 }
 
+/// An earlier state of the document, which is shown instead of the current one
+pub struct Past {
+    timeline: Timeline,
+    pub log: Vec<LogEntry>,
+    pub revision: usize,
+    /// Show what has changed since then, instead of what the last transaction before it changed
+    pub compare_with_now: bool,
+    pub differences: Vec<(NodeId, Difference)>,
+    /// The state that `differences` belong to, besides the one that is shown
+    pub other: View,
+}
+
+impl Past {
+    fn show(&mut self, revision: usize, compare_with_now: bool) -> View {
+        let mut ranges = self.log.iter().filter_map(|e| e.range.as_ref());
+        let start = ranges.rfind(|r| r.end <= revision).map_or(0, |r| r.start);
+        self.revision = revision;
+        self.compare_with_now = compare_with_now;
+        let (old, new, other) = match compare_with_now {
+            true => (revision, self.timeline.revision(), self.timeline.revision()),
+            false => (start, revision, start),
+        };
+        self.differences = self.timeline.compare(old, new);
+        self.other = self.timeline.view_at(other);
+        self.timeline.view_at(revision)
+    }
+
+    pub fn last_revision(&self) -> usize {
+        self.timeline.revision()
+    }
+}
+
+/// How many transactions are listed
+const LOG_LENGTH: usize = 1000;
+
 pub struct Application {
     repo: Repo,
     doc: DocHandle,
-    /// The document as it is shown now. See `edit_document`.
+    /// The document as it is shown, see `edit_document` and `past`
     view: View,
+    past: Option<Past>,
+    log: Vec<LogEntry>,
+    /// The others who have the document open
+    people: Vec<Presence>,
+    /// What they have been told about this user
+    told: Option<(String, Option<NodeId>)>,
+    pub(crate) tasks: Tasks,
     events: Receiver<Event>,
     /// Whether the document can wake up the user interface
     is_connected: bool,
@@ -109,8 +163,28 @@ impl Application {
         &self.view
     }
 
+    /// The earlier state that is shown, if it is not the current one
+    pub fn past(&self) -> Option<&Past> {
+        self.past.as_ref()
+    }
+
+    /// The last transactions
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    pub fn people(&self) -> &[Presence] {
+        &self.people
+    }
+
+    /// The others who have selected a node
+    pub fn people_at(&self, node: NodeId) -> impl Iterator<Item = &Presence> {
+        self.people.iter().filter(move |p| p.nodes.contains(&node))
+    }
+
     /// Open the document at the address in the dialog, after putting the current one there if `upload` is set
-    fn connect(&mut self, upload: bool) -> Result<(), Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn connect(&mut self, _ctx: &egui::Context, upload: bool) -> Result<(), Error> {
         self.repo.set_token(&self.ui.token);
         let url = self.ui.address.trim().to_string();
         if upload {
@@ -119,10 +193,72 @@ impl Application {
         self.open(url)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn connect(&mut self, ctx: &egui::Context, upload: bool) -> Result<(), Error> {
+        self.repo.set_token(&self.ui.token);
+        let url = self.ui.address.trim().to_string();
+        if !upload {
+            return self.open(url);
+        }
+        let doc = self.doc.clone();
+        self.tasks.spawn(ctx, async move {
+            let result = doc.upload_async(&url).await;
+            Some(Box::new(move |app: &mut Application| {
+                result?;
+                app.open(url)
+            }) as _)
+        });
+        Ok(())
+    }
+
     /// Show changes that were not made through `edit_document`
     pub fn refresh(&mut self) {
-        self.view = self.doc.view();
+        // The past doesn't change
+        if self.past.is_none() {
+            self.view = self.doc.view();
+            self.check_nodes();
+        }
+        self.log = self.doc.log(LOG_LENGTH);
+    }
+
+    /// Tell the user about an error, if there is one
+    pub fn report<T>(&mut self, result: Result<T, Error>, description: &str) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.ui.messages.push(format!("{description}: {error}"));
+                None
+            }
+        }
+    }
+
+    /// Show the document as it was at a revision
+    pub fn show_revision(&mut self, revision: usize) {
+        let past = self.past.get_or_insert_with(|| {
+            // An edit would copy the document as long as this exists, but there are none now
+            let timeline = self.doc.timeline();
+            Past {
+                log: timeline.log(),
+                timeline,
+                revision: 0,
+                compare_with_now: false,
+                differences: vec![],
+                other: View::default(),
+            }
+        });
+        self.view = past.show(revision, past.compare_with_now);
         self.check_nodes();
+    }
+
+    pub fn compare_with_now(&mut self, compare_with_now: bool) {
+        if let Some(past) = &mut self.past {
+            self.view = past.show(past.revision, compare_with_now);
+        }
+    }
+
+    pub fn show_now(&mut self) {
+        self.past = None;
+        self.refresh();
     }
 
     /// All changes go through here, because the document would be copied if the old view was kept
@@ -140,9 +276,22 @@ impl Application {
             self.doc.on_event(move || ctx.request_repaint());
             self.is_connected = true;
         }
+        for task in self.tasks.finished() {
+            let result = task(self);
+            self.report(result, "That didn't work");
+        }
         let events: Vec<Event> = self.events.try_iter().collect();
         if events.contains(&Event::Changed) {
             self.refresh();
+        }
+        if events.contains(&Event::People) {
+            self.people = self.doc.people();
+        }
+        let selected = self.ui.selected_node.map(|id| self.view.resolve(id));
+        let now = (self.ui.user_name.clone(), selected);
+        if self.told.as_ref() != Some(&now) {
+            self.doc.set_presence(&now.0, now.1.as_slice());
+            self.told = Some(now);
         }
         for event in events {
             if let Event::Rejected { reason } = event {
@@ -178,6 +327,8 @@ impl Application {
             GuiAction::ToggleSelectedNodeExpanded => self.toggle_selected_node_expanded(),
             GuiAction::ToggleEditing => self.toggle_editing(),
             GuiAction::SetRootNode { node } => self.ui.root = node,
+            GuiAction::ShowRevision { revision } => self.show_revision(revision),
+            GuiAction::ShowNow => self.show_now(),
         }
     }
 }
@@ -208,6 +359,11 @@ impl Application {
         Application {
             repo,
             view: doc.view(),
+            past: None,
+            log: vec![],
+            people: vec![],
+            told: None,
+            tasks: Tasks::default(),
             events: doc.subscribe(),
             is_connected: false,
             doc,
@@ -217,9 +373,13 @@ impl Application {
 
     /// Keep documents of servers in the folder of the application, for working without a connection
     #[must_use]
-    pub fn with_storage(mut self, name: &str) -> Application {
+    pub fn with_storage(self, name: &str) -> Application {
+        #[cfg(target_arch = "wasm32")]
+        let _ = name;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(folder) = eframe::storage_dir(name) {
-            self.repo = self.repo.with_storage(folder.join("documents"));
+            let repo = self.repo.clone().with_storage(folder.join("documents"));
+            return Application { repo, ..self };
         }
         self
     }
@@ -237,6 +397,10 @@ impl Application {
         self.events = doc.subscribe();
         self.is_connected = false;
         self.view = doc.view();
+        self.log = doc.log(LOG_LENGTH);
+        self.people = doc.people();
+        self.told = None;
+        self.past = None;
         self.doc = doc;
         self.ui.root = NodeId::ROOT_NODE;
         self.ui.expanded_nodes.clear();
@@ -259,44 +423,51 @@ impl Application {
     /// Open a file or a document on a server, and show an error if that fails
     pub fn open_path(&mut self, path: PathBuf) {
         let result = self.open(&path);
-        show_error(result, "Failed to open document");
+        self.report(result, "The document can't be opened");
     }
 
     fn open(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
         let doc = self.repo.open(path)?;
+        self.show_opened(doc);
+        Ok(())
+    }
+
+    fn open_picked(&mut self, picked: Picked) -> Result<(), Error> {
+        match picked {
+            Picked::Path(path) => self.open(path),
+            Picked::Bytes(bytes) => {
+                let doc = self.repo.open_bytes(&bytes)?;
+                self.show_opened(doc);
+                Ok(())
+            }
+        }
+    }
+
+    fn show_opened(&mut self, doc: DocHandle) {
         if let Some(notice) = doc.notice() {
             self.ui.messages.push(notice.to_string());
         }
         self.set_document(doc);
-        Ok(())
     }
 
     /// Save to the file that the document is from, or ask for one
-    fn save(&mut self, ask: bool) {
-        let result = if ask || !self.doc.can_save() {
-            let path = rfd::FileDialog::new()
-                .add_filter("BINC files", &["binc"])
-                .save_file();
-            match path {
-                Some(path) => self.doc.save_as(path),
-                None => return,
-            }
+    fn save(&mut self, ctx: &egui::Context) {
+        if self.doc.can_save() {
+            let result = self.doc.save();
+            self.report(result, "The document can't be saved");
         } else {
-            self.doc.save()
-        };
-        show_error(result, "Failed to save document");
+            files::save_as(self, ctx);
+        }
     }
 
-    fn import(&mut self, importer: &Importer) -> Result<(), Error> {
-        let extensions = importer.file_extensions();
-        let path = rfd::FileDialog::new()
-            .add_filter(importer.get_name(), &extensions)
-            .pick_file();
-        if let Some(path) = path {
-            let doc = self.repo.create();
-            importer.import(&mut File::open(path)?, &doc)?;
-            self.set_document(doc);
-        }
+    fn import(&mut self, importer: &Importer, picked: Picked) -> Result<(), Error> {
+        let bytes = match picked {
+            Picked::Path(path) => std::fs::read(path)?,
+            Picked::Bytes(bytes) => bytes,
+        };
+        let doc = self.repo.create();
+        importer.import(&mut bytes.as_slice(), &doc)?;
+        self.set_document(doc);
         Ok(())
     }
 
@@ -310,16 +481,22 @@ impl Application {
     }
 
     fn edit(&mut self, operation: Operation) {
-        let result = self.edit_document(|doc| doc.transact(|tx| tx.apply(operation)));
-        show_error(result, "The change was not possible");
+        if self.past.is_none() {
+            let result = self.edit_document(|doc| doc.transact(|tx| tx.apply(operation)));
+            self.report(result, "The change was not possible");
+        }
     }
 
     pub fn undo(&mut self) {
-        self.edit_document(DocHandle::undo);
+        if self.past.is_none() {
+            self.edit_document(DocHandle::undo);
+        }
     }
 
     pub fn redo(&mut self) {
-        self.edit_document(DocHandle::redo);
+        if self.past.is_none() {
+            self.edit_document(DocHandle::redo);
+        }
     }
 
     /// Nodes that the UI refers to may be gone after a change
@@ -343,10 +520,13 @@ impl Application {
     }
 
     pub fn add_child(&mut self, parent_id: &NodeId, insertion_index: usize) {
+        if self.past.is_some() {
+            return;
+        }
         let add =
             |doc: &DocHandle| doc.transact(|tx| tx.insert_node("", *parent_id, insertion_index));
         let result = self.edit_document(add);
-        show_error(result, "The change was not possible");
+        self.report(result, "The change was not possible");
     }
 
     /// `insertion_index` is a gap between the current children, such as where a node was dropped.
@@ -368,8 +548,10 @@ impl Application {
     }
 
     pub fn remove_node(&mut self, node_id: &NodeId) {
-        self.edit(Operation::RemoveNode { id: *node_id });
-        self.select_node(None);
+        if self.past.is_none() {
+            self.edit(Operation::RemoveNode { id: *node_id });
+            self.select_node(None);
+        }
     }
 
     fn node_exists(&self, id: NodeId) -> bool {
@@ -377,20 +559,23 @@ impl Application {
     }
 
     pub fn get_author() -> String {
+        #[cfg(target_arch = "wasm32")]
+        return String::new();
+        #[cfg(not(target_arch = "wasm32"))]
         whoami::username()
     }
 
     pub fn commit(&mut self, message: &str) {
-        if !message.is_empty() {
+        if !message.is_empty() && self.past.is_none() {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let info = TransactionInfo {
-                author: Self::get_author(),
+                author: self.ui.user_name.clone(),
                 message: message.to_string(),
                 time: now.map_or(0, |t| t.as_millis() as u64),
                 id: None,
             };
             let result = self.edit_document(|doc| doc.transact_with(info, |_| Ok(())));
-            show_error(result, "Failed to commit");
+            self.report(result, "The label can't be added");
         }
     }
 
@@ -510,28 +695,40 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
     app.update(ui.ctx());
 
     ui.horizontal(|ui| {
+        let is_now = app.past.is_none();
         let is_on_server = matches!(app.doc.location(), Location::Server { .. });
         ui.menu_button("File", |ui| {
             if ui.button("New").clicked() {
                 app.new_document();
+                ui.close_menu();
             }
             if ui.button("Open…").clicked() {
-                let path = rfd::FileDialog::new()
-                    .add_filter("BINC files", &["binc"])
-                    .pick_file();
-                if let Some(path) = path {
-                    app.open_path(path);
-                }
+                files::pick(
+                    app,
+                    ui.ctx(),
+                    "BINC files",
+                    &["binc"],
+                    Application::open_picked,
+                );
+                ui.close_menu();
             }
             if ui.button("Connect…").clicked() {
                 app.ui.show_connect_dialog = true;
+                ui.close_menu();
             }
 
-            if ui.button_with_enable("Save", !is_on_server).clicked() {
-                app.save(false);
-            }
-            if ui.button("Save as…").clicked() {
-                app.save(true);
+            let save_as = if cfg!(target_arch = "wasm32") {
+                "Download"
+            } else {
+                if ui.button_with_enable("Save", !is_on_server).clicked() {
+                    app.save(ui.ctx());
+                    ui.close_menu();
+                }
+                "Save as…"
+            };
+            if ui.button(save_as).clicked() {
+                files::save_as(app, ui.ctx());
+                ui.close_menu();
             }
 
             ui.separator();
@@ -539,8 +736,12 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
             ui.menu_button("Import…", |ui| {
                 for importer in IMPORTERS {
                     if ui.button(importer.get_name()).clicked() {
-                        let result = app.import(&importer);
-                        show_error(result, "Failed to import document");
+                        let name = importer.get_name();
+                        let extensions = importer.file_extensions();
+                        files::pick(app, ui.ctx(), name, &extensions, move |app, picked| {
+                            app.import(&importer, picked)
+                        });
+                        ui.close_menu();
                     }
                 }
             });
@@ -548,19 +749,37 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
 
         ui.separator();
 
-        if ui.button_with_enable("↺", app.doc.can_undo()).clicked() {
+        if ui
+            .button_with_enable("↺", is_now && app.doc.can_undo())
+            .clicked()
+        {
             app.undo();
         }
 
-        if ui.button_with_enable("↻", app.doc.can_redo()).clicked() {
+        if ui
+            .button_with_enable("↻", is_now && app.doc.can_redo())
+            .clicked()
+        {
             app.redo();
         }
 
         ui.separator();
 
-        if ui.button("Commit").clicked() {
-            app.commit("");
-        }
+        ui.menu_button("Label", |ui| {
+            ui.label("A label for the document as it is now, which the history shows");
+            let id = ui.id().with("label");
+            let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            ui.text_edit_singleline(&mut text);
+            if ui
+                .button_with_enable("Add", is_now && !text.is_empty())
+                .clicked()
+            {
+                app.commit(&text);
+                text.clear();
+                ui.close_menu();
+            }
+            ui.data_mut(|d| d.insert_temp(id, text));
+        });
 
         ui.spacing();
 
@@ -574,6 +793,10 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
 
         extra(ui);
         document_status(app, ui);
+        for person in &app.people {
+            ui.colored_label(person_color(person), "👤")
+                .on_hover_text(person_name(person));
+        }
     });
 
     let mut closed = None;
@@ -608,6 +831,9 @@ fn connect_dialog(app: &mut Application, ui: &mut Ui) {
                 .desired_width(f32::INFINITY),
         )
         .on_hover_text("Leave this empty if the server doesn't need one");
+        ui.label("Your name");
+        ui.add(TextEdit::singleline(&mut app.ui.user_name).desired_width(f32::INFINITY))
+            .on_hover_text("Others who have the document open see it");
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let open = ui.button("Open").clicked();
@@ -616,10 +842,10 @@ fn connect_dialog(app: &mut Application, ui: &mut Ui) {
                 .on_hover_text("Put a copy of the current document at this address, and open it")
                 .clicked();
             if open || upload {
-                match app.connect(upload) {
-                    Ok(()) => app.ui.show_connect_dialog = false,
-                    Err(error) => show_error::<()>(Err(error), "Failed to open the document"),
-                }
+                // Any error is shown above the document
+                app.ui.show_connect_dialog = false;
+                let result = app.connect(ui.ctx(), upload);
+                app.report(result, "The document can't be opened");
             }
             if ui.button("Cancel").clicked() {
                 app.ui.show_connect_dialog = false;
@@ -631,15 +857,19 @@ fn connect_dialog(app: &mut Application, ui: &mut Ui) {
     }
 }
 
-pub fn show_error<T>(result: Result<T, Error>, description: &str) {
-    if let Err(error) = result {
-        let text = format!("{}\n\n{}", description, error);
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Error")
-            .set_description(text)
-            .show();
+pub fn person_name(person: &Presence) -> &str {
+    match person.name.as_str() {
+        "" => "Someone",
+        name => name,
     }
+}
+
+/// A color for each person, which is the same everywhere
+pub fn person_color(person: &Presence) -> egui::Color32 {
+    let hash = person.name.bytes().fold(7u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    egui::ecolor::Hsva::new((hash % 360) as f32 / 360.0, 0.7, 0.8, 1.0).into()
 }
 
 /// Where the document is, and a dot if it has unsaved changes
@@ -733,10 +963,21 @@ mod tests {
         let mut text = String::new();
         // Some widgets only appear in the second frame
         for _ in 0..2 {
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let size = egui::vec2(1600.0, 1200.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
                     create_toolbar(app, ui, |_| {});
-                    crate::history::History::new().create_history(ui, app.doc(), &mut |_| {});
+                });
+                egui::TopBottomPanel::bottom("history")
+                    .exact_height(400.0)
+                    .show(ctx, |ui| {
+                        crate::history::History::new().create_history(ui, app, &mut |_| {});
+                    });
+                egui::CentralPanel::default().show(ctx, |ui| {
                     crate::tree::NodeTree::new().create_tree(ui, app, &mut |_| {});
                     crate::column::Columns::new().create_columns(ui, app, &mut |_| {});
                 });
@@ -776,6 +1017,75 @@ mod tests {
             "{text}"
         );
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn symbols_are_in_the_font() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let font = egui::TextStyle::Body.resolve(&ctx.style());
+        assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤↺↻•…“”")));
+    }
+
+    #[test]
+    fn earlier_states_can_be_seen_but_not_edited() {
+        let mut app = setup_app();
+        let rename = |app: &mut Application, name: &str| {
+            app.edit(Operation::SetName {
+                node: NodeId::new(1),
+                name: name.to_string(),
+            });
+        };
+        rename(&mut app, "before");
+        app.commit("a label");
+        rename(&mut app, "after");
+        app.remove_node(&NodeId::new(2));
+        let text = draw(&mut app);
+        assert!(
+            text.contains("a label") && text.contains("Removed node 2"),
+            "{text}"
+        );
+        assert!(!text.contains("Back to now"), "{text}");
+
+        let named = app.log()[1].range.clone().unwrap().end;
+        app.process_action(GuiAction::ShowRevision { revision: named });
+        let text = draw(&mut app);
+        assert!(
+            text.contains("0: before") && text.contains("1: ID2"),
+            "{text}"
+        );
+        assert!(text.contains("name: nothing ➡ before"), "{text}");
+        app.compare_with_now(true);
+        let text = draw(&mut app);
+        assert!(text.contains("name: before ➡ after"), "{text}");
+        assert!(
+            text.contains("- node 2") && text.contains("Back to now"),
+            "{text}"
+        );
+
+        let count = app.doc.history(usize::MAX).done.len();
+        rename(&mut app, "never");
+        app.undo();
+        app.add_child(&NodeId::ROOT_NODE, 0);
+        app.move_node(&NodeId::new(1), &NodeId::ROOT_NODE, 2);
+        app.remove_node(&NodeId::new(1));
+        app.commit("never");
+        assert_eq!(app.doc.history(usize::MAX).done.len(), count);
+        // Others can go on, and that is not shown yet
+        let doc = app.doc.clone();
+        doc.transact(|tx| tx.set_name(NodeId::new(1), "later"))
+            .unwrap();
+        assert!(draw(&mut app).contains("0: before"));
+
+        app.process_action(GuiAction::ShowRevision { revision: 0 });
+        assert!(app.view.root().children.is_empty());
+        draw(&mut app);
+        app.process_action(GuiAction::ShowNow);
+        let text = draw(&mut app);
+        assert!(
+            text.contains("0: later") && !text.contains("Back to now"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -860,12 +1170,13 @@ mod tests {
         let address = ([127, 0, 0, 1], 0).into();
         let server = binc_server::start(binc_server::Config::new(&folder, address)).unwrap();
 
+        let ctx = egui::Context::default();
         let mut first = Application::new();
         first.ui.address = format!("binc://{}/a.binc", server.address);
-        first.connect(true).unwrap();
+        first.connect(&ctx, true).unwrap();
         let mut second = Application::new();
         second.ui.address = first.ui.address.clone();
-        second.connect(false).unwrap();
+        second.connect(&ctx, false).unwrap();
         let wait = |app: &Application| app.doc.wait(std::time::Duration::from_secs(20)).unwrap();
         wait(&first);
         wait(&second);
@@ -891,6 +1202,14 @@ mod tests {
         }
         let text = draw(&mut second);
         assert!(!text.contains("Offline") && !text.contains('•'), "{text}");
+
+        // One mark in the toolbar and one in the tree. The columns have no space for this node here.
+        first.ui.user_name = "ann".to_string();
+        while draw(&mut second).matches('👤').count() != 2 || second.people()[0].name != "ann" {
+            draw(&mut first);
+            assert!(start.elapsed().as_secs() < 20);
+        }
+        assert_eq!(second.people_at(NodeId::new(4)).count(), 1);
         drop(server);
         while !draw(&mut second).contains("Offline") {
             assert!(start.elapsed().as_secs() < 20);

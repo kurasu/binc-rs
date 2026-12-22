@@ -21,7 +21,7 @@ HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
 TRANSACTION, CHECKPOINT = 160, 161
 UUID = 66
-# Operation: name, size in bytes, and whether it is signed (SP9). 69 and 74 are not part of the format, and 85 is in SP10.
+# Operation: name, size in bytes, and whether it is signed (SP9, and SP10 for 74). 69 is not part of the format.
 INTEGERS = {
     67: ("u8", 1, False),
     68: ("u16", 2, False),
@@ -29,9 +29,9 @@ INTEGERS = {
     71: ("u64", 8, False),
     72: ("i8", 1, True),
     73: ("i16", 2, True),
+    74: ("i24", 3, True),
     75: ("i32", 4, True),
     76: ("i64", 8, True),
-    85: ("i24", 3, True),
 }
 FLOATS = {78: ("f32", 4), 79: ("f64", 8)}
 # The elements of arrays have the numbers of the operations above (SP10): name and size in bytes

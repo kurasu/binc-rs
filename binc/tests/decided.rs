@@ -12,7 +12,7 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 
 /// Ids that are read from old files, but are not part of the format
-const ONLY_READ: [u64; 4] = [16, 49, 69, 74];
+const ONLY_READ: [u64; 3] = [16, 49, 69];
 
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
@@ -156,7 +156,7 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             "ac 0e 01 02 43 02 00 02 01 02 00 04 07 08 09 0a",
         ),
         (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
-        (85, set(I24([0xff, 0xff, 0xfe])), "aa 05 01 02 ff ff fe"),
+        (74, set(I24([0xff, 0xff, 0xfe])), "b5 05 01 02 ff ff fe"),
         (160, label, "5f 05 00 00 00 00 00"),
         (
             160,
@@ -176,12 +176,6 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
 fn hex(bytes: &[u8]) -> std::string::String {
     let bytes: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
     bytes.join(" ")
-}
-
-fn bytes_of(operation: &Operation) -> Vec<u8> {
-    let mut bytes = vec![];
-    operation.write(&mut bytes).unwrap();
-    bytes
 }
 
 fn from_hex(hex: &str) -> Vec<u8> {
@@ -213,9 +207,9 @@ fn every_operation_is_decided_or_only_read() {
     assert_eq!(Operation::known_ids().collect::<Vec<_>>(), expected);
 }
 
-/// A node with a comment and two 24-bit integers, as binc-rs wrote them before
+/// A node with a comment and an unsigned 24-bit integer, as binc-rs wrote them before
 const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ce 06 01 02 68 69 00 00 \
-                   ba 06 01 01 03 00 00 07 b5 06 01 02 03 ff ff fe";
+                   ba 06 01 01 03 00 00 07";
 
 #[test]
 fn old_operations_are_only_read() {
@@ -226,9 +220,8 @@ fn old_operations_are_only_read() {
         let node = doc.nodes.get(node).unwrap();
         (node.comments.comments.len(), node.attributes.len())
     };
-    assert_eq!(count(&doc), (1, 2));
+    assert_eq!(count(&doc), (1, 1));
 
-    // The comment and the unsigned one. The signed one is written with a new id.
     let operations = doc.journal.operations()[1..3].to_vec();
     for operation in operations {
         let result = doc.apply(operation);
@@ -240,16 +233,18 @@ fn old_operations_are_only_read() {
     let mut bytes = vec![];
     doc.write(&mut bytes).unwrap();
     assert_eq!(bytes, old);
-    let value = doc.journal.operations()[3].clone();
-    assert_eq!(hex(&bytes_of(&value)), "aa 05 01 02 ff ff fe");
-    let expected = AttributeValue::int24(-2).unwrap();
-    assert!(matches!(&value, Operation::SetAttribute { value: I24(v), .. } if v.to_i32() == -2));
-    assert_eq!(expected.to_string(), "-2");
-    assert!(AttributeValue::int24(1 << 23).is_none());
 
     // Undo gives them back
     doc.mark_synced();
     doc.transact(|tx| tx.remove_node(node)).unwrap();
     doc.undo();
-    assert_eq!(count(&doc), (1, 2));
+    assert_eq!(count(&doc), (1, 1));
+}
+
+#[test]
+fn integers_with_24_bits() {
+    let value = AttributeValue::int24(-2).unwrap();
+    assert!(matches!(value, I24(v) if v == [0xff, 0xff, 0xfe] && v.to_i32() == -2));
+    assert_eq!(value.to_string(), "-2");
+    assert!(AttributeValue::int24(1 << 23).is_none());
 }

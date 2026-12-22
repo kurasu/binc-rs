@@ -52,8 +52,7 @@ impl OperationIds {
     pub const SET_UINT64: u64 = 0x47;
     pub const SET_INT8: u64 = 0x48;
     pub const SET_INT16: u64 = 0x49;
-    /// With a length in front of the value. Only read, from old files.
-    pub const SET_INT24_OLD: u64 = 0x4A;
+    pub const SET_INT24: u64 = 0x4A;
     pub const SET_INT32: u64 = 0x4B;
     pub const SET_INT64: u64 = 0x4C;
     pub const SET_FLOAT16: u64 = 0x4D;
@@ -66,7 +65,6 @@ impl OperationIds {
     pub const SET_ARRAY: u64 = 82;
     pub const UPDATE_ARRAY: u64 = 83;
     pub const SPLICE_ARRAY: u64 = 84;
-    pub const SET_INT24: u64 = 85;
 
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
@@ -211,7 +209,7 @@ pub enum Operation {
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
 
-/// Old files have 24-bit values with a length in front, unlike the other fixed-width values
+/// Old files have unsigned 24-bit values, with a length in front, unlike the other fixed-width values
 fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
     r.read_bytes()?.try_into().map_err(|data: Vec<u8>| {
         io::Error::new(
@@ -776,17 +774,11 @@ impl Operation {
                     value: AttributeValue::I16(value),
                 })
             }
-            OperationIds::SET_INT24 | OperationIds::SET_INT24_OLD => {
+            OperationIds::SET_INT24 => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
-                let value = match operation {
-                    OperationIds::SET_INT24 => {
-                        let mut value = [0; 3];
-                        r.read_exact(&mut value)?;
-                        value
-                    }
-                    _ => read_3_bytes(r)?,
-                };
+                let mut value = [0; 3];
+                r.read_exact(&mut value)?;
                 Ok(Operation::SetAttribute {
                     node,
                     attribute,

@@ -89,7 +89,8 @@ Suggested: freeze these eleven. The next application that needs a date or an amo
 **Leave out 69 and 74, the 24-bit integers.** By accident, they have the length 3 in front of the value, unlike all others:
 `ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, but doesn't write them. Nothing we have uses them.
 
-**Later:** signed ones are back in [SP10](sp10-binary-and-arrays.md), as operation 85 without that length. 74 is read as the same type.
+**Later:** signed ones are back in [SP10](sp10-binary-and-arrays.md), with the same id 74, but without that length. No program has written the old one,
+so it isn't read any more.
 
 ## D. Not frozen
 
@@ -97,10 +98,10 @@ Suggested: freeze these eleven. The next application that needs a date or an amo
 |---|---|---|
 | 16 | `Snapshot` | Replaced by `Transaction`. Only read, from old files. |
 | 49 | `Add Comment` | SP2 decided on another layout, with a new id. No application may write it until then. |
-| 69, 74 | 24-bit integers | See above |
+| 69 | Unsigned 24-bit integers | See above |
 | 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
 
-These ids should not be used for anything else, since files with 16, 49, 69 and 74 may exist.
+These ids should not be used for anything else, since files with 16, 49 and 69 may exist.
 
 ## Not part of this
 
@@ -116,7 +117,7 @@ No bytes change. The Java implementation knows 1–9 and skips the rest, so it d
 
 1. **Done:** test files for tags and for the eleven attribute types, and support for them in the Python reader.
 2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/frozen.rs`).
-3. **Done:** applications can't write 69, 74 and comments any more. Only undo does, when it restores a removed node that
+3. **Done:** applications can't write 69 and comments any more. Only undo does, when it restores a removed node that
    had them.
 4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v2.
 
@@ -127,4 +128,4 @@ All as suggested, by the spec owner on 2026-12-22.
 1. **Group A is final,** and v1 is no longer a draft. Suggested: yes. Later corrected: only v1 is, see [above](#what-frozen-means).
 2. **Tags are frozen as they are,** with ids 20, 24 and 25. Suggested: yes.
 3. **The eleven attribute types are frozen.** Suggested: yes.
-4. **24-bit integers are left out.** Suggested: yes. The alternative is to freeze them with the odd length.
+4. **24-bit integers are left out.** Later changed: signed ones are back, see above. Suggested: yes. The alternative is to freeze them with the odd length.

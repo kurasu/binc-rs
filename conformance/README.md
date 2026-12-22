@@ -59,7 +59,7 @@ node 0
 - An image has the number of the format before that: `image 1 4 89504e47`. An array has the type of its elements, its size, and
   then all elements: `array u8 2x3 6 010203040506`. The types are those above, and `f16`.
 
-Comments, and the operations 69 and 74 for 24-bit integers, are not part of the format (SP9).
+Comments, and the operation 69 for unsigned 24-bit integers, are not part of the format (SP9).
 
 The largest array in the test files has 2<sup>30</sup> bytes, almost all of them zero. A program may refuse larger ones, but not call them invalid (SP10).
 

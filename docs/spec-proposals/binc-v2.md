@@ -24,7 +24,7 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Document type | [SP7](sp7-document-type.md) | |
 | Tags | [SP9](sp9-frozen-operations.md) | 20, 24, 25 |
 | Numbers and UUIDs as attributes | [SP9](sp9-frozen-operations.md) | 66–68, 70–73, 75, 76, 78, 79 |
-| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits. | [SP10](sp10-binary-and-arrays.md) | 80–85 |
+| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits. | [SP10](sp10-binary-and-arrays.md) | 74, 80–84 |
 
 All of them are decided and in use, but only v1 is stable until v2 is published (SP9).
 

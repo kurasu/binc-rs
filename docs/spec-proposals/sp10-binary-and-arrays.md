@@ -4,7 +4,8 @@ Status: **accepted** by the spec owner, 2026-12-22. Part of the [draft of v2](bi
 Implemented in binc-rs.
 
 **Changed on the same day** by the spec owner: Zstandard instead of zlib, no practical limit for the size, integers with 24 bits, and undo that rather does less
-than something wrong. While implementing this, four details were chosen, for the spec owner to confirm. They are marked with **†**.
+than something wrong. While implementing this, four details were chosen. The spec owner confirmed them on
+2026-12-22, but int 24 got the id 74 instead of 85. They are marked with **†**.
 
 ## Problem
 
@@ -64,7 +65,7 @@ An image that is being edited is an array. Which attribute that is, and what the
 
 **Element types** have the number of the operation that sets a single value of that type, so there is no second list to remember:
 
-| Number | 8 | 67 | 68 | 70 | 71 | 72 | 73 | 85 | 75 | 76 | 77 | 78 | 79 |
+| Number | 8 | 67 | 68 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Type | bool | uint 8 | uint 16 | uint 32 | uint 64 | int 8 | int 16 | int 24 | int 32 | int 64 | float 16 | float 32 | float 64 |
 | Bytes | 1 | 1 | 2 | 4 | 8 | 1 | 2 | 3 | 4 | 8 | 2 | 4 | 8 |
@@ -185,7 +186,7 @@ binc-rs takes the size of the last dimension. For 16-bit integers with the dista
 
 A reader should stop decompressing as soon as there is more than expected.
 
-### Set Int 24 (85)
+### Set Int 24 (74)
 
 | Bytes | Type | Payload |
 |---|---|---|
@@ -193,8 +194,8 @@ A reader should stop decompressing as soon as there is more than expected.
 | 1+ | varint | Attribute ID |
 | 3 | int 24 | the value, big-endian |
 
-A single integer with 24 bits, so that this type exists on its own as well as in arrays, where it is common for sound. **†** It has a new id, as decided in [SP9](sp9-frozen-operations.md):
-the old operation 74 has a length in front of the value by accident. It is still read, as the same type.
+A single integer with 24 bits, so that this type exists on its own as well as in arrays, where it is common for sound. **†** Its id is
+between those of the other integers. binc-rs once had this operation with a length in front of the value, by accident. No program has used it, so there are no files to convert.
 
 ## Undo
 
@@ -275,7 +276,7 @@ every update until they are [compacted](sp11-compaction.md).
 | `ab 0b 01 02 43 01 01 00 01 00 02 0b 0c` | insert column 1: now 1 11 7 8, 4 12 9 10 |
 | `ab 09 01 02 43 00 00 01 00 00 00` | remove row 0: now 4 12 9 10 |
 | `ad 0b 01 02 43 03 d0 6c d3 b4 04 00 00` | a transparent image with 1080 × 1920 pixels in RGBA |
-| `aa 05 01 02 ff ff fe` | set attribute 2 of node 1 to −2, with 24 bits |
+| `b5 05 01 02 ff ff fe` | set attribute 2 of node 1 to −2, with 24 bits |
 
 ## Evidence
 
@@ -322,9 +323,9 @@ All were accepted as suggested. The fifth one was changed afterwards.
 6. **Ids 80–84.** Suggested: yes. They are ordinary edits, so SP8 can stay on hold.
 7. **Integers with 24 bits,** in arrays and as a single value. Decided: yes.
 
-**†** Details for the spec owner to confirm:
+**†** Details that were confirmed afterwards, on 2026-12-22:
 
 1. **Blocks** of 2<sup>18</sup> elements.
 2. **Compression 2,** with differences. In the first measurements it made pictures and sounds a third to a half smaller than Zstandard alone.
-3. **The id 85** for int 24, without the length that 74 has.
+3. **The id 74** for int 24, without the length that it had by accident. It was 85 at first.
 4. **Updates and splices without a revision are rejected** in the live sync protocol.

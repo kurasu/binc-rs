@@ -320,7 +320,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
-  and the old 24-bit integers are only read. Signed ones are back with a new id, in SP10.
+  and unsigned 24-bit integers are only read. Signed ones are in SP10.
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

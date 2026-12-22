@@ -38,8 +38,8 @@ is now the [draft of binc v2](binc-v2.md), which also lists what is still to be 
 
 ## Round 4
 
-**Accepted by the spec owner on 2026-12-22:** [SP10](sp10-binary-and-arrays.md), images, binary data and arrays. Four rules in it became more
-exact while it was implemented, and wait for confirmation.
+**Accepted by the spec owner on 2026-12-22:** [SP10](sp10-binary-and-arrays.md), images, binary data and arrays. Four details were chosen while
+it was implemented, and confirmed on the same day. Int 24 got the id 74 then.
 
 Draft, to be decided by the spec owner: [SP11](sp11-compaction.md), compaction, which is planned for later.
 

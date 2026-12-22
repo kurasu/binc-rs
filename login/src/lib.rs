@@ -126,6 +126,12 @@ impl Logins {
         self.current().get(&key).map(|login| login.name.clone())
     }
 
+    /// The addresses of the servers where somebody has logged in on this computer, also with other programs
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn servers(&self) -> Vec<String> {
+        self.0.store.servers()
+    }
+
     /// Forget the login for a server. Call `Repo::tokens_changed` afterwards. The provider still remembers the user in
     /// the browser.
     pub fn log_out(&self, server: &str) -> Result<(), Error> {

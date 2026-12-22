@@ -6,8 +6,9 @@ use super::style::{self, accent, dim, panel, scroll, short};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
-use binc_repo::{DocHandle, Location, Presence, ServerStatus, View};
-use binc_view::tree::{Row, title, visible_rows};
+use binc_repo::{DocHandle, Location, LoginInfo, Presence, ServerStatus, View};
+use binc_view::search::{self, Query};
+use binc_view::tree::{Row, ancestors, title, visible_rows};
 use binc_view::values::{Table, is_picture, table};
 use ratatui::layout::Size;
 use ratatui::prelude::*;
@@ -15,15 +16,19 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui_image::picker::Picker;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 /// A small document is shown completely at first
 const SMALL: usize = 200;
 /// More characters than a row has
 const NAME: usize = 300;
+/// Where the name is in the spans of a row
+const NAME_SPAN: usize = 2;
 /// How much of a long text is shown in the details
 const TEXT: usize = 4000;
+/// How many comments are shown on a node
+const COMMENTS: usize = 200;
 
 /// What a node is called: its name, or the first text in it, or its id
 fn name(node: &Node) -> String {
@@ -158,16 +163,7 @@ fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Optio
     let mut image = None;
     for attribute in node.attributes.iter() {
         let text = match &attribute.value {
-            AttributeValue::String(text) => {
-                // The lines of a text are shown as lines
-                let lines = text.split('\n').take(TEXT).map(|line| short(line, TEXT));
-                let mut length = 0;
-                let lines = lines.take_while(|line| {
-                    length += line.len();
-                    length < 2 * TEXT
-                });
-                lines.collect::<Vec<_>>().join("\n")
-            }
+            AttributeValue::String(text) => short_lines(text),
             AttributeValue::Bool(true) => "✔ true".to_string(),
             AttributeValue::Bool(false) => "✘ false".to_string(),
             value => {
@@ -201,7 +197,63 @@ fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Optio
             lines.push(vec![key, Span::raw(text)].into());
         }
     }
+    comment_lines(view, node.id, width, &mut lines);
     (lines, image)
+}
+
+/// The comments on a node, with the answers below them
+fn comment_lines(view: &View, node: NodeId, width: usize, lines: &mut Vec<Line<'static>>) {
+    let comments = view.nodes().discussions(node);
+    if comments.is_empty() {
+        return;
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("comments", dim()));
+    for (depth, comment) in comments.into_iter().take(COMMENTS) {
+        // Deeper ones would have no space
+        let indent = " ".repeat(2 + 2 * depth.min(4));
+        if comment.is_removed {
+            lines.push(Line::styled(
+                format!("{indent}This comment was removed"),
+                dim(),
+            ));
+            continue;
+        }
+        let author = match comment.author.as_str() {
+            "" => "Someone".to_string(),
+            name => short(name, 30),
+        };
+        let mut about = String::new();
+        if comment.time > 0 {
+            let time = Duration::from_millis(comment.time);
+            let time = SystemTime::UNIX_EPOCH.checked_add(time);
+            about += &time.map_or(String::new(), |t| format!("  {}", style::age(t)));
+        }
+        if comment.edited > 0 {
+            about += "  edited";
+        }
+        if comment.is_resolved {
+            about += "  resolved";
+        }
+        let author = Span::styled(format!("{indent}{author}"), accent());
+        lines.push(vec![author, Span::styled(about, dim())].into());
+        let text = short_lines(&comment.text);
+        let space = width.saturating_sub(indent.len());
+        for line in text.split('\n').flat_map(|line| wrap(line, space)) {
+            lines.push(format!("{indent}{line}").into());
+        }
+    }
+}
+
+/// A text that can have many lines, but not too much of it
+fn short_lines(text: &str) -> String {
+    let lines = text.split('\n').take(TEXT).map(|line| short(line, TEXT));
+    let mut length = 0;
+    let lines = lines.take_while(|line| {
+        length += line.len();
+        length < 2 * TEXT
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 pub struct Tree {
@@ -232,6 +284,13 @@ pub struct Tree {
     details_top: u16,
     picture: Option<Picture>,
     opened: Instant,
+    query: Query,
+    /// The nodes that match, in the order of the tree
+    found: Vec<NodeId>,
+    /// The same, for drawing
+    is_found: HashSet<NodeId>,
+    /// The selection and the nodes that were expanded before somebody began to search
+    before_search: Option<(Option<NodeId>, HashSet<NodeId>)>,
 }
 
 impl Tree {
@@ -260,6 +319,10 @@ impl Tree {
             details_top: 0,
             picture: None,
             opened: Instant::now(),
+            query: Query::default(),
+            found: vec![],
+            is_found: HashSet::new(),
+            before_search: None,
         };
         tree.refresh();
         tree
@@ -332,6 +395,95 @@ impl Tree {
 
     fn selected_id(&self) -> Option<NodeId> {
         self.rows.get(self.selected).map(|row| row.id)
+    }
+
+    /// Select a node, and expand everything above it
+    fn go_to(&mut self, id: NodeId) {
+        let view = self.doc.view();
+        self.expanded.extend(ancestors(&view, id));
+        drop(view);
+        self.refresh();
+        if let Some(index) = self.rows.iter().position(|row| row.id == id) {
+            self.select(index);
+        }
+    }
+
+    /// Somebody begins to type what to search for
+    pub fn start_search(&mut self) {
+        self.before_search = Some((self.selected_id(), self.expanded.clone()));
+    }
+
+    /// Go to the first node that matches, from where the search began
+    pub fn search(&mut self, query: Query) {
+        let Some((selected, expanded)) = self.before_search.clone() else {
+            return;
+        };
+        self.expanded = expanded;
+        self.query = query;
+        let index = self.find(selected.unwrap_or(ROOT));
+        // From the start again, if there is nothing after it
+        let next = self.found.get(index).or(self.found.first());
+        self.go_to(next.copied().or(selected).unwrap_or(ROOT));
+    }
+
+    /// Search, and return the number of matches before a node
+    fn find(&mut self, at: NodeId) -> usize {
+        let (found, before) = search::find(&self.doc.view(), &self.query, at);
+        self.is_found = found.iter().copied().collect();
+        self.found = found;
+        before
+    }
+
+    /// Go to another match. The document may have changed, so this searches again.
+    pub fn next_match(&mut self, is_forward: bool) {
+        let selected = self.selected_id().unwrap_or(ROOT);
+        let before = self.find(selected);
+        let count = self.found.len();
+        if count == 0 {
+            return;
+        }
+        let is_match = self.found.get(before) == Some(&selected);
+        let next = match is_forward {
+            true => before + usize::from(is_match),
+            false => before + count - 1,
+        };
+        self.go_to(self.found[next % count]);
+    }
+
+    /// The typing is over. Without `keep`, everything is as it was before.
+    pub fn end_search(&mut self, keep: bool) {
+        if let Some((selected, expanded)) = self.before_search.take()
+            && !keep
+        {
+            self.forget_search();
+            self.expanded = expanded;
+            self.go_to(selected.unwrap_or(ROOT));
+        }
+    }
+
+    /// Stop showing what was found. Returns whether something was.
+    pub fn forget_search(&mut self) -> bool {
+        self.found.clear();
+        self.is_found.clear();
+        !std::mem::take(&mut self.query).is_empty()
+    }
+
+    /// Which match is selected, and how many there are
+    pub fn found(&self) -> Option<(Option<usize>, usize)> {
+        let selected = self.selected_id();
+        let index = self.found.iter().position(|id| Some(*id) == selected);
+        (!self.query.is_empty()).then_some((index, self.found.len()))
+    }
+
+    /// What the server needs, if nobody is logged in there any more
+    pub fn login_needed(&self) -> Option<Box<LoginInfo>> {
+        match self.doc.location() {
+            Location::Server {
+                status: ServerStatus::LoginNeeded(info),
+                ..
+            } => Some(info),
+            _ => None,
+        }
     }
 
     fn select(&mut self, index: usize) {
@@ -445,7 +597,7 @@ impl Tree {
             ServerStatus::Offline(reason) => Some(format!("{reason}. Trying again")),
             ServerStatus::Failed(reason) => Some(reason),
             ServerStatus::LoginNeeded(_) => {
-                Some("Leave this program with q, and use the command: binc login".to_string())
+                Some("The server wants you to log in. Press L for that".to_string())
             }
             _ => self.message.clone(),
         }
@@ -553,6 +705,11 @@ impl Tree {
             let mut spans = row_spans(view, *row, &self.title, is_expanded, width.into());
             let text = spans.iter().map(|s| s.content.as_ref()).collect();
             self.drawn.insert(row.id, text);
+            if self.is_found.contains(&row.id)
+                && let Some(name) = spans.get_mut(NAME_SPAN)
+            {
+                name.style = Color::Yellow.into();
+            }
             for person in self.people.iter().filter(|p| p.nodes.contains(&row.id)) {
                 let name = format!("  ◆ {}", style::person_name(person));
                 spans.push(Span::styled(name, style::person_color(person)));

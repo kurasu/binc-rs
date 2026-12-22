@@ -9,6 +9,7 @@ binc-login = { path = "../login" }
 binc-repo = { path = "../repo" }
 binc-view = { path = "../view" }
 clap = { version = "4.5.28", features = ["derive"] }
+dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }

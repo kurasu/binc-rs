@@ -50,10 +50,11 @@ fn contains(text: &str, word: &str) -> bool {
     })
 }
 
-/// The nodes with all words in their name, type, tags, attributes or comments together, in the order of the tree
-pub fn find(view: &View, query: &Query) -> Vec<NodeId> {
+/// The nodes with all words in their name, type, tags, attributes or comments together, in the order of the tree. Also
+/// returns how many of them come before the node `at`.
+pub fn find(view: &View, query: &Query, at: NodeId) -> (Vec<NodeId>, usize) {
     if query.is_empty() {
-        return vec![];
+        return (vec![], 0);
     }
     let mut comments: HashMap<NodeId, Vec<&str>> = HashMap::new();
     for comment in view.nodes().comments().filter(|c| !c.is_removed) {
@@ -65,11 +66,15 @@ pub fn find(view: &View, query: &Query) -> Vec<NodeId> {
     let types: HashMap<usize, &str> = view.nodes().type_names.iter().collect();
     let tags: HashMap<usize, &str> = view.nodes().tag_names.iter().collect();
     let mut found = vec![];
+    let mut before = 0;
     let mut next = vec![NodeId::ROOT_NODE];
     let mut texts: Vec<&str> = vec![];
     let mut numbers: Vec<String> = vec![];
     while let Some(node) = next.pop().and_then(|id| view.get(id)) {
         next.extend(node.children.iter().rev());
+        if node.id == at {
+            before = found.len();
+        }
         texts.clear();
         numbers.clear();
         texts.extend(node.get_name());
@@ -92,7 +97,7 @@ pub fn find(view: &View, query: &Query) -> Vec<NodeId> {
             found.push(node.id);
         }
     }
-    found
+    (found, before)
 }
 
 #[cfg(test)]
@@ -133,11 +138,14 @@ mod tests {
                 Ok([a, b, c])
             })
             .unwrap();
-        let find = |words: &str| find(&doc.view(), &Query::new(words));
+        let find_at = |words: &str, at| find(&doc.view(), &Query::new(words), at);
+        let find = |words: &str| find_at(words, NodeId::ROOT_NODE).0;
         assert_eq!(find("tomato"), [ids[0], ids[2]]);
         assert_eq!(find("recipe"), ids[..2]);
         assert_eq!(find("recipe 45 COOK"), [ids[1]]);
         assert_eq!(find(""), []);
         assert_eq!(find("nothing"), []);
+        assert_eq!(find_at("tomato", ids[1]).1, 1);
+        assert_eq!(find_at("tomato", ids[2]).1, 1);
     }
 }

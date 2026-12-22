@@ -109,6 +109,13 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// The last part of a type, such as `todo` of `https://example.com/todo`
+pub fn short_type(document_type: &str) -> String {
+    let mut parts = document_type.rsplit(['/', ':', '#']);
+    let last = parts.find(|part| !part.is_empty());
+    short(last.unwrap_or(document_type), 14)
+}
+
 pub fn age(time: SystemTime) -> String {
     // The clocks of two computers can disagree
     let seconds = time.elapsed().unwrap_or_default().as_secs();
@@ -147,6 +154,9 @@ mod tests {
     fn texts() {
         assert_eq!(short("a\x1bäöü", 3), "a\\u{1b}ä…");
         assert_eq!(short("aä", 2), "aä");
+        assert_eq!(short_type("https://example.com/todo/"), "todo");
+        assert_eq!(short_type("urn:x"), "x");
+        assert_eq!(short_type("recipes"), "recipes");
         assert_eq!(size(999), "999 B");
         assert_eq!(size(48_000), "48 kB");
         assert_eq!(size(1_250_000), "1.2 MB");

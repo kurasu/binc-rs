@@ -195,9 +195,14 @@ fn device() {
     // It has to ask more than once
     std::thread::sleep(Duration::from_millis(1500));
     reqwest::blocking::get(url).unwrap();
+    assert_eq!(logins.servers(), [""; 0]);
     assert_eq!(waiting.join().unwrap(), Ok("bob".to_string()));
     repo.tokens_changed(&setup.url).unwrap();
     wait_until_live(&doc);
+    let server = setup.url.trim_end_matches("a.binc");
+    assert_eq!(logins.servers(), [server]);
+    logins.log_out(server).unwrap();
+    assert_eq!(logins.servers(), [""; 0]);
 }
 
 /// Tokens expire after two seconds here, and nobody notices

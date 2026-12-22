@@ -285,7 +285,7 @@ fn run() -> Result<()> {
             Cli::command().print_help()?;
             return Err("The full-screen program needs a terminal".into());
         }
-        return tui::run(repo, &logins, cli.place.as_deref().unwrap_or("."));
+        return tui::run(repo, &logins, cli.place.as_deref());
     };
     match command {
         Commands::List { path } => list(&repo, &path)?,

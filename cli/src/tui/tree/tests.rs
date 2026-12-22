@@ -263,5 +263,22 @@ fn frame_times() {
         times.push(start.elapsed());
     }
     let worst = worst.max(measure("change by others", &mut times));
+    let mut times = vec![];
+    for collapse in [false, true] {
+        if collapse {
+            tree.collapse_all();
+        }
+        tree.start_search();
+        // The first letters are in all nodes, and the last ones in few
+        for text in ["i", "it", "item", "item 7", "item 7 group 99", "nothing"] {
+            let start = Instant::now();
+            tree.search(Query::new(text));
+            draw(&mut tree, &mut terminal);
+            times.push(start.elapsed());
+            println!("  {text}: {:?}", times[times.len() - 1]);
+        }
+        tree.end_search(false);
+    }
+    measure("search while typing", &mut times);
     assert!(worst < Duration::from_millis(16), "{worst:?}");
 }

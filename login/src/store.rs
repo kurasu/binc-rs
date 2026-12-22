@@ -11,6 +11,8 @@ use web_time::SystemTime;
 
 /// What programs are called in the password store
 const SERVICE: &str = "binc";
+/// The extension of files with the address of a server that has a login
+const SERVER: &str = "server";
 
 pub(crate) struct Store {
     /// For the locks, and for the logins that are not in the password store. Without it, nothing is stored.
@@ -101,11 +103,25 @@ impl Store {
         }))
     }
 
+    /// The servers that have a login. Those of older versions appear once their login is renewed.
+    pub fn servers(&self) -> Vec<String> {
+        let files = self.folder.as_ref().and_then(|f| fs::read_dir(f).ok());
+        let paths = files.into_iter().flatten().flatten().map(|f| f.path());
+        let names = paths.filter(|p| p.extension().is_some_and(|e| e == SERVER));
+        let mut servers: Vec<_> = names.flat_map(fs::read_to_string).collect();
+        servers.sort();
+        servers
+    }
+
     pub fn save(&self, server: &str, login: &Login) -> Result<(), Error> {
         let Some(refresh_token) = login.refresh_token.clone() else {
             // One from before must not come back
             return self.delete(server);
         };
+        // The password store can't tell which logins it has
+        if let Some(path) = self.path(server, SERVER) {
+            write_private(&path, server.as_bytes()).map_err(local_error)?;
+        }
         let info = login.info.clone();
         let stored = Stored {
             issuer: info.issuer,
@@ -137,7 +153,10 @@ impl Store {
     }
 
     pub fn delete(&self, server: &str) -> Result<(), Error> {
-        if let Some(path) = self.path(server, "json") {
+        for extension in ["json", SERVER] {
+            let Some(path) = self.path(server, extension) else {
+                break;
+            };
             match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(local_error(e)),
                 _ => {}

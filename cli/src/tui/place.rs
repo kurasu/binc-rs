@@ -1,14 +1,18 @@
 //! Folders and documents, here or on a server, and what is in a folder
 
-use binc_repo::{DocumentUrl, Error, Repo};
+use super::recent::Recent;
+use binc_login::Logins;
+use binc_repo::{Details, DocumentUrl, Entry, Error, Kind, Repo};
 use std::fmt::{Display, Formatter};
 use std::io;
-use std::path::PathBuf;
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Where a folder or a document is
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
+    /// The servers and documents that were used last
+    Home,
     /// An absolute path
     Local(PathBuf),
     /// The path has no slashes at the ends
@@ -20,13 +24,58 @@ pub enum Place {
 pub struct Item {
     pub name: String,
     pub is_directory: bool,
-    /// The size in bytes and the last change, which servers don't tell yet (SP15)
-    pub details: Option<(u64, SystemTime)>,
+    /// Where it is, if that isn't its name in the folder
+    pub target: Option<Place>,
+    /// Says more about a shortcut
+    pub about: String,
+    /// In bytes. Old servers don't tell, and neither these.
+    pub size: Option<u64>,
+    pub time: Option<SystemTime>,
+    pub kind: Kind,
+}
+
+impl Item {
+    fn new(entry: Entry) -> Item {
+        let file = entry.file.filter(|_| !entry.is_directory);
+        let time = file.filter(|f| f.time > 0).and_then(|f| {
+            // The server can send anything
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(f.time))
+        });
+        Item {
+            name: entry.name,
+            is_directory: entry.is_directory,
+            target: None,
+            about: String::new(),
+            size: file.map(|f| f.size),
+            time,
+            kind: entry.kind.unwrap_or_default(),
+        }
+    }
+
+    fn shortcut(target: Place, is_directory: bool, about: &str) -> Item {
+        Item {
+            name: target.name(),
+            is_directory,
+            target: Some(target),
+            about: about.to_string(),
+            size: None,
+            time: None,
+            kind: Kind::Unknown,
+        }
+    }
+
+    pub fn document_type(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Document { document_type, .. } => document_type.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl Display for Place {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Place::Home => write!(f, "home"),
             Place::Local(path) => write!(f, "{}", path.display()),
             Place::Server(url) => write!(f, "{url}"),
         }
@@ -43,15 +92,49 @@ impl Place {
         Ok(Place::Server(url))
     }
 
-    pub fn is_on_server(&self) -> bool {
-        matches!(self, Place::Server(_))
+    /// An address or a path that somebody types. A name alone is that of a server.
+    pub fn parse_typed(text: &str) -> Result<Place, Error> {
+        let text = text.trim();
+        let is_path = text.starts_with(['/', '.', '~']) || Path::new(text).is_absolute();
+        if let Some(rest) = text.strip_prefix('~')
+            && let Some(home) = dirs::home_dir()
+        {
+            let path = home.join(rest.trim_start_matches('/'));
+            return Ok(Place::Local(path.canonicalize()?));
+        }
+        match is_path || text.contains("://") {
+            true => Place::parse(text),
+            false => Place::parse(&format!("binc://{text}")),
+        }
     }
 
-    /// The folder that this is in, unless it is the top one
+    /// Read what `Display` wrote. That is not for people, so there are no relative paths.
+    pub fn parse_stored(text: &str) -> Option<Place> {
+        if text.chars().any(char::is_control) {
+            return None;
+        }
+        match text.contains("://") {
+            true => Place::parse(text).ok(),
+            false => Path::new(text)
+                .is_absolute()
+                .then(|| Place::Local(text.into())),
+        }
+    }
+
+    /// Whether this is a server, and not something on it
+    pub fn is_top(&self) -> bool {
+        matches!(self, Place::Server(url) if url.path.is_empty())
+    }
+
+    /// The folder that this is in
     pub fn parent(&self) -> Option<Place> {
         match self {
-            Place::Local(path) => Some(Place::Local(path.parent()?.to_path_buf())),
-            Place::Server(url) if url.path.is_empty() => None,
+            Place::Home => None,
+            Place::Local(path) => Some(match path.parent() {
+                Some(parent) => Place::Local(parent.to_path_buf()),
+                None => Place::Home,
+            }),
+            Place::Server(url) if url.path.is_empty() => Some(Place::Home),
             Place::Server(url) => {
                 let parent = url.path.rsplit_once('/').map_or("", |(parent, _)| parent);
                 Some(Place::Server(DocumentUrl {
@@ -64,6 +147,8 @@ impl Place {
 
     pub fn join(&self, name: &str) -> Place {
         match self {
+            // Everything there has a target
+            Place::Home => Place::Home,
             Place::Local(path) => Place::Local(path.join(name)),
             Place::Server(url) => {
                 let path = match url.path.as_str() {
@@ -84,6 +169,7 @@ impl Place {
     /// The server and the folders on the way, for the title
     pub fn parts(&self) -> Vec<String> {
         match self {
+            Place::Home => vec!["Places".to_string()],
             Place::Local(path) => {
                 let parts = path.iter().map(|p| p.to_string_lossy().into_owned());
                 let parts: Vec<_> = parts.filter(|p| p != "/").collect();
@@ -94,6 +180,10 @@ impl Place {
             }
             Place::Server(url) => {
                 let mut parts = vec![url.host.clone()];
+                // Several servers can be on one computer. These are what the addresses mean without a port.
+                if !matches!(url.port, 2525 | 443) {
+                    parts[0] += &format!(":{}", url.port);
+                }
                 parts.extend(
                     url.path
                         .split('/')
@@ -106,53 +196,83 @@ impl Place {
     }
 
     /// What is in this folder. This waits for the server.
-    pub fn list(&self, repo: &Repo) -> Result<Vec<Item>, Error> {
-        let mut items = vec![];
-        match self {
-            Place::Server(url) => {
-                let entries = repo.list(&url.to_string())?.into_iter();
-                items.extend(entries.map(|e| Item {
-                    name: e.name,
-                    is_directory: e.is_directory,
-                    details: None,
-                }));
-            }
-            Place::Local(path) => {
-                for entry in std::fs::read_dir(path)? {
-                    let entry = entry?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    // Follows links. One that leads nowhere is still in the list.
-                    let metadata = std::fs::metadata(entry.path()).ok();
-                    if !name.starts_with('.') {
-                        items.push(Item {
-                            name,
-                            is_directory: metadata.as_ref().is_some_and(|m| m.is_dir()),
-                            details: metadata
-                                .filter(|m| m.is_file())
-                                .and_then(|m| Some((m.len(), m.modified().ok()?))),
-                        });
-                    }
-                }
-            }
-        }
+    pub fn list(&self, sources: &Sources) -> Result<Vec<Item>, Error> {
+        let entries = match self {
+            Place::Home => return Ok(sources.home()),
+            Place::Server(url) => sources.repo.list_with(url.to_string(), Details::ALL)?,
+            Place::Local(path) => sources.repo.list_with(path, Details::ALL)?,
+        };
+        let mut items: Vec<Item> = entries.into_iter().map(Item::new).collect();
         items.sort_by_cached_key(|i| (!i.is_directory, i.name.to_lowercase(), i.name.clone()));
         Ok(items)
     }
 
     /// Whether this is a folder. This waits for the server.
-    pub fn is_folder(&self, repo: &Repo) -> Result<bool, Error> {
-        let Some(parent) = self.parent().filter(|_| self.is_on_server()) else {
-            return Ok(match self {
-                Place::Local(path) => std::fs::metadata(path)?.is_dir(),
-                Place::Server(_) => true,
-            });
+    pub fn is_folder(&self, sources: &Sources) -> Result<bool, Error> {
+        let url = match self {
+            Place::Home => return Ok(true),
+            Place::Local(path) => return Ok(std::fs::metadata(path)?.is_dir()),
+            Place::Server(url) if url.path.is_empty() => return Ok(true),
+            Place::Server(url) => url,
         };
-        let name = self.name();
-        let mut items = parent.list(repo)?.into_iter();
-        let item = items.find(|i| i.name == name);
+        let (parent, name) = url.path.rsplit_once('/').unwrap_or(("", &url.path));
+        let parent = DocumentUrl {
+            path: parent.to_string(),
+            ..url.clone()
+        };
+        // No details, because those of a large folder can take long
+        let mut entries = sources.repo.list(&parent.to_string())?.into_iter();
+        let entry = entries.find(|e| e.name == name);
         let not_found =
             || io::Error::new(io::ErrorKind::NotFound, "there is nothing with this name");
-        Ok(item.ok_or_else(not_found)?.is_directory)
+        Ok(entry.ok_or_else(not_found)?.is_directory)
+    }
+}
+
+/// What a person needs to get anywhere
+#[derive(Clone)]
+pub struct Sources {
+    pub repo: Repo,
+    pub logins: Logins,
+    pub recent: Recent,
+}
+
+impl Sources {
+    /// The servers, what was used last, and where to start on this computer
+    fn home(&self) -> Vec<Item> {
+        let (servers, recent): (Vec<_>, Vec<_>) =
+            self.recent.load().into_iter().partition(Place::is_top);
+        let mut items: Vec<Item> = vec![];
+        let logins = self.logins.servers().into_iter();
+        let logins = logins.filter_map(|server| Place::parse(&server).ok());
+        for server in servers.into_iter().chain(logins) {
+            if !items.iter().any(|i| i.target.as_ref() == Some(&server)) {
+                items.push(Item::shortcut(server, true, "server"));
+            }
+        }
+        for place in recent {
+            let parts = place.parts();
+            let folder = parts[..parts.len() - 1].join(" › ");
+            let is_directory = match &place {
+                Place::Local(path) => match std::fs::metadata(path) {
+                    Ok(metadata) => metadata.is_dir(),
+                    // It is gone, or on a disk that isn't here now
+                    Err(_) => continue,
+                },
+                _ => false,
+            };
+            items.push(Item::shortcut(place, is_directory, &folder));
+        }
+        let folders = [
+            (std::env::current_dir().ok(), "this folder"),
+            (dirs::home_dir(), "your home folder"),
+        ];
+        for (path, text) in folders {
+            if let Some(path) = path {
+                items.push(Item::shortcut(Place::Local(path), true, text));
+            }
+        }
+        items
     }
 }
 
@@ -163,13 +283,16 @@ mod tests {
     #[test]
     fn servers() {
         let top = Place::parse("binc://nas.local/").unwrap();
-        assert_eq!(top.parent(), None);
+        assert_eq!(top.parent(), Some(Place::Home));
         assert_eq!(top.name(), "nas.local");
         let soups = top.join("my recipes").join("soups.binc");
         assert_eq!(soups.parts(), ["nas.local", "my recipes", "soups.binc"]);
         assert_eq!(Place::parse(&soups.to_string()).unwrap(), soups);
-        assert_eq!(soups.parent().unwrap().parent(), Some(top));
+        assert_eq!(soups.parent().unwrap().parent(), Some(top.clone()));
         assert!(Place::parse("binc://").is_err());
+        assert_eq!(Place::parse_typed(" nas.local ").unwrap(), top);
+        let other = Place::parse_typed("nas.local:3000/a").unwrap();
+        assert_eq!(other.parts(), ["nas.local:3000", "a"]);
     }
 
     #[test]
@@ -180,15 +303,21 @@ mod tests {
             std::fs::write(folder.join(name), "12345").unwrap();
         }
         let place = Place::parse(folder.to_str().unwrap()).unwrap();
-        let items = place.list(&Repo::new()).unwrap();
+        let sources = Sources {
+            repo: Repo::new(),
+            logins: Logins::in_folder(folder.join("logins")),
+            recent: Recent::default(),
+        };
+        let items = place.list(&sources).unwrap();
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["Zoo", "A", "b"]);
-        assert_eq!(items[1].details.unwrap().0, 5);
+        assert_eq!(items[1].size, Some(5));
         assert_eq!(place.join("Zoo").parent().unwrap(), place);
-        assert!(place.is_folder(&Repo::new()).unwrap());
-        assert!(!place.join("b").is_folder(&Repo::new()).unwrap());
-        assert!(place.join("c").is_folder(&Repo::new()).is_err());
+        assert!(place.is_folder(&sources).unwrap());
+        assert!(!place.join("b").is_folder(&sources).unwrap());
+        assert!(place.join("c").is_folder(&sources).is_err());
         assert_eq!(Place::Local("/".into()).parts(), ["/"]);
+        assert_eq!(Place::Local("/".into()).parent(), Some(Place::Home));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

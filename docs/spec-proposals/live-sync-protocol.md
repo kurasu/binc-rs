@@ -173,7 +173,8 @@ that didn't get the reply can send the same message again.
    that revision in the last `Appended`.
 2. If the id and hash match, the server starts from that revision. Otherwise it answers with start
    revision 0, and the client discards its confirmed copy. Changes it hasn't sent yet are kept, and so
-   is what the user sees until everything has been received.
+   is what the user sees until everything has been received. The id can still match, because the server may have
+   [removed old history](#removing-old-history).
 3. The server sends everything from the start revision as a series of `Appended`, each holding whole
    transactions, and larger than the size limit only if a single transaction is, and then new ones as they happen.
 
@@ -254,7 +255,9 @@ The client does the same with its queue when it receives a change by somebody el
 - It gives up a transaction with an outdated position. If that was not sent yet, it never is.
 - If a transaction is rejected or given up, those after it that rely on its splices are given up as well.
 - What was given up is not shown any more, and can't be undone. The user is told, as with every rejected change.
-- If it opens the document from revision 0 because the server doesn't know its last revision, positions of queued changes are unknown.
+- If it receives the document from revision 0 because the server doesn't know its last revision, it looks for the point that it knew in the new
+  history: the revision with its last hash, or else its last transaction. Only what comes after that is a change by others. If the
+  point isn't there, positions of queued changes are unknown.
 
 A transaction that was sent already can still be accepted after the client has given it up. Then it is a change like that of
 somebody else.
@@ -311,6 +314,19 @@ from its last revision. Its own transactions, if stored, come back in `Appended`
 then does it submit the rest. Nothing is applied twice, and the server only has to remember the session of
 each connection.
 
+### Removing old history
+
+The server may replace a document by one with the same id and contents, but without its old history ([SP11](sp11-compaction.md)). It
+first closes the connections of all clients that have it open, with `Error` 12. They connect again, and since the hash doesn't match, they get
+everything from revision 0.
+
+If the client had sent changes that were never answered, and they don't come back, it looks for the point that it knew, as for
+[positions in arrays](#positions-in-arrays). If that is in the history, they were not stored, and it submits them again. If not, they may have been
+stored and then become part of the first state. **The client then submits nothing until the user has decided** to send them again,
+with new transaction ids, or to discard them.
+
+A server that removes history by age sets the time of submitted transactions and snapshots that have none.
+
 ## Not covered yet
 
 - Rights for each document, and deleting documents.
@@ -322,7 +338,6 @@ each connection.
 - Uploading a file that is larger than the largest message.
 - Telling the user when a server lost confirmed changes, for example because of a restored backup.
 - Finding out in a browser that a connection is dead. Pages can't see or send WebSocket pings.
-- Resuming a very long history without the old revisions.
 
 ## To be decided
 

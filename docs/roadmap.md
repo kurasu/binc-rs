@@ -262,8 +262,8 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** and comments with ids in phase 11. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 | **8. Images, binary data and arrays** | [SP10](spec-proposals/sp10-binary-and-arrays.md): the values and operations, undo of ranges, a rule for old positions in the live sync protocol, memory that is shared between snapshots, test files, the Python reader, pictures and tables in the explorer. **Done 2026-12-22.** | The simulator converges with overlapping updates and splices; painting on a 4K image stays fluent, measured. |
 | **9. Throughput** | Profile the format and the protocol with large documents (many small operations, long histories, large arrays, large uploads), on one core and on several: reading, writing, replaying, validating, hashing, compressing, and catching up over the network. Find everything where the **design** and not the code sets the limit, starting with the hash chain of SP4, and propose changes (D12). Before v2 is published, because it gets hard to change afterwards. **Done 2026-12-22,** see [Throughput](throughput.md). The hash was the only design limit worth changing, and was changed on the same day ([SP12](spec-proposals/sp12-checkpoints.md)). | A benchmark that anyone can run, with its results in the documentation. For every serial step that remains, it is written down what it costs and why it stays. |
-| **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
-| **11. Comments** | [SP14](spec-proposals/sp14-comments.md), see [below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. **Done 2026-12-22,** except for compaction, which is phase 10. | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
+| **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. **Done 2026-12-22.** | The simulator compacts at random moments, and no change is lost or made twice. |
+| **11. Comments** | [SP14](spec-proposals/sp14-comments.md), see [below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. **Done 2026-12-22.** | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
 
 ### Comments
 
@@ -280,13 +280,13 @@ pointed at a position in a list, and undo stopped at them if there was a snapsho
 - Old comments (operation 49) don't matter, because no files with them are in use. Operation 49 isn't read any more, and nothing was
   converted. Its id can be used again.
 
-**Work.** All of it is done, except the last one, which belongs to phase 10.
+**Work.** All of it is done, the last one in phase 10.
 1. The proposal.
 2. Library: operation 49 goes, comments by id next to the nodes, undo that never removes unknown operations, validation, `Transaction` methods, steps for undo, and differences for the history.
 3. Protocol: aliases for the ids of new comments, the author set by the server, and comments in the simulator.
 4. Conformance suite: comments in the `.tree` format, test files, exchanges, and both Python readers.
 5. `binc-repo` and the explorer: a list of the comments on the selected node, with answers and resolving, and a mark in the tree on nodes that have some.
-6. Compaction: the state that it writes includes comments. SP14 has what changes in [SP11](spec-proposals/sp11-compaction.md).
+6. Compaction: the state that it writes includes comments. SP14 has what that means for [SP11](spec-proposals/sp11-compaction.md).
 
 **Not part of it**
 - Letting somebody comment but not edit. The server has no permissions of that kind yet, only who may log in.
@@ -350,7 +350,6 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, and
   unsigned 24-bit integers are only read. Signed ones are in SP10.
-- **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

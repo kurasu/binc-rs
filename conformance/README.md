@@ -21,13 +21,13 @@ Each case in `vectors/` has up to four files:
 | `v1` | Valid files with the operations of the current specification | SP6 (index of Move Node) |
 | `invalid` | Operations that are not valid | SP5, SP6 |
 | `transactions` | Transactions, also without operations, and incomplete files | SP1 |
-| `extensions` | Fields and operations from later versions, checkpoints, snapshots, the document id, removing attributes, tags, numbers and UUIDs as attributes, and comments | SP2, SP3, SP4, SP8, SP9, SP12, SP13, SP14 |
+| `extensions` | Fields and operations from later versions, checkpoints, snapshots, the document id, removing attributes, tags, numbers and UUIDs as attributes, comments, and a file after compaction | SP2, SP3, SP4, SP8, SP9, SP11, SP12, SP13, SP14 |
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
 for the valid files in `transactions` and `extensions`, if it skips operations and fields it doesn't know,
 except `remove-attribute`, where it shows the attributes that were removed, and `tags`, `values`, `value-limits`,
-`value-types` and `comments`, where it shows no tags, numbers, UUIDs and comments.
+`value-types`, `comments` and `compacted`, where it shows no tags, numbers, UUIDs and comments.
 
 ## The .tree format
 

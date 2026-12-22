@@ -1,6 +1,6 @@
 # SP14: Comments
 
-Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs, except for [compaction](#compaction). Part of the [draft of v2](binc-v2.md).
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md).
 Format change: four new operations. No new message in the live sync protocol.
 
 Decided before: comments belong to the format, have ids, and are operations of their own ([SP2](sp2-reversible-operations.md)). The old operation 49 doesn't
@@ -97,7 +97,7 @@ This needs one rule, because comments must not get lost:
 > A program that removes operations from the end of a file, such as for undo, never removes one that it doesn't know. It adds edits that reverse the earlier
 > ones instead, as after a snapshot (SP13).
 
-A program that compacts a file has to know every operation in the part that it removes, see [below](#compaction).
+A program that compacts a file has to know every operation in it, see [below](#compaction).
 
 This only fixes 163 to 166 as single ids that can be skipped, like 160 to 162. SP8 stays on hold.
 
@@ -126,14 +126,15 @@ operations.
 
 ### Compaction
 
-[SP11](sp11-compaction.md) is a draft as well, and would change like this:
+In [SP11](sp11-compaction.md):
 
 - After the nodes, the state has the comments, by id: `Add Comment`, and then `Resolve Comment` if it is set. If the text was edited, `Add Comment` has an empty
   one, and `Set Comment Text` has the text with its time.
 - Left out are comments that are removed, or whose node is gone. They are really deleted then.
 - If a removed one still has answers somewhere below it that are kept, or has the highest id, it is written without its author, time and text, followed by `Remove Comment`. If its node
   is gone, it is written on the root.
-- Compaction is not possible if the part to remove has **any** operation that the program doesn't know, not only those that may have changed the nodes.
+- One that the later history still uses, such as one that is restored there, is kept with its text, its author and its node.
+- Compaction is not possible if the document has **any** operation that the program doesn't know, not only those that may have changed the nodes.
 
 ## Example
 

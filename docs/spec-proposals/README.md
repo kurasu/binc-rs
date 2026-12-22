@@ -41,8 +41,6 @@ is now the [draft of binc v2](binc-v2.md), which also lists what is still to be 
 **Accepted by the spec owner on 2026-12-22:** [SP10](sp10-binary-and-arrays.md), images, binary data and arrays. Four details were chosen while
 it was implemented, and confirmed on the same day. Int 24 got the id 74 then.
 
-Draft, to be decided by the spec owner: [SP11](sp11-compaction.md), compaction, which is planned for later.
-
 ## Round 5
 
 **Accepted by the spec owner on 2026-12-22,** from phase 9, which measured the [throughput](../throughput.md): [SP12](sp12-checkpoints.md), checkpoints in
@@ -54,6 +52,11 @@ edits, which was corrected.
 ## Round 6
 
 **Accepted by the spec owner on 2026-12-22:** [SP14](sp14-comments.md), comments, with ids from 163 to 166. A program never removes operations that it doesn't know since then.
+
+## Round 7
+
+**Accepted by the spec owner on 2026-12-22:** [SP11](sp11-compaction.md), compaction, which removes old history from a file without a change to the format. Several details were
+[added or changed](sp11-compaction.md#changed-while-it-was-built) while it was implemented.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

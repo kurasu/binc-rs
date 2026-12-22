@@ -40,11 +40,16 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   After `mark_synced`, which clients call when they open or send a document, it is *shared*: synced ops are
   never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`), and only
   while nobody changed it later.
+- `compact.rs` — `Document::compact` removes the history before a revision (SP11). The result is an ordinary document, whose first transactions
+  make the state. `Journal::beginning` recognises them by their message. It compares the result before it returns it, and refuses
+  documents with anything unknown.
 - `diff.rs` — `compare`: the differences between two `NodeStore`s, for the history.
 - `replica.rs` — `Replica`: a client's copy of a document on a server. The confirmed `Document`, a queue of
   `Draft`s (transactions the server hasn't confirmed), and `nodes()`, the result of both, which is recomputed when
   something is received. It applies drafts exactly as the server will, so the view doesn't change when they are
-  confirmed.
+  confirmed. After `restart`, everything is received again, and the old view stays until `KnownPoint`, the last thing that was known, is found in the new history or isn't.
+  In that case drafts that were sent are `unclear`: nothing is sent until the user calls `send_again` or `discard_unclear`.
+  `resume` continues with `Unconfirmed`, what was stored of an earlier run, also if the document is older than that.
 - `alias.rs` — id aliases (SP5): new things in a `Replica` get ids from 2^31. `Document::accept` is what the server
   does with a transaction: replace aliases, set indexes from places, validate, add. Compare ids only after
   `NodeStore::resolve`.
@@ -87,12 +92,13 @@ Java implementation — avoid unless asked.
 
 Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
-server's files are behind the `Storage` trait. Presence (who has a document open, and what is selected) only goes to
+server's files are behind the `Storage` trait. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
+puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
 clients that send it themselves, and is never stored. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
-`tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures
-and crashes. `cargo test` tries 100 seeds. After a change to the engines, `Replica` or `accept`, run 10000 (30 s),
+`tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures,
+crashes, removed history, and programs that start again with older copies. `cargo test` tries 100 seeds. After a change to the engines, `Replica` or `accept`, run 10000 (30 s),
 and repeat a failure with `BINC_SEED`:
 
 ```bash
@@ -103,7 +109,7 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 
 `handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
-this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `timeline.rs` has the history: `log` lists
+this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
@@ -140,6 +146,7 @@ on this computer, and refuses web pages from elsewhere. `login.rs` checks the to
 
 Changes are written by `Storage::append` and only safe after `Storage::sync`. The engine thread handles everything that has arrived, and then calls
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
+`Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:
@@ -154,7 +161,7 @@ cargo run -p binc-server -- some/directory
 
 ## CLI (`cli/src`)
 
-`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `login`, `logout`, `validate`, `repair`, `conformance`.
+`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `login`, `logout`, `validate`, `repair`, `compact`, `conformance`.
 Documents are paths or addresses. A token in `BINC_TOKEN` is used instead of a login.
 
 ```bash

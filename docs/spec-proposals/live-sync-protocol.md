@@ -76,7 +76,7 @@ From the server:
 | 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
 | 69 | Appended | varint channel, varint revision after it, hash at that revision, bytes operations |
 | 70 | Accepted | varint number of transactions, bool whether one was rejected, string reason or empty |
-| 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. |
+| 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. For code 2 also where to [log in](#logging-in), if that is possible. |
 | 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
@@ -97,6 +97,8 @@ characters.
 | 8 | Invalid path | No |
 | 9 | A file can't be read or written, or is not a valid document | Only if writing changes failed |
 | 10 | The contents for a new document are invalid, or have no id | No |
+| 11 | The token is valid, but this person may not use the server | Yes |
+| 12 | The server can't let anybody in at the moment, and the client should try again later | Yes |
 
 An `Error` that is not a reply has request id 0.
 
@@ -110,6 +112,9 @@ Examples, in hexadecimal:
 46 03 01 01 02 6e 6f                    Accepted, for request 3: 1 transaction, then one rejected: "no"
 07 04 01 03 61 6e 6e 02 00 05           Present, request 4: channel 1, "ann", who has selected the root and node 5
 48 00 01 02 01 03 61 6e 6e 02 00 05     Person: channel 1, person 2 is here: "ann", with the same nodes
+47 01 02 02 6e 6f 01 01 69 01 63 01 73 01 61
+                                        Error, for request 1: code 2, "no", and log in with issuer "i", client
+                                        id "c", scopes "s" and audience "a"
 ```
 
 ## Connecting
@@ -127,6 +132,28 @@ stored twice.
 
 If a client gets code 4 on its newest connection, another client has the same session, for example because its files
 were copied. It then picks a new session and connects again.
+
+### Logging in
+
+The token in `Connect` is either one that everybody shares, or an access token that somebody got by logging in at a
+provider for OpenID Connect. The client doesn't have to know which kind a server wants. If the server accepts logins,
+`Error` 2 has these fields after the text:
+
+```
+bool true | string issuer | string client id | string scopes | string audience
+```
+
+- The client logs in there, asks for a token with that audience, and connects again. It should ask the user before,
+  since a server can name any provider.
+- Clients only send access tokens over TLS, or to the same computer.
+- The server checks tokens as [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) says, including the audience. While it
+  does that, the client waits for `Connected`.
+- When the token expires, the server closes the connection with `Error` 2. The client gets a new token and connects
+  again, as after any lost connection.
+- The server knows the name of somebody who has logged in, and uses it for [presence](#presence), and as the author of
+  every transaction in a `Submit`. The contents of `Create` stay as they are.
+- A session belongs to one person. While there is a connection of the same session for somebody else, the server
+  refuses a new one with `Error` 12. Clients don't send the changes of one person with the token of another.
 
 ## Creating a document
 
@@ -234,7 +261,8 @@ that never sends `Present` gets no `Person`, and nobody hears about it.
 
 - The person is a number that the server picks. It stays the same as long as the channel is open. After connecting
   again, a client is another person.
-- The name is what the user wants others to see. It is not checked, so it proves nothing.
+- The name is what the user wants others to see. It proves nothing, except for people who have
+  [logged in](#logging-in): for them, the server uses the name that it knows.
 - The ids are real ones. A client leaves out nodes that the server has not confirmed, and sends them once they are. The
   server doesn't check them: a node can be gone, or be unknown to the receiver for a moment, which ignores it then.
 - A name has at most 256 bytes, and there are at most 1000 ids. More is malformed.
@@ -252,7 +280,7 @@ each connection.
 
 ## Not covered yet
 
-- Access control beyond the token, and deleting documents.
+- Rights for each document, and deleting documents.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -265,10 +293,10 @@ each connection.
 
 ## To be decided
 
-The implementation assumes an answer to the two questions from the outline:
+The two questions from the outline:
 
-1. **A token in `Connect` is enough** for the first version. The spec owner wants authorization, and
-   there is a [draft for logging in](../login.md). It uses this field.
+1. **A token in `Connect` is enough** for the first version. **Accepted 2026-12-22,** with [logging in](#logging-in),
+   which uses this field. There is [more about it](../login.md) for servers and applications.
 2. **Paths are part of the protocol**, as in the `binc://` URLs. **Accepted 2026-12-22.**
 
 Writing and testing it led to these additions:
@@ -296,3 +324,8 @@ And this from phase 7, **accepted 2026-12-22**:
 
 13. **[Presence](#presence)**, with `Present` and `Person`. It works with older clients and servers, so it needs no new
     protocol version.
+
+And also **accepted 2026-12-22**:
+
+14. **[Logging in](#logging-in)**, with the fields of error 2 and the errors 11 and 12. Older clients ignore the fields,
+    and keep trying after the new errors, so it needs no new protocol version.

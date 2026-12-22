@@ -13,6 +13,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-protocol` | `protocol/` | The live sync protocol: messages, and client and server engines without I/O. WebSocket and TCP with the feature `transport`. |
 | `binc-server` | `server/` | The server: `binc-server <dir>`. |
 | `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`, for files and for documents on a server. |
+| `binc-login` | `login/` | Logging in with OpenID Connect, for programs and web pages. |
+| `fake-provider` | `fake-provider/` | A provider for OpenID Connect, for tests and for trying logins by hand. |
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
@@ -98,11 +100,30 @@ twice after a crash.
 In a browser there are no threads, and nothing may block: the connection is a task, `time.rs` has the timers, `wait` doesn't
 exist, and `list` and `upload` are `list_async` and `upload_async`. Changes that were not sent are only in memory there.
 
+`tokens.rs` has the hook `Tokens`, which is asked for a token before every connection. `Pending` has the person who made
+the changes, and they are never sent with the token of somebody else.
+
+## Logging in (`login/src`)
+
+The design is in `docs/login.md`. `Logins` implements `Tokens`: it refreshes tokens, one program at a time, because
+refresh tokens work only once. `oidc.rs` talks to the provider, `native.rs` has the browser and the device code,
+`web.rs` the login window of web pages, and `store.rs` the password store of the system. **Tests must not use that:** use
+`Logins::in_folder`, or the variable `BINC_LOGIN_DIR` for programs. The one test that does is ignored. In a web page,
+`main` calls `finish_in_popup` first.
+
+`login/tests/login.rs` tests all of it with a real server and `fake-provider`. By hand:
+
+```bash
+cargo run -p fake-provider -- 127.0.0.1:9000
+```
+
+It prints the file for `binc-server --config`.
+
 ## Server (`server/src`)
 
 `lib.rs`: tokio tasks for the connections, and one thread with the engine for all documents. `storage.rs`: files, where
 an append is synced before anyone hears of it, and paths can't leave the directory. Without a token it only listens
-on this computer, and refuses web pages from elsewhere.
+on this computer, and refuses web pages from elsewhere. `login.rs` checks the tokens of people who have logged in.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:
@@ -117,8 +138,8 @@ cargo run -p binc-server -- some/directory
 
 ## CLI (`cli/src`)
 
-`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `validate`, `repair`, `conformance`.
-Documents are paths or addresses; the token comes from `BINC_TOKEN`.
+`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `login`, `logout`, `validate`, `repair`, `conformance`.
+Documents are paths or addresses. A token in `BINC_TOKEN` is used instead of a login.
 
 ```bash
 cargo run -p binc-cli -- tree binc://localhost/name.binc
@@ -129,7 +150,7 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
 are the two tree views, `history.rs` the transactions and what they changed,
-`importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
+`login.rs` the dialog for logging in, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
@@ -184,13 +205,13 @@ After changing a decoder, fuzz it (targets `journal` and `sync`; needs nightly a
 cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
 ```
 
-`binc`, `binc-protocol` and `binc-repo` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
+`binc`, `binc-protocol`, `binc-repo` and `binc-login` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
 them without `cfg(not(target_arch = "wasm32"))`. Tests only run natively, so after a change to `repo/src/remote.rs` or
 `transport_web.rs`, try the web client (`trunk serve` in `../binc-leptos`) with a `binc-server` that is stopped and
 started again:
 
 ```bash
-cargo clippy --target wasm32-unknown-unknown -p binc-repo -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D warnings
 ```
 
 ```bash
@@ -200,7 +221,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions. `docs/login.md` is a draft for logging in, not built yet. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

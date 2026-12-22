@@ -1,9 +1,10 @@
 # Logging in to a server
 
-Status: **draft** 2026-12-22, for a decision. Nothing here is built yet.
+Status: **accepted and built** 2026-12-22, and tested with the small provider in `fake-provider`. It has
+**not been tried with a real provider yet.**
 
-Today everyone who has the server's token can do everything, and nobody is known by name. This is a design for
-logging in with an existing account instead.
+With only a shared token, everyone who has it can do everything, and nobody is known by name. This is how people log in
+with an existing account instead.
 
 - `binc-server` works with any provider for **OpenID Connect**, such as Authelia, Keycloak or a commercial one. It
   stores no passwords and has no user accounts of its own.
@@ -26,6 +27,8 @@ other checks are needed in between.
 
 ## Configuring the server
 
+Put this in a file, and start the server with `binc-server <directory> --config <file>`:
+
 ```toml
 [login]
 issuer = "https://auth.example.com"      # the rest of the provider's addresses are found from this
@@ -40,7 +43,7 @@ users = []                               # and people with these ids
   somebody else, and at some providers people choose them. When the server refuses somebody, it logs their id, which
   can be copied from there.
 - The claim that has the groups is called `groups` by default. OpenID Connect doesn't define one, so this can be
-  changed with `groups_claim`.
+  changed with `groups_claim`. The scopes that apps ask for can be changed with `scopes`.
 - The shared token can be set as well, for scripts and backups. It gives access to everything.
 
 ## Configuring the provider
@@ -59,10 +62,17 @@ All binc apps can share the client.
 |---|---|---|
 | Signed access tokens | Off by default: set `access_token_signed_response_alg`, for example to `RS256` | Always |
 | Audience | List it under `audience`, with `requested_audience_mode: implicit` | A hardcoded audience mapper on the client |
-| Groups | In UserInfo, with the scope `groups` | A group mapper |
+| Groups | In UserInfo, with the scope `groups` | A group mapper. With full paths, the group is called `/binc`. |
 | Web apps | Allow the origin of the page under `cors`, for the `token` endpoint | Set "Web origins" |
 
 This is from their documentation. **None of it has been tried yet.**
+
+To try it without a provider, run a fake one. It lets everyone log in as anybody, without a password, and prints a
+configuration for the server:
+
+```bash
+cargo run -p fake-provider -- 127.0.0.1:9000
+```
 
 ## Checking a token
 
@@ -76,7 +86,7 @@ minute. A token is accepted if all of this is true:
 - It has one of the allowed groups or ids.
 
 If the name or the groups are not in the token, the server asks the provider's UserInfo endpoint, and checks that the
-answer is about the same person. That happens once for each token.
+answer is about the same person. That happens for each connection.
 
 Tokens that aren't signed can only be checked by asking the provider with a secret of the server (introspection).
 That is left out at first. Both providers above can sign them.
@@ -99,23 +109,25 @@ The names of people are then checked:
 - **The author** of a transaction is set by the server when it stores it. The history of a file that is uploaded stays
   as it is.
 
-## What changes in the code
+## Where it is in the code
 
 | Where | What |
 |---|---|
 | `binc-protocol` | The engine still does no I/O. For `Connect` it returns an action "check this token", and goes on when it hears the answer. The simulator can then test late answers and expired tokens. |
 | `binc-server` | Reading the configuration, checking tokens, and closing connections when tokens expire. |
-| `binc-login`, new | Getting, storing and refreshing tokens, for programs and web pages. |
+| `binc-login` | Getting, storing and refreshing tokens, for programs and web pages. Tests put the logins in a folder with `BINC_LOGIN_DIR`. |
 | `binc-repo` | A hook that is asked for a token, and an event when somebody has to log in. It knows nothing of OpenID Connect, so an application can also get tokens in its own way. |
 | Explorer, notes, issues, web client | "Log in" and "Log out", instead of only a field for the token. |
 | `binc` command | `binc login <address>` and `binc logout <address>`. |
 
-Two things that work today have to change with it:
+Two more things follow from this:
 
 - **A session belongs to a person.** A new connection replaces the older one with the same session. With logins, that
-  is only allowed if both are the same person.
-- **Changes that were not sent belong to a person too.** If somebody else logs in on the same computer, they must not
-  be sent under the new name. They are kept until the first person is back.
+  is only allowed if both are the same person. Otherwise the new one is refused with error 12, until the older one is
+  gone.
+- **Changes that were not sent belong to a person too.** If somebody else logs in on the same computer, they are not
+  sent under the new name. The document can't be opened from the server until the first person has logged in again and
+  they are sent. Changes that were made with the shared token belong to nobody, and go to the next person.
 
 ## Logging in from each kind of app
 
@@ -134,9 +146,8 @@ refresh it: many providers replace the refresh token each time, and end the logi
 ## What can go wrong
 
 - **A malicious server** could name your provider and the audience of your real server, and so get a token for it. The
-  apps therefore ask before the first login: "binc.other.example wants you to log in at auth.example.com". They
-  remember the answer, and never send a token to another server than the one it was made for. This depends on the user
-  reading the question.
+  apps therefore ask before each login: "binc.other.example wants you to log in at auth.example.com". They never send a
+  token to another server than the one it was made for. This depends on the user reading the question.
 - **Tokens could be read on the way.** Apps only send them over `bincs://`, or to this computer. The server needs a
   proxy with HTTPS in front of it for that, as it does today.
 - **The proxy must let `/binc` through** without its own login page, or the apps can't connect. The server checks
@@ -144,20 +155,20 @@ refresh it: many providers replace the refresh token each time, and end the logi
 - **The provider is down:** those who are connected can go on until their token expires, and edit without a connection
   after that.
 
-## Steps
+## Still to do
 
-1. The protocol, the engine with simulator tests, and token checks in the server, tested against a small fake provider.
-2. `binc-login`, the hook in `binc-repo`, and `binc login`.
-3. The explorer, notes and issues, and then the web apps.
-4. Try it with Authelia and with Keycloak, and write down the settings that work.
+1. Try it with Authelia and with Keycloak, and write down the settings that work.
+2. Try the password stores of Windows and Linux.
 
-## To decide
+## Decisions
 
-1. **OpenID Connect with signed access tokens,** and no other kind at first. Recommended: yes.
-2. **Everybody who may come in can do everything,** at first. Recommended: yes.
-3. **The changes to the protocol:** login details in error 2, and the errors 11 and 12. Recommended: yes.
-4. **The server sets the author of transactions.** Recommended: yes, because otherwise the history can claim that
-   somebody else made a change. It means that an app can't write another author, such as "Import", for a logged-in user.
+All accepted 2026-12-22:
+
+1. **OpenID Connect with signed access tokens,** and no other kind at first.
+2. **Everybody who may come in can do everything,** at first.
+3. **The changes to the protocol:** login details in error 2, and the errors 11 and 12.
+4. **The server sets the author of transactions,** because otherwise the history can claim that somebody else made a
+   change. It means that an app can't write another author, such as "Import", for a logged-in user.
 
 ## Later
 

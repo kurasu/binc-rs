@@ -39,6 +39,11 @@ pub fn finish_in_popup() -> bool {
             .post_message(&JsValue::from_str(url.as_str()))
             .ok()?;
         let _ = window.close();
+        // Some login pages keep the browser from closing it
+        let body = window.document().and_then(|d| d.body());
+        if let Some(body) = body {
+            body.set_text_content(Some("You can close this window."));
+        }
         Some(())
     };
     finish().is_some()

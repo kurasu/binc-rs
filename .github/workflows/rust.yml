@@ -23,7 +23,7 @@ jobs:
     - name: Clippy for web pages
       run: |
         rustup target add wasm32-unknown-unknown
-        cargo clippy --target wasm32-unknown-unknown -p binc-repo -- -D warnings
+        cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D warnings
         cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer -- -D warnings
     - name: Build
       run: cargo build --verbose

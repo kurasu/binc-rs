@@ -1,0 +1,116 @@
+# SP9: Operations to freeze
+
+Status: **draft**, 2026-12-22, for the spec owner to decide. Format change: none. This only promises that what programs
+write today stays readable.
+
+## Problem
+
+Applications and the server write operations that the published specification doesn't have, and the specification itself is
+marked as a draft. A changed id or layout would make files unreadable, which already happened once when `Add Node` got a
+type. Before people keep documents that matter to them, it has to be clear what can still change.
+
+## What frozen means
+
+- The id, the layout and the meaning stay the same in every later version, and the id is never used for something else.
+- Fields can still be added at the end (SP3). Any other change is a new operation with a new id.
+- Every reader of the format understands it. Writers may stop writing it.
+- There are test files for it in the conformance suite.
+
+## A. Decided already, only to be confirmed as final
+
+| Id | Operation | From | Test files |
+|---|---|---|---|
+| 1–9 | `Add Node` (with the type), `Remove Node`, `Move Node`, `Set Type`, `Define Type Name`, `Set Name`, `Define Attribute Name`, `Set Bool`, `Set String` | v1 | Yes |
+| 10 | `Remove Attribute` | SP2 | Yes |
+| 160 | `Transaction` | SP1 | Yes |
+| 161 | `Checksum` | SP4 | Yes |
+
+With them:
+
+- The file header, varints, strings and the frame of an operation, as in the specification. Numbers are big-endian.
+- What is valid, and what each operation does (SP6), and how extra fields are treated (SP3).
+- The attributes `binc.id` (SP4) and `binc.type` (SP7) of the root. Other names that start with `binc.` are reserved.
+
+**This doesn't claim the id ranges of SP8.** It fixes 160 and 161 as two single ids that a reader may skip. Whether everything
+from 160 to 191 is like that can be decided later.
+
+## B. Tags: the real gap
+
+The todo application and the web client write tags, for example for everything that is done. SP2 decided that tags are a set,
+but the operations themselves were never proposed. Suggested: freeze them as they are.
+
+| Id | Operation | Payload |
+|---|---|---|
+| 20 | `Define Tag Name` | Tag ID, string |
+| 24 | `Set Tag` | Node ID, Tag ID |
+| 25 | `Remove Tag` | Node ID, Tag ID |
+
+- A tag id is a varint. binc-rs counts from 0, as it does for attributes. Unlike with types, 0 is an ordinary id.
+- Two ids can't have the same name (SP6).
+- Setting a tag that the node has, or removing one that it doesn't have, is valid and changes nothing. The order has no
+  meaning.
+- The node has to exist.
+
+Setting the tag "t" on the root, without the transaction around it:
+
+| Bytes | Operation |
+|---|---|
+| `eb 03 00 01 74` | tag 0 is named "t" |
+| `e7 02 00 00` | set tag 0 on node 0 |
+| `e6 02 00 00` | remove tag 0 from node 0 |
+
+## C. Numbers and UUIDs as attributes
+
+binc-rs can write them, but none of our applications does so far. All have the same payload: Node ID, Attribute ID, value.
+
+| Id | Value | Bytes | | Id | Value | Bytes |
+|---|---|---|---|---|---|---|
+| 66 | UUID | 16 | | 72 | int 8 | 1 |
+| 67 | uint 8 | 1 | | 73 | int 16 | 2 |
+| 68 | uint 16 | 2 | | 75 | int 32 | 4 |
+| 70 | uint 32 | 4 | | 76 | int 64 | 8 |
+| 71 | uint 64 | 8 | | 78 | float 32 | 4 |
+| | | | | 79 | float 64 | 8 |
+
+Signed numbers are two's complement, and floats IEEE 754. Example: `b9 06 00 00 00 00 00 01` sets attribute 0 of node 0 to the
+uint 32 number 1. An attribute has one value: setting it with another type replaces the old value.
+
+Suggested: freeze these eleven. The next application that needs a date or an amount will want them.
+
+**Leave out 69 and 74, the 24-bit integers.** By accident, they have the length 3 in front of the value, unlike all others:
+`ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, and should stop writing them. Nothing we have uses them.
+
+## D. Not frozen
+
+| Id | What | Why |
+|---|---|---|
+| 16 | `Snapshot` | Replaced by `Transaction`. Only read, from old files. |
+| 49 | `Add Comment` | SP2 decided on another layout, with a new id. No application may write it until then. |
+| 69, 74 | 24-bit integers | See above |
+| 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
+
+These ids should not be used for anything else, since files with 16, 49, 69 and 74 may exist.
+
+## Not part of this
+
+- **The live sync protocol.** It has its own version, and both sides agree on one when they connect, so it can change without
+  touching files.
+- **What applications put in documents,** such as the types and names of the todo application.
+
+## Compatibility
+
+No bytes change. The Java implementation knows 1–9 and skips the rest, so it doesn't show tags or numbers.
+
+## If it is accepted
+
+1. Test files for tags and for the eleven attribute types, which have none so far, and support for them in the Python reader.
+2. A test in binc-rs that fails if the bytes of a frozen operation change.
+3. binc-rs stops writing 24-bit integers and comments: they leave the editing API.
+4. The spec owner puts groups A to C in the specification, and removes "draft" from v1.
+
+## To be decided
+
+1. **Group A is final,** and v1 is no longer a draft. Suggested: yes.
+2. **Tags are frozen as they are,** with ids 20, 24 and 25. Suggested: yes.
+3. **The eleven attribute types are frozen.** Suggested: yes.
+4. **24-bit integers are left out.** Suggested: yes. The alternative is to freeze them with the odd length.

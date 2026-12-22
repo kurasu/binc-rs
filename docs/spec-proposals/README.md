@@ -29,7 +29,7 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 | [SP7](sp7-document-type.md) Document type | A root attribute `binc.type` with a URI, and no schema? | Yes |
 | [Presence](live-sync-protocol.md#presence) | Add two messages to the live sync protocol? | Yes |
 
-Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
+Also open: [SP9](sp9-frozen-operations.md), the list of operations to freeze, and the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap
 

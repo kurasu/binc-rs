@@ -58,6 +58,10 @@ edits, which was corrected.
 **Accepted by the spec owner on 2026-12-22:** [SP11](sp11-compaction.md), compaction, which removes old history from a file without a change to the format. Several details were
 [added or changed](sp11-compaction.md#changed-while-it-was-built) while it was implemented.
 
+## Round 8
+
+Draft, to be decided by the spec owner: [SP15](sp15-document-lists.md), lists of documents with their size, time, id and type.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

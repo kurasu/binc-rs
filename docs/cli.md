@@ -1,0 +1,201 @@
+# A new command line for binc
+
+Status: **plan**, 2026-12-22, for the owner to decide. Nothing is built. The versions of libraries were looked up on that day.
+
+## Why
+
+`binc` has 415 lines, and was written to try the library. It can list, print and copy, and check files. It can't change a document, a script
+can't read its output safely, and there is no way to look around on a server.
+
+**The goal:** the program that people reach for first, in three ways:
+
+1. **`binc <place>`** opens a full-screen program in the terminal, to browse a server, a folder or a document, and edit it live with others.
+2. **`binc <command>`** does one thing, with output that is made for reading.
+3. **`binc <command> --json`** is the same for scripts and AI agents.
+
+All of them are one program, without anything else to install, and all use `binc-repo`. So files and servers always work the same.
+
+## The toolkit
+
+| Toolkit | Language | For us |
+|---|---|---|
+| **[Ratatui](https://ratatui.org/)** 0.30 | Rust | Uses `binc-repo` directly. One small program. Large ecosystem, and Codex CLI is made with it. |
+| [Bubble Tea](https://github.com/charmbracelet/bubbletea) 2 | Go | Looks great by default, but needs a C interface to our library, or a second implementation of the live sync protocol |
+| [OpenTUI](https://github.com/anomalyco/opentui) | Zig and TypeScript | The newest, and the same problem. The Rust port, `opentui_rust`, is at 0.2. |
+| [Ink](https://github.com/vadimdemedes/ink) | TypeScript | The same problem, and needs Node or a program that contains it |
+| [Textual](https://textual.textualize.io/) | Python | The same problem, and needs Python |
+
+**Suggested: Ratatui.** Offline edits, undo, logging in and waiting for unclear changes are all in `binc-repo`. Another language would mean to
+build that again, or to keep a bridge to it. How good it looks depends on the design more than on the toolkit.
+
+What goes with it:
+
+| Library | Version | For |
+|---|---|---|
+| `ratatui`, `crossterm` | 0.30, 0.29 | Drawing and keys |
+| `ratatui-image` | 11 (13 is not final) | Pictures, in terminals that can show them, such as Kitty, Ghostty, WezTerm and iTerm2. Others get coloured blocks. |
+| `ratatui-textarea` | 0.9 | Editing text |
+| `nucleo-matcher` | 0.3 | Fuzzy search, as in the Helix editor. MPL-2.0, which is fine for a library that we don't change. |
+| `tachyonfx` | 0.25 | Short effects, such as a glow on what others have just changed |
+| `clap`, `clap_complete` | 4.6 | Commands, and completion that knows documents on the server |
+| `indicatif` | 0.18 | Progress of uploads and downloads |
+| `insta` | 1.49 | Tests that compare whole screens |
+
+Not `tui-tree-widget`: it needs an item for every node, and our trees can have more than 100,000, and be deeper than the stack. The explorer
+has a list of visible rows for the same reason.
+
+## Browsing
+
+`binc binc://host` starts here, and so does `binc` alone, with the servers and files that were used last:
+
+```
+ binc   nas.local › recipes                                             ● live   anna
+┌ Places ─────────┬ recipes ─────────────────────────────┬ soups.binc ───────────────┐
+│ ▸ nas.local     │   ..                                 │ Recipes · 48 kB           │
+│   work.example  │   archive/                           │ changed 3 minutes ago     │
+│                 │ ▌ soups.binc     recipes   48 kB  3m │                           │
+│ Recent          │   cakes.binc     recipes   12 kB  2d │ ▾ Soups                   │
+│   ~/notes.binc  │   shopping.binc  todo       3 kB  5d │   ▸ Tomato                │
+│   todo.binc     │   photo.jpg                1.2 MB 9d │   ▸ Pumpkin               │
+└─────────────────┴──────────────────────────────────────┴───────────────────────────┘
+ ↵ open   / search   n new   u upload   d download   : commands   ? help
+```
+
+- Folders open at once, because the connection stays open, and what was seen before is shown while the new list is on its way.
+- Sizes, times and types need [SP15](spec-proposals/sp15-document-lists.md). With an older server, the columns are missing.
+- The preview opens a document, which means to receive all of it. So it does that by itself only for small ones, and asks with a key for the others.
+- If the server wants a login, a dialog shows the provider and asks. It uses the browser, or a code over SSH.
+
+Opening a document:
+
+```
+ binc   nas.local › recipes › soups.binc                ● live   ◆ anna  ◆ bob   412 nodes
+┌ Tree ──────────────────────────────────────┬ Tomato ─────────────────────────────────┐
+│ ▾ Soups                                    │ type       recipe                       │
+│ ▌ ▾ Tomato                          ◆ bob  │ minutes    25                           │
+│     • Tomatoes, 1 kg                       │ vegan      ✔                            │
+│     • Basil                         ✎ 2    │ photo      ▒▓█▓▒ 640×480, PNG           │
+│   ▸ Pumpkin                                ├ Comments ───────────────────────────────┤
+│   ▸ Leek and potato                        │ bob  More basil?            2 min ago   │
+│                                            │  └ you  Yes                 just now    │
+├ History ───────────────────────────────────┴─────────────────────────────────────────┤
+│ 14:02 bob   Named “Basil”        ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━○──── v3 ──── now │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+ a add   e edit   m move   c comment   s snapshot   ^Z undo   h history   / search   ? help
+```
+
+- **Live:** changes by others appear at once and glow for a moment. Coloured marks show what the others have selected.
+- **Edit:** names, types, attributes of every kind, tags, moving nodes, comments, undo and redo. Long text can be opened in `$EDITOR`.
+- **History:** move along the line, and the tree shows the document as it was, with what changed. Snapshots are marks on it.
+- **Search** in names, attributes and comments. `:` opens a list of everything that the program can do.
+- **Without a connection** it goes on as usual, and says how many changes wait. It also asks about [unclear changes](spec-proposals/sp11-compaction.md).
+- Mouse, light and dark terminals, narrow windows (one column instead of three), and 16 colours all work. Effects can be turned off.
+
+## Commands
+
+A node is written after `#`, as an id or as names: `soups.binc#12`, or `soups.binc#/Soups/Tomato`. If several nodes have that name, the command fails and
+lists their ids.
+
+| Command | What it does | Today |
+|---|---|---|
+| `binc [place]` | The program above. In a pipe, it prints the help instead. | |
+| `ls`, `tree`, `cat` | A folder, the nodes, or one node with everything in it. `ls -l` shows the details of SP15. | `list`, `tree` |
+| `new`, `cp` | Make or copy a document, also to and from servers | `create`, `copy` |
+| `add`, `set`, `unset`, `mv`, `rm` | Edit nodes. Each command is one transaction, `-m` gives it a message. | |
+| `edit` | Read many edits from the input, as JSON, and make them one transaction | |
+| `comment` | Add, answer, resolve | |
+| `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
+| `watch` | Print changes as they happen | |
+| `export`, `import` | JSON, and XML as in the explorer | |
+| `check`, `repair`, `compact` | Care for files | `validate`, `repair`, `compact` |
+| `login`, `logout`, `servers` | Servers that you use, and as whom | `login`, `logout` |
+| `completions` | For the shell | |
+| `conformance` | Stays exactly as it is, but hidden, because the test suite runs it | `conformance` |
+
+```bash
+binc add binc://nas.local/recipes/soups.binc#/Soups --name "Leek and potato" --type recipe minutes=40 vegan=true
+```
+
+```bash
+binc watch binc://nas.local/todo.binc --json | jq 'select(.author != "anna")'
+```
+
+The old names can go, since there are no programs that depend on them.
+
+**Rules for all commands**
+- Results go to the output, everything else to the error output. Colours only in a terminal, and never with `NO_COLOR`.
+- `--json` prints one object, or one per line for lists and `watch`. It has a version, and fields are only ever added. Errors are JSON as well. Integers with 64 bits are
+  strings, because JavaScript would round them.
+- Different exit codes for: wrong use, not found, no connection, login needed, rejected by the server, and damaged file.
+- Without a terminal, it never asks. What needs a yes fails, and names the option `--yes`.
+- An edit on a server ends once the server has confirmed it.
+
+## Safety
+
+**Names can control the terminal today.** `binc tree` prints a name as it is, so a document from somebody else can contain escape codes, which
+change colours, the title, or in some terminals the clipboard. I tried it with a colour, and it works. The new version shows such characters as text, everywhere, and a test
+with every control character makes sure of it. This should be fixed first, whatever else is decided.
+
+For AI agents, all text in a document is data by somebody else. The help says so.
+
+## How it is built
+
+```
+binc-repo ── documents, live changes, login
+    │
+binc-view (new) ── visible rows, selection, search, words for changes, values as text
+    │                         │
+binc-cli ── commands      gui ── the explorer
+    └─ tui ── screens
+```
+
+- **`binc-view`** has what the explorer and the terminal both need, without drawing. Much of it is in `gui/src` already: `describe_operation` and
+  `describe_difference` in `history.rs`, walking the tree in `app.rs`, and values. It is the `explorer-core` of the [roadmap](roadmap.md#9-the-explorer-and-the-example-apps).
+- **The screens** follow one pattern: an event changes the state, and drawing only reads it. Keys, changes to documents and answers from servers are all events in
+  one channel. So a test sends events and compares the screen, without a terminal.
+- **Nothing blocks drawing.** Opening, lists and logins happen in other threads.
+- **Effects** never delay a key, and there is no drawing when nothing happens.
+
+**Needed in `binc-repo`**
+- A connection for lists that stays open. Today, every `Repo::list` connects and logs in again.
+- The details of SP15, for servers and for folders.
+- `Logins` that lists its servers.
+
+**Not possible yet:** deleting and renaming on a server, because the protocol has no messages for it. The program leaves them out until there is a proposal.
+
+## Steps
+
+| Step | Contents | Done when |
+|---|---|---|
+| **0. Trial** | Two days at most: a folder on a server and a tree with 100,000 nodes in Ratatui, also with a picture | We like how it feels, and scrolling takes less than 16 ms for each frame. Otherwise we choose again. |
+| **1. Basis** | Safe text, `binc-view` taken out of `gui`, the lasting connection | The explorer works as before. No control character gets through. |
+| **2. Browsing** | Places, folders, preview, login, opening documents to read them, search | You can find and read any document on a server without typing an address |
+| **3. Live editing** | Editing, presence, comments, undo, unclear changes | Two terminals and the explorer edit one document, and the server is killed meanwhile |
+| **4. Commands** | The table above, `--json`, exit codes, completion | A script makes, edits and compares documents, on files and on a server, in the tests |
+| **5. History and polish** | The line of history, pictures, effects, themes, help | A recording of 30 seconds that makes somebody want to try it |
+| **6. Getting it** | Programs for macOS, Linux and Windows, made by `cargo-dist`, and a Homebrew formula | One line installs it. This means to publish, so it needs your decision then. |
+
+SP15 can be built before or during step 2. If you would rather have scripts first, step 4 can come before step 2.
+
+**Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
+The first frame should appear in less than 100 ms, before any answer from a server.
+
+**Risks**
+- `ratatui-image` and terminals disagree about details. Pictures are optional, so a problem there never stops a release.
+- Taking `binc-view` out of the explorer can break it. Its tests stay as they are, and have to pass.
+- It is easy to add effects for ever. They are in step 5 for that reason.
+
+## Later, or not at all
+
+- **`binc mcp`,** a server for AI agents with the official library `rmcp`. An agent that can run commands has everything with `--json`, so this only
+  matters for those that can't.
+- Extensions and scripts inside the program.
+- Views for single document types, such as checklists for todo documents.
+
+## To be decided
+
+1. **Ratatui,** and Rust as now. Suggested: yes.
+2. **`binc` alone opens the full-screen program.** Suggested: yes.
+3. **New names for the commands,** without the old ones. Suggested: yes.
+4. **Browsing before scripting.** Suggested: yes, since that is what you asked for.
+5. **`binc mcp`.** Suggested: not now.

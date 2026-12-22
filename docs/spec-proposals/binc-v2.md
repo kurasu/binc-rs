@@ -38,3 +38,9 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 to 166 are settled.
 - **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
   Still open: what a reference looks like. It should have a hash of the contents.
+
+## Proposed
+
+| What | Proposal | New ids |
+|---|---|---|
+| Lists of documents with their size, time, id and type | [SP15](sp15-document-lists.md) | None |

@@ -72,7 +72,7 @@ and 51 for `Remove Comment`. binc-rs would keep reading 49, and stop writing it.
 1. **`Remove Attribute` with id 10.** Accepted.
 2. **Tags as a set.** Accepted.
 3. **Comments with ids.** Accepted, for when comments themselves are proposed. Whether they belong to
-   the format is an open question in the [roadmap](../roadmap.md).
+   the format is an open question in the [roadmap](../roadmap.md#comments).
 
 ## Alternative considered
 

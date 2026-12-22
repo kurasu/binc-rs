@@ -275,13 +275,14 @@ points at a position in a list, and undo stops at them if there is a snapshot af
 **Decided**
 - Comments get ids, counted like those of nodes, and a new `Add Comment` and `Remove Comment` ([SP2](spec-proposals/sp2-reversible-operations.md)). The ids 50 and 51
   are suggested there, but not assigned.
+- They are operations of their own, and part of the format. The alternative was ordinary nodes with a type such as `binc.comment`, which would need nothing new in the
+  format. But those would be among the children of a node, where every application has to filter them out, and they would change the indexes.
 - Operation 49 stays readable. So does 69, the unsigned 24-bit integer.
 
 **To be decided by the spec owner, in the proposal**
 
 | Question | Suggested | Why |
 |---|---|---|
-| Own operations, or ordinary nodes with a type such as `binc.comment`? | Own operations | Nodes would need nothing new in the format, and get ids, undo and aliases for free. But they would be among the children of the node, where every application has to filter them out, and they change the indexes. |
 | What can a comment be attached to? | A node, and optionally one of its attributes | A range of a text or an array moves when others edit. It needs a design of its own, and can be a field that is added later (SP3). |
 | Where are the author and the time? | In the comment | The transaction has both, but compaction removes it. The server has to set the author for people who have logged in, as it does for transactions. |
 | Can the text be changed? | Yes, with an operation that sets it | Removing and adding a comment again would lose its id, and with it the answers. |

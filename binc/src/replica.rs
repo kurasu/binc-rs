@@ -594,8 +594,8 @@ impl Replica {
         }
         self.confirmed = Document::default();
         self.hash = RunningHash::new();
+        // `moved` stays, because the user goes on with the old view
         self.is_stale = true;
-        self.moved = Moved::default();
     }
 
     /// Compute what the user sees. The time this takes depends on the size of the document, so when a lot
@@ -826,6 +826,57 @@ mod tests {
         let last = replica.nodes().get(NodeId::new(COUNT)).unwrap();
         assert_eq!(last.get_name(), Some("a"));
         assert_eq!(replica.drafts().len(), COUNT);
+    }
+
+    /// The connection breaks while a client catches up. Until it has everything, the user makes edits with what a
+    /// draft did that is not possible any more. That one was the second. The first one still is, and sets the array.
+    #[test]
+    fn a_given_up_draft_before_a_restart() {
+        let root = NodeId::ROOT_NODE;
+        let rows = |n: usize| Array::new(&[n], &vec![0u32; n]).unwrap();
+        let set = |tx: &mut Transaction| tx.set_attribute(root, "rows", rows(8));
+        let bytes = |document: &Document, start: usize| {
+            let journal = &document.journal;
+            let mut bytes = vec![];
+            let range = start..journal.len();
+            journal.write_operations(range, &mut bytes).unwrap();
+            bytes
+        };
+        for is_other_history in [false, true] {
+            let mut confirmed = Document::default();
+            let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+            replica.transact(set).unwrap();
+            confirmed.transact(set).unwrap();
+            replica.receive(&bytes(&confirmed, 0)).unwrap();
+            replica.update_view();
+            let remove = |tx: &mut Transaction| tx.splice_array(root, "rows", 0, 1, 2, &rows(0));
+            replica.transact(remove).unwrap();
+
+            let start = confirmed.num_operations();
+            confirmed.transact(remove).unwrap();
+            replica.receive(&bytes(&confirmed, start)).unwrap();
+            let known = |r: &Replica| r.drafts().map(|d| d.known.is_some()).collect::<Vec<_>>();
+            assert_eq!(known(&replica), [true, false]);
+            replica.restart(is_other_history);
+            let update = |tx: &mut Transaction| tx.update_array(root, "rows", &[5], &rows(1));
+            replica.transact(update).unwrap();
+
+            // The server has accepted the first one
+            let first = Journal::parse_operations(&replica.drafts[0].encode()).unwrap();
+            let range = 0..first.len();
+            let (mut aliases, mut moved) = (AliasMap::default(), Moved::default());
+            let mut places = std::iter::empty();
+            confirmed
+                .accept(&first, range, None, &mut aliases, &mut places, &mut moved)
+                .unwrap();
+            replica.receive(&bytes(&confirmed, 0)).unwrap();
+            replica.update_view();
+            assert_eq!(known(&replica), [false, false]);
+
+            // With a view that is right, it is possible again
+            replica.transact(update).unwrap();
+            assert_eq!(known(&replica), [false, false, true]);
+        }
     }
 
     /// Two drafts change the same array, one with the alias of the attribute and one with the id that somebody else

@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -18,9 +19,23 @@ use uuid::Uuid;
 const ROOT: NodeId = NodeId::ROOT_NODE;
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// On macOS, a program that is started while another thread opens a socket or a file can inherit it, and then it
+/// keeps the port in use, or the file locked. So only one of these is done at a time.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// A port that nothing else gets before the server does. The system would choose one from the range that it also
+/// uses for connections, such as those of other tests.
 fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let first = std::process::id() as usize * 50;
+    loop {
+        let next = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = (10_000 + next % 20_000) as u16;
+        let _lock = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// The server program with a folder of its own
@@ -60,7 +75,9 @@ impl Server {
             .env("RUST_LOG", "off")
             .env_remove("BINC_TOKEN")
             .stdout(Stdio::null());
+        let lock = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
         self.process = Some(command.spawn().unwrap());
+        drop(lock);
         let start = Instant::now();
         while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
             assert!(start.elapsed() < LIMIT, "the server doesn't start");
@@ -305,6 +322,8 @@ fn program_is_killed() {
 /// The server uses this to ignore messages of old connections that arrive late
 #[test]
 fn session_survives() {
+    // A server that is started in the meantime could keep the stored copy locked for a moment
+    let _lock = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let folder = std::env::temp_dir().join(format!("binc-session-{}", std::process::id()));
@@ -330,9 +349,9 @@ fn session_survives() {
     };
     let (session, first) = connect();
     let (same, second) = connect();
-    let (_, third) = connect();
-    assert_eq!(session, same);
-    assert!(first < second && second < third);
+    let (still_same, third) = connect();
+    assert_eq!([same, still_same], [session; 2]);
+    assert!(first < second && second < third, "{first} {second} {third}");
     fs::remove_dir_all(&folder).unwrap();
 }
 

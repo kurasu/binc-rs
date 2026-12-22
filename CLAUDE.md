@@ -228,7 +228,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 ## Conventions and gotchas
 
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
-  `binc-repo` by path) and `../pbinc` (Python) are separate repositories. Check format changes against them.
+  `binc-repo` by path), `../binc-todo` (a todo application with GPUI, which uses the crates by path) and `../pbinc`
+  (Python) are separate repositories. Check format changes against them.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the GUI are
   gaps between the current children; `Application::move_node` converts them.
 - Development happens on `next`; `main` is the PR target.

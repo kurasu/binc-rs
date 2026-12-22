@@ -11,4 +11,5 @@ node 0
  set 10 array f16 2 4 01020304
  set 11 array f32 2 8 0102030405060708
  set 12 array f64 2 16 0102030405060708090a0b0c0d0e0f10
- set 13 array bool 2 2 0002
+ set 13 array i24 2 6 010203040506
+ set 14 array bool 2 2 0002

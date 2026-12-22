@@ -5,9 +5,9 @@
 
 use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::AttributeValue::{
-    self, Bool, F32, F64, I8, I16, I32, I64, String, U8, U16, U32, U64, Uuid,
+    self, Bool, F32, F64, I8, I16, I24, I32, I64, String, U8, U16, U32, U64, Uuid,
 };
-use binc::attributes::Image;
+use binc::attributes::{I24Ext, Image};
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
@@ -56,7 +56,7 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
         element: ElementType::U8,
         start: vec![0, 1],
         size: vec![2, 2],
-        data: Data::pack(&[7, 8, 9, 10]),
+        data: Data::pack(&Array::new(&[2, 2], &[7u8, 8, 9, 10]).unwrap()),
     };
     let splice = Operation::SpliceArray {
         node,
@@ -67,7 +67,7 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
             start: 1,
             remove: 0,
             insert: 1,
-            data: Data::pack(&[11, 12]),
+            data: Data::pack(&Array::new(&[2], &[11u8, 12]).unwrap()),
         },
     };
     vec![
@@ -158,6 +158,7 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
             "ac 0e 01 02 43 02 00 02 01 02 00 04 07 08 09 0a",
         ),
         (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
+        (85, set(I24([0xff, 0xff, 0xfe])), "aa 05 01 02 ff ff fe"),
         (160, label, "5f 05 00 00 00 00 00"),
         (
             160,
@@ -177,6 +178,12 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
 fn hex(bytes: &[u8]) -> std::string::String {
     let bytes: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
     bytes.join(" ")
+}
+
+fn bytes_of(operation: &Operation) -> Vec<u8> {
+    let mut bytes = vec![];
+    operation.write(&mut bytes).unwrap();
+    bytes
 }
 
 fn from_hex(hex: &str) -> Vec<u8> {
@@ -223,8 +230,8 @@ fn old_operations_are_only_read() {
     };
     assert_eq!(count(&doc), (1, 2));
 
-    let operations = doc.journal.operations()[1..].to_vec();
-    assert_eq!(operations.len(), 3);
+    // The comment and the unsigned one. The signed one is written with a new id.
+    let operations = doc.journal.operations()[1..3].to_vec();
     for operation in operations {
         let result = doc.apply(operation);
         assert!(matches!(
@@ -235,6 +242,12 @@ fn old_operations_are_only_read() {
     let mut bytes = vec![];
     doc.write(&mut bytes).unwrap();
     assert_eq!(bytes, old);
+    let value = doc.journal.operations()[3].clone();
+    assert_eq!(hex(&bytes_of(&value)), "aa 05 01 02 ff ff fe");
+    let expected = AttributeValue::int24(-2).unwrap();
+    assert!(matches!(&value, Operation::SetAttribute { value: I24(v), .. } if v.to_i32() == -2));
+    assert_eq!(expected.to_string(), "-2");
+    assert!(AttributeValue::int24(1 << 23).is_none());
 
     // Undo gives them back
     doc.mark_synced();

@@ -4,16 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-flate2 = "1"
 sha2 = "0.10"
 
 # UUID for non-WebAssembly targets (native/server)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = { version = "0.13", default-features = false }
 uuid = { version = "1.18.1", features = ["v4", "fast-rng", "macro-diagnostics"] }
 
 # UUID for WebAssembly targets (web client)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Slower than the other one, but it needs no compiler for C
+ruzstd = "0.9"
 uuid = { version = "1.18.1", features = ["v4", "js"] }
 
 [dev-dependencies]
+ruzstd = "0.9"
 proptest = "1"

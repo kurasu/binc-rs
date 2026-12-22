@@ -80,6 +80,8 @@ Suggested: freeze these eleven. The next application that needs a date or an amo
 **Leave out 69 and 74, the 24-bit integers.** By accident, they have the length 3 in front of the value, unlike all others:
 `ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, but doesn't write them. Nothing we have uses them.
 
+**Later:** signed ones are back in [SP10](sp10-binary-and-arrays.md), as operation 85 without that length. 74 is read as the same type.
+
 ## D. Not frozen
 
 | Id | What | Why |
@@ -105,7 +107,7 @@ No bytes change. The Java implementation knows 1–9 and skips the rest, so it d
 
 1. **Done:** test files for tags and for the eleven attribute types, and support for them in the Python reader.
 2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/frozen.rs`).
-3. **Done:** applications can't write 24-bit integers and comments any more. Only undo does, when it restores a removed node that
+3. **Done:** applications can't write 69, 74 and comments any more. Only undo does, when it restores a removed node that
    had them.
 4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v2.
 

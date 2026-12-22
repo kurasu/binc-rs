@@ -1,10 +1,10 @@
 # SP10: Images, binary data and arrays
 
-Status: **accepted** by the spec owner, 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: five new operations.
+Status: **accepted** by the spec owner, 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: six new operations.
 Implemented in binc-rs. The operations are not declared frozen (SP9) yet.
 
-While implementing it, four rules had to be made more exact than in the version that was accepted. They are marked with **†**, for the
-spec owner to confirm.
+**Changed on the same day** by the spec owner: Zstandard instead of zlib, no practical limit for the size, integers with 24 bits, and undo that rather does less
+than something wrong. While implementing this, four details were chosen, for the spec owner to confirm. They are marked with **†**.
 
 ## Problem
 
@@ -18,7 +18,7 @@ different needs:
 ## Proposal
 
 Three new kinds of attribute values: images, binary data and arrays. As with all others, an attribute has one value, and setting another replaces it. Ids are from
-80, which nothing has used so far.
+80, which nothing has used so far. A single integer with 24 bits is added as well.
 
 ### Set Binary (80)
 
@@ -64,18 +64,17 @@ An image that is being edited is an array. Which attribute that is, and what the
 
 **Element types** have the number of the operation that sets a single value of that type, so there is no second list to remember:
 
-| Number | 8 | 67 | 68 | 70 | 71 | 72 | 73 | 75 | 76 | 77 | 78 | 79 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Type | bool | uint 8 | uint 16 | uint 32 | uint 64 | int 8 | int 16 | int 32 | int 64 | float 16 | float 32 | float 64 |
-| Bytes | 1 | 1 | 2 | 4 | 8 | 1 | 2 | 4 | 8 | 2 | 4 | 8 |
+| Number | 8 | 67 | 68 | 70 | 71 | 72 | 73 | 85 | 75 | 76 | 77 | 78 | 79 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Type | bool | uint 8 | uint 16 | uint 32 | uint 64 | int 8 | int 16 | int 24 | int 32 | int 64 | float 16 | float 32 | float 64 |
+| Bytes | 1 | 1 | 2 | 4 | 8 | 1 | 2 | 3 | 4 | 8 | 2 | 4 | 8 |
 
 Float 16 (IEEE 754) only exists in arrays. Images and measurements use it.
 
 **Order.** The last dimension changes fastest, as in C and NumPy. Elements are big-endian, like everything else. An image with
 colours has three dimensions: height, width and channels. So a pixel is a row of 4 elements, and needs no type of its own.
 
-**Compression** is 0 for none, or 1 for zlib (RFC 1950), which is in the standard library of Java and Python, and built into
-browsers.
+**Compression** is 0 for none, 1 for Zstandard, or 2 for Zstandard with differences. See [below](#compression).
 
 **No data,** with a length of 0 and compression 0, means that all elements are zero. A new canvas takes 13 bytes that way.
 
@@ -132,15 +131,70 @@ In addition to SP6:
 - an unknown element type or compression, no dimensions or more than 8, or another number of dimensions than the array has
 - a range, or elements to remove, that end outside the array, or an axis that it doesn't have
 - elements that don't have exactly the expected size, after decompression
-- **†** compressed data that is not exactly one complete zlib stream: it ends early, has a wrong checksum, or something follows it. So
-  compression 1 without any data is invalid too.
-- **†** a dimension larger than 2<sup>30</sup>, even if the array has no elements because another dimension is 0. Otherwise it would depend on
-  the size of numbers in a language what is valid.
-- **an array with more than 2<sup>30</sup> bytes of elements,** without compression, also after a splice. All implementations have to agree on what is
-  valid, so there has to be one limit. This one fits into an array in Java. Larger data can be split over several nodes.
+- compressed data that breaks a rule in [Compression](#compression)
+- a dimension of 2<sup>63</sup> or more, even if the array has no elements because another dimension is 0
+- an array with 2<sup>63</sup> bytes of elements or more, without compression, also after a splice
 
-A few bytes can describe an array of 1 GiB. A reader should not reserve memory for zeros before they are needed, and
-should stop decompressing as soon as there is more than expected.
+### Size
+
+There is no limit that anyone will reach: a recording can be larger than the 4 GB of a WAV file, as in RF64. The limit of
+2<sup>63</sup> is only there so that sizes can be calculated with ordinary integers.
+
+**A program may handle less.** Then it says that the document is **too large for this program,** and doesn't open it. It must not
+treat the operation as invalid, because it would leave out the rest of the file. All programs should be able to handle arrays with
+2<sup>30</sup> bytes, as the test files have.
+
+A few bytes can describe an array of any size. A reader should not reserve memory for zeros before they are needed. A server
+should have a limit for changes by clients, and rejects larger ones. In `binc-server` it is 1 GiB for each array, and can be changed.
+
+### Compression
+
+Only elements of arrays are compressed, separately in each operation. The numbers in front are not, so a program can find and skip
+operations without unpacking anything. Images and binary data aren't either: PNG and JPEG already are.
+
+**Blocks. †** The elements are in blocks of 2<sup>18</sup> (262,144) elements, and the last block has the rest. An array without elements has no blocks. Each block is
+a length as a varint, followed by a frame of [Zstandard](https://www.rfc-editor.org/rfc/rfc8878) of that length. **No block needs another one,** so all processor cores can
+pack and unpack a large array at the same time.
+
+With **compression 1,** a frame contains the elements as they are.
+
+**†** With **compression 2,** the data starts with a varint, the **distance,** before the first block. In each block, separately:
+
+1. Each element is replaced by the difference to the one that is `distance` elements before it in the block. Both are taken as unsigned big-endian
+   integers of the size of the element, also floats, and the result wraps around. The first `distance` elements stay as they are.
+2. The bytes are sorted: first the first byte of every element, then the second byte of each, and so on.
+3. The result is compressed.
+
+Neighbours are similar in pictures and sounds, so most differences are small, and most of their first bytes are 0. The distance is the number of channels, for
+example: 4 for RGBA, and 2 for stereo. So a pixel is compared with the one to the left. A writer can choose any, and
+binc-rs takes the size of the last dimension. For 16-bit integers with the distance 1:
+
+| | Elements | Bytes |
+|---|---|---|
+| Original | 256, 258, 255 | `01 00 01 02 00 ff` |
+| Differences | 256, 2, −3 | `01 00 00 02 ff fd` |
+| Sorted | | `01 00 ff 00 02 fd` |
+
+**A block is exactly one frame** with exactly the expected number of bytes. Invalid are:
+
+- a frame that is damaged or ends early, or anything after it in the block, such as a second frame
+- a frame to be skipped, or one that needs a dictionary
+- a window of more than 8 MB, which is what the RFC recommends decoders to support
+- a frame that tells another size than the block has, or a wrong checksum, if it has one
+- a missing block, or one more, or a missing distance, or the distance 0
+
+A reader should stop decompressing as soon as there is more than expected.
+
+### Set Int 24 (85)
+
+| Bytes | Type | Payload |
+|---|---|---|
+| 1+ | varint | Node ID |
+| 1+ | varint | Attribute ID |
+| 3 | int 24 | the value, big-endian |
+
+A single integer with 24 bits, so that this type exists on its own as well as in arrays, where it is common for sound. **†** It has a new id, as decided in [SP9](sp9-frozen-operations.md):
+the old operation 74 has a length in front of the value by accident. It is still read, as the same type.
 
 ## Undo
 
@@ -151,7 +205,7 @@ should stop decompressing as soon as there is more than expected.
 | Splice Array | `Splice Array` at the same start, with the two numbers exchanged, and the removed elements |
 
 In a file, undo goes back in the journal, as for all operations. In a shared document it adds the operations above. As usual, it
-leaves out what others have changed since. **†** Here, an update or a splice is undone only if nobody else has spliced or replaced the
+leaves out what others have changed since. Here, an update or a splice is undone only if nobody else has spliced or replaced the
 array since, it still has the same size, and the elements that the edit wrote are still there. The user's own later splices are
 undone before it.
 
@@ -174,7 +228,7 @@ elements have no ids. So the live sync protocol needs a rule. In steps:
 **Files don't depend on this,** since they have the final positions. So the operations can be decided now, and the rule can be improved
 later without touching the format. Step 1 adds a field to a message.
 
-**†** The [protocol](live-sync-protocol.md#positions-in-arrays) has the exact rule. Setting the whole array makes all positions known, so what
+The [protocol](live-sync-protocol.md#positions-in-arrays) has the exact rule. **†** A client that doesn't tell the revision can't update or splice arrays. Setting the whole array makes all positions known, so what
 follows it in the same `Submit` is never outdated. And a rejected transaction takes those with it that rely on its splices.
 
 An operation has to fit into a message. A large array is set to zero first, and then filled with updates. `Set Binary` and `Set
@@ -199,8 +253,10 @@ operations would stay the same.
 - **An operation for each element type,** as the ids 96–111 were meant in binc-rs. That is a dozen operations instead of one, and
   three times that with update and splice.
 - **Data in separate files,** referred to by hash. A document would not be one file any more.
-- **Better compression,** such as zstd. Not in most standard libraries. It can be added later with another number, but
-  readers from before that can't read those arrays.
+- **zlib,** which was accepted first, because it is in more standard libraries. But it is two to three times slower, and won't get faster.
+  Zstandard has libraries for all common languages, and Python has it built in since 3.14.
+- **LZ4,** which is faster still, but files with pictures get about 1.5 times as large.
+- **One frame for all elements.** Then only one processor core can work on it, however large it is.
 - **Tiles in the format.** A program can use tiles in memory, and updates of any range already keep the file small.
 
 ## Compatibility
@@ -219,6 +275,7 @@ every update until they are [compacted](sp11-compaction.md).
 | `ab 0b 01 02 43 01 01 00 01 00 02 0b 0c` | insert column 1: now 1 11 7 8, 4 12 9 10 |
 | `ab 09 01 02 43 00 00 01 00 00 00` | remove row 0: now 4 12 9 10 |
 | `ad 0b 01 02 43 03 d0 6c d3 b4 04 00 00` | a transparent image with 1080 × 1920 pixels in RGBA |
+| `aa 05 01 02 ff ff fe` | set attribute 2 of node 1 to −2, with 24 bits |
 
 ## Evidence
 
@@ -228,27 +285,46 @@ directly.
 
 In binc-rs, eight simulated clients with bad connections insert, remove and update rows of the same arrays. Each row has a number, so that an
 edit in a wrong place is noticed. 10,000 runs ended with the same document everywhere, and with every row where it belongs. binc-rs and
-the Python reader agree about 38 test files.
+the Python reader agree about all test files.
+
+A photo with 101 MB (RGB, the same one repeated 8 times), on a Mac with 18 cores:
+
+| | Size | Speed |
+|---|---|---|
+| One frame of Zstandard, level 1, on one core | 77 % | 620 MB/s |
+| Blocks with differences, on all cores | 38 % | 3,700 MB/s |
+| Reading that document | | 3,100 MB/s |
+| Reading it and computing its hash (SP4) | | 940 MB/s |
+
+Web pages have no such library built in, and use one in Rust. It unpacks 285 MB/s and packs 104 MB/s on one core, measured outside of a browser. With
+about 12,000 damaged frames, it made the same decision as the library in C, except for 2, where it overlooked a wrong bit that didn't change the elements.
 
 A canvas with 3840 × 2160 pixels in RGBA (33 MB), on a Mac, with `cargo run --release -p binc --example large_image`:
 
 | | |
 |---|---|
-| A dab of a brush with 64 × 64 pixels | 0.08 ms |
-| Open the file, after 2,000 dabs (9 MB) | 73 ms |
-| Undo a stroke of 20 dabs, in a document on a server | 1.6 ms |
-| Undo it in a file, where the history is replayed | 68 ms, and more with a longer history |
-| Insert 100 rows or columns at the start | 1.5 to 2.1 ms |
-| Set all pixels at once | 58 ms |
-| Memory for all of this together | 280 MB |
+| A dab of a brush with 64 × 64 pixels | 0.07 ms |
+| Open the file, after 2,000 dabs (2.9 MB) | 53 ms |
+| Undo a stroke of 20 dabs, in a document on a server | 1.9 ms |
+| Undo it in a file, where the history is replayed | 50 ms, and more with a longer history |
+| Insert 100 rows or columns at the start | 1.4 to 2.1 ms |
+| Set all pixels at once | 2.4 ms |
 
 ## Decisions
 
-All were accepted as suggested.
+All were accepted as suggested. The fifth one was changed afterwards.
 
 1. **Images have an operation of their own,** with a number for the format. Suggested: yes, with PNG, JPEG, GIF and WebP.
 2. **Binary data is only bytes,** without a media type. Suggested: yes.
 3. **Inserting and removing along one axis,** for any number of dimensions. Suggested: yes.
 4. **Editing together:** reject changes with old positions at first, and shift them later if needed. Suggested: yes.
-5. **zlib** as the only compression to start with, and **at most 1 GiB** for each array. Suggested: yes.
+5. ~~zlib as the only compression to start with, and at most 1 GiB for each array.~~ **Zstandard,** because it is faster, and **no practical limit.**
 6. **Ids 80–84.** Suggested: yes. They are ordinary edits, so SP8 can stay on hold.
+7. **Integers with 24 bits,** in arrays and as a single value. Decided: yes.
+
+**†** Details for the spec owner to confirm:
+
+1. **Blocks** of 2<sup>18</sup> elements.
+2. **Compression 2,** with differences. In the first measurements it made pictures and sounds a third to a half smaller than Zstandard alone.
+3. **The id 85** for int 24, without the length that 74 has.
+4. **Updates and splices without a revision are rejected** in the live sync protocol.

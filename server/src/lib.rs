@@ -14,7 +14,7 @@ pub use login::LoginConfig;
 pub use storage::FileStorage;
 
 use binc_protocol::message::RemoteError;
-use binc_protocol::server::{Action, ConnectionId, Person, Server};
+use binc_protocol::server::{Action, ConnectionId, DEFAULT_MAX_ARRAY_SIZE, Person, Server};
 use binc_protocol::transport::{
     self, PING_INTERVAL, Reader, Received, SILENCE, Writer, websocket_config,
 };
@@ -54,6 +54,8 @@ pub struct Config {
     pub login: Option<LoginConfig>,
     /// The size of the largest message from a client, and so of the largest file that can be uploaded
     pub max_message: usize,
+    /// The number of bytes in the largest array, without compression
+    pub max_array: usize,
     pub max_connections: usize,
     /// Web pages that may connect if there is no token, such as `https://example.com`. Those on this computer
     /// always can.
@@ -70,6 +72,7 @@ impl Config {
             token: String::new(),
             login: None,
             max_message: 16 << 20,
+            max_array: DEFAULT_MAX_ARRAY_SIZE,
             max_connections: 1000,
             origins: vec![],
         }
@@ -386,7 +389,8 @@ pub struct Running {
 /// at any time.
 pub fn start(config: Config) -> io::Result<Running> {
     let storage = FileStorage::new(&config.directory)?;
-    let mut server = Server::new(storage, &config.name, &config.token, config.max_message);
+    let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
+        .with_max_array_size(config.max_array);
     let login = config.login.clone().map(Login::new).transpose()?;
     if let Some(login) = &login {
         server = server.with_login(login.info());

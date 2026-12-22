@@ -232,7 +232,7 @@ to it. The client uses the same rules for its queue, so the user sees what the s
 elements before them. Elements have no ids, so nobody can tell where they went. Such a transaction is rejected:
 
 - `Submit` ends with the last revision that the client has received. A revision that doesn't exist is an error, code 3. If the field is
-  missing, nothing is checked.
+  missing, all positions in arrays count as outdated, unless the same `Submit` sets the array first.
 - The server rejects a transaction with an update or splice of an array that a `Set Array` or `Splice Array` **after that revision**
   has changed. Other updates don't matter, because they move nothing.
 - Transactions in the same `Submit` know about each other. So a splice doesn't make the next one outdated, and after a `Set

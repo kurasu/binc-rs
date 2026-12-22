@@ -9,4 +9,5 @@ ac 0c 00 02 43 03 02 00 00 00 03 00 00 00  # an empty range at its end
 ab 0f 00 02 43 01 00 00 01 00 06 01 02 03 04 05 06  # now it has 2 x 1 x 3 elements
 ad 0c 00 03 43 02 00 fe 40 00 00 00 00 00  # the largest dimension
 ab 0d 00 03 43 01 00 fe 40 00 00 00 01 00 00  # and one of size 1
-ac 14 00 02 43 03 00 02 01 00 00 03 01 08 78 9c 03 00 00 00 00 01  # an empty range, with compression
+ac 0c 00 02 43 03 00 02 01 00 00 03 01 00  # an empty range has no blocks when it is compressed
+ac 0d 00 02 43 03 00 02 01 00 00 03 02 01 01  # nor with differences, but there is still a distance

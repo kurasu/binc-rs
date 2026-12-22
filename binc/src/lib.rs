@@ -30,6 +30,7 @@ pub mod name_dictionary;
 pub mod node_id;
 pub mod node_store;
 pub mod operation;
+mod packed;
 pub mod place;
 pub mod readwrite;
 pub mod repair;

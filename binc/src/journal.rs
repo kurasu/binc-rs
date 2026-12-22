@@ -53,6 +53,7 @@ fn parse(bytes: &[u8]) -> Parsed {
                 Err(InvalidOperation::NestedTransaction)
             }
             Ok(operation) => Ok(operation),
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Err(InvalidOperation::TooLarge),
             Err(e) => Err(InvalidOperation::Malformed(e.to_string())),
         };
         let operation = match operation {

@@ -368,7 +368,7 @@ impl<'a> Transaction<'a> {
             element: elements.element(),
             start: start.to_vec(),
             size: elements.size().to_vec(),
-            data: Data::pack(&elements.to_bytes()),
+            data: Data::pack(elements),
         })
     }
 
@@ -402,7 +402,7 @@ impl<'a> Transaction<'a> {
                 start,
                 remove,
                 insert: elements.size()[axis],
-                data: Data::pack(&elements.to_bytes()),
+                data: Data::pack(elements),
             },
         })
     }

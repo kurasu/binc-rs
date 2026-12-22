@@ -1,4 +1,4 @@
-use crate::error::{Error, Problem};
+use crate::error::{Error, InvalidOperation, Problem};
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_id::NodeId;
@@ -59,7 +59,7 @@ impl Document {
 
     /// Create a document from a journal, which must be valid
     pub fn new(journal: Journal) -> Result<Document, Error> {
-        let loaded = Self::validate(journal, vec![], None);
+        let loaded = Self::validate(journal, vec![], None, NodeStore::new())?;
         match loaded.problem {
             None => Ok(loaded.document),
             Some(problem) => Err(problem.into()),
@@ -80,12 +80,29 @@ impl Document {
     ///
     /// Before anything is appended to the file, it has to be cut to `journal.file_length()`.
     pub fn load<T: Read>(r: &mut T) -> Result<Loaded, Error> {
+        Self::load_into(r, NodeStore::new())
+    }
+
+    /// Like `read`, but fails if there is ever an array with more bytes than this, which takes less memory than
+    /// to find out later
+    pub fn read_with_limit<T: Read>(r: &mut T, max_array_size: usize) -> Result<Document, Error> {
+        let mut nodes = NodeStore::new();
+        nodes.max_array_size = max_array_size;
+        let loaded = Self::load_into(r, nodes)?;
+        match loaded.problem {
+            None => Ok(loaded.document),
+            Some(problem) => Err(problem.into()),
+        }
+    }
+
+    /// Refuse new operations that make an array larger than this number of bytes
+    pub fn set_max_array_size(&mut self, size: usize) {
+        self.nodes.max_array_size = size;
+    }
+
+    fn load_into<T: Read>(r: &mut T, nodes: NodeStore) -> Result<Loaded, Error> {
         let parsed = Journal::parse_file(r)?;
-        Ok(Self::validate(
-            parsed.journal,
-            parsed.incomplete,
-            parsed.problem,
-        ))
+        Self::validate(parsed.journal, parsed.incomplete, parsed.problem, nodes)
     }
 
     /// The journal is followed by the operations of an incomplete transaction, and those by a problem.
@@ -94,8 +111,8 @@ impl Document {
         mut journal: Journal,
         incomplete: Vec<Operation>,
         problem: Option<Problem>,
-    ) -> Loaded {
-        let mut nodes = NodeStore::new();
+        mut nodes: NodeStore,
+    ) -> Result<Loaded, Error> {
         let mut invalid = None;
         'transactions: for transaction in journal.transactions() {
             for index in transaction.clone() {
@@ -131,7 +148,15 @@ impl Document {
             Some(revision) => Some(Problem::Checksum { revision }),
             None => problem,
         };
-        Loaded {
+        // Nothing is wrong with the file, so don't leave out the rest
+        if let Some(Problem::Invalid {
+            reason: InvalidOperation::TooLarge,
+            ..
+        }) = problem
+        {
+            return Err(Error::TooLarge);
+        }
+        Ok(Loaded {
             document: Document {
                 journal,
                 nodes,
@@ -139,7 +164,7 @@ impl Document {
                 shared: None,
             },
             problem,
-        }
+        })
     }
 
     /// The nodes at an earlier revision. It is faster if the nodes at some revision before that are known, such as

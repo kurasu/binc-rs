@@ -51,7 +51,7 @@ node 0
   two lowercase hexadecimal digits. Everything else is written as it is.
 
 - Names of tags come after those of attributes: `tag 1 "urgent"`. A tag of a node is ` tag 1`.
-- The types of values are `string`, `bool`, `uuid`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `f32` and `f64`. A UUID is
+- The types of values are `string`, `bool`, `uuid`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
   written in lowercase, as `01234567-89ab-cdef-0123-456789abcdef`. Integers are decimal. Floats are their bytes in lowercase
   hexadecimal, such as `f32 3fc00000` for 1.5, because languages print them differently.
 - Data is the number of bytes, followed by the bytes in lowercase hexadecimal, if there are any: `binary 3 00ff10`. If there are more than 64,
@@ -59,7 +59,9 @@ node 0
 - An image has the number of the format before that: `image 1 4 89504e47`. An array has the type of its elements, its size, and
   then all elements: `array u8 2x3 6 010203040506`. The types are those above, and `f16`.
 
-Comments and 24-bit integers are not part of the format (SP9).
+Comments, and the operations 69 and 74 for 24-bit integers, are not part of the format (SP9).
+
+The largest array in the test files has 2<sup>30</sup> bytes, almost all of them zero. A program may refuse larger ones, but not call them invalid (SP10).
 
 ## The .info format
 
@@ -139,7 +141,7 @@ out `info` and `copy`. Without a command, it tests binc-rs, which `cargo test` d
 
 ## The reference reader
 
-`reference/binc.py` is a complete reader in about 450 lines of Python, without dependencies. It was written
+`reference/binc.py` is a complete reader in about 500 lines of Python, without dependencies. It needs Python 3.14, which has Zstandard. It was written
 from the specification and the proposals, independently of binc-rs. As long as both give the same results,
 the expected results don't just repeat a mistake in one of them.
 

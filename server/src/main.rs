@@ -40,6 +40,10 @@ struct Arguments {
     #[arg(long, default_value_t = 16)]
     max_message: usize,
 
+    /// The size of the largest array in a document, without compression, in megabytes
+    #[arg(long, default_value_t = 1024)]
+    max_array: usize,
+
     #[arg(long, default_value_t = 1000)]
     max_connections: usize,
 }
@@ -88,6 +92,7 @@ fn main() -> ExitCode {
     config.login = settings.login;
     config.origins = arguments.origins;
     config.max_message = arguments.max_message << 20;
+    config.max_array = arguments.max_array.saturating_mul(1 << 20);
     config.max_connections = arguments.max_connections;
     let directory = config.directory.display().to_string();
     match start(config) {

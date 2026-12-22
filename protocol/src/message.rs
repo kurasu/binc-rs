@@ -181,8 +181,8 @@ pub enum ClientMessage {
         channel: u64,
         transactions: Vec<u8>,
         places: Vec<Place>,
-        /// The last revision that the client has. The server needs it to reject old positions in arrays. Clients
-        /// from before arrays don't send it.
+        /// The last revision that the client has. The server needs it to reject old positions in arrays. Without
+        /// it, all of them are rejected.
         revision: Option<u64>,
     },
     /// Stop following a document

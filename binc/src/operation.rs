@@ -1,9 +1,10 @@
 use crate::alias::IdKind;
-use crate::array::{Array, Data, ElementType, MAX_DIMENSIONS, Splice};
+use crate::array::{Array, Data, ElementType, MAX_ARRAY_SIZE, MAX_DIMENSIONS, Splice};
 use crate::attributes::{AttributeValue, Image, attribute_type};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
+use crate::packed::Compression;
 use crate::readwrite::{ReadExt, WriteExt};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
@@ -50,7 +51,8 @@ impl OperationIds {
     pub const SET_UINT64: u64 = 0x47;
     pub const SET_INT8: u64 = 0x48;
     pub const SET_INT16: u64 = 0x49;
-    pub const SET_INT24: u64 = 0x4A;
+    /// With a length in front of the value. Only read, from old files.
+    pub const SET_INT24_OLD: u64 = 0x4A;
     pub const SET_INT32: u64 = 0x4B;
     pub const SET_INT64: u64 = 0x4C;
     pub const SET_FLOAT16: u64 = 0x4D;
@@ -63,6 +65,7 @@ impl OperationIds {
     pub const SET_ARRAY: u64 = 82;
     pub const UPDATE_ARRAY: u64 = 83;
     pub const SPLICE_ARRAY: u64 = 84;
+    pub const SET_INT24: u64 = 85;
 
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
@@ -203,7 +206,7 @@ pub enum Operation {
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
 
-/// 24-bit values are written with a length prefix, unlike the other fixed-width values
+/// Old files have 24-bit values with a length in front, unlike the other fixed-width values
 fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
     r.read_bytes()?.try_into().map_err(|data: Vec<u8>| {
         io::Error::new(
@@ -231,20 +234,24 @@ fn read_dimensions(r: &mut &[u8]) -> io::Result<usize> {
 }
 
 fn read_data(r: &mut &[u8]) -> io::Result<Data> {
-    let is_compressed = match r.read_varint()? {
-        0 => false,
-        1 => true,
-        _ => return Err(invalid_data("unknown compression")),
-    };
+    let compression = Compression::from_number(r.read_varint()?);
+    let compression = compression.ok_or_else(|| invalid_data("unknown compression"))?;
     let bytes = r.read_bytes()?.into();
-    Ok(Data {
-        is_compressed,
-        bytes,
-    })
+    Ok(Data { compression, bytes })
+}
+
+/// A size or a position in an array. Those that are valid, but don't fit into the memory of a small computer, are
+/// not an error in the file.
+fn read_size(r: &mut &[u8]) -> io::Result<usize> {
+    let size = r.read_varint()?;
+    if size > MAX_ARRAY_SIZE {
+        return Err(invalid_data("an array can't have 2^63 elements or more"));
+    }
+    usize::try_from(size).map_err(|_| io::ErrorKind::FileTooLarge.into())
 }
 
 fn write_data<T: Write>(w: &mut T, data: &Data) -> io::Result<()> {
-    w.write_varint(data.is_compressed.into())?;
+    w.write_varint(data.compression.number())?;
     w.write_bytes(&data.bytes)
 }
 
@@ -273,7 +280,7 @@ impl Operation {
                 attribute,
                 element: array.element(),
                 size: array.size().to_vec(),
-                data: Data::pack(&array.to_bytes()),
+                data: Data::pack(&array),
             },
             other => other,
         }
@@ -334,7 +341,11 @@ impl Operation {
                 data,
             } => {
                 nodes.check_id(*attribute)?;
+                let limit = nodes.max_array_size;
                 let node = nodes.node_mut(*node)?;
+                if Array::zeros(*element, size)?.byte_length() > limit {
+                    return Err(InvalidOperation::TooLarge);
+                }
                 let array = Array::from_data(*element, size, data)?;
                 node.set_attribute(*attribute, AttributeValue::Array(array));
             }
@@ -351,7 +362,10 @@ impl Operation {
                 attribute,
                 element,
                 splice,
-            } => array_mut(nodes, *node, *attribute)?.splice(*element, splice)?,
+            } => {
+                let limit = nodes.max_array_size;
+                array_mut(nodes, *node, *attribute)?.splice(*element, splice, limit)?
+            }
             Operation::AddComment {
                 node,
                 comment,
@@ -451,14 +465,10 @@ impl Operation {
 
     /// Whether this is an edit that is not frozen (SP9). It is read from old files, but applications can't make it.
     pub(crate) fn is_only_read(&self) -> bool {
-        use AttributeValue::{I24, U24};
+        use AttributeValue::U24;
         matches!(
             self,
-            Operation::AddComment { .. }
-                | Operation::SetAttribute {
-                    value: U24(_) | I24(_),
-                    ..
-                }
+            Operation::AddComment { .. } | Operation::SetAttribute { value: U24(_), .. }
         )
     }
 
@@ -494,6 +504,8 @@ impl Operation {
         let (id, content) = Self::read_frame(&mut original)?;
         let r = &mut content.as_slice();
         Self::read_fields(id, r)?;
+        // An old one may get another id
+        let id = self.operation_id();
         let mut new_content = vec![];
         self.write_content(&mut new_content)?;
         new_content.extend_from_slice(r);
@@ -666,10 +678,17 @@ impl Operation {
                     value: AttributeValue::I16(value),
                 })
             }
-            OperationIds::SET_INT24 => {
+            OperationIds::SET_INT24 | OperationIds::SET_INT24_OLD => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
-                let value = read_3_bytes(r)?;
+                let value = match operation {
+                    OperationIds::SET_INT24 => {
+                        let mut value = [0; 3];
+                        r.read_exact(&mut value)?;
+                        value
+                    }
+                    _ => read_3_bytes(r)?,
+                };
                 Ok(Operation::SetAttribute {
                     node,
                     attribute,
@@ -742,7 +761,7 @@ impl Operation {
                 let attribute = r.read_length()?;
                 let element = read_element_type(r)?;
                 let count = read_dimensions(r)?;
-                let size = (0..count).map(|_| r.read_length());
+                let size = (0..count).map(|_| read_size(r));
                 let size = size.collect::<io::Result<_>>()?;
                 let data = read_data(r)?;
                 Ok(Operation::SetArray {
@@ -759,8 +778,8 @@ impl Operation {
                 let element = read_element_type(r)?;
                 let (mut start, mut size) = (vec![], vec![]);
                 for _ in 0..read_dimensions(r)? {
-                    start.push(r.read_length()?);
-                    size.push(r.read_length()?);
+                    start.push(read_size(r)?);
+                    size.push(read_size(r)?);
                 }
                 let data = read_data(r)?;
                 Ok(Operation::UpdateArray {
@@ -778,9 +797,9 @@ impl Operation {
                 let element = read_element_type(r)?;
                 let splice = Splice {
                     axis: r.read_length()?,
-                    start: r.read_length()?,
-                    remove: r.read_length()?,
-                    insert: r.read_length()?,
+                    start: read_size(r)?,
+                    remove: read_size(r)?,
+                    insert: read_size(r)?,
                     data: read_data(r)?,
                 };
                 Ok(Operation::SpliceArray {
@@ -997,7 +1016,7 @@ impl Operation {
                     AttributeValue::U64(u) => w.write_u64(*u),
                     AttributeValue::I8(u) => w.write_i8(*u),
                     AttributeValue::I16(u) => w.write_i16(*u),
-                    AttributeValue::I24(u) => w.write_bytes(u),
+                    AttributeValue::I24(u) => w.write_all(u),
                     AttributeValue::I32(u) => w.write_i32(*u),
                     AttributeValue::I64(u) => w.write_i64(*u),
                     AttributeValue::F32(u) => w.write_f32(*u),

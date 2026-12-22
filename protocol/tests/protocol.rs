@@ -1,6 +1,6 @@
 //! The protocol step by step, without a simulated network
 
-use binc::array::Array;
+use binc::array::{Array, ElementType};
 use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
@@ -1117,6 +1117,42 @@ fn the_server_knows_the_names() {
 }
 
 /// An edit of an array whose elements have moved in the meantime is rejected, instead of changing others (SP10)
+/// A few bytes can describe an array that doesn't fit into the memory of the server
+#[test]
+fn arrays_have_a_limit() {
+    let (mut setup, documents) = Setup::new(1);
+    let size = |setup: &Setup| {
+        let nodes = setup.stored().nodes;
+        let key = nodes.attribute_names.get_index("list").unwrap();
+        match nodes.root().get_attribute(key) {
+            Some(AttributeValue::Array(a)) => a.size().to_vec(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let is_rejected = |events: Vec<Event>| {
+        let is_large =
+            |e: &Event| matches!(e, Event::Rejected { reason, .. } if reason.contains("too large"));
+        events.iter().any(is_large)
+    };
+    let zeros = |size: usize| Array::zeros(ElementType::U8, &[size]).unwrap();
+    setup.edit(0, documents[0], |tx| {
+        tx.set_attribute(ROOT, "list", zeros(1 << 30))
+    });
+    setup.deliver_all();
+    assert!(!is_rejected(setup.events(0)));
+    setup.edit(0, documents[0], |tx| {
+        tx.splice_array(ROOT, "list", 0, 0, 0, &zeros(1))
+    });
+    setup.deliver_all();
+    assert!(is_rejected(setup.events(0)));
+    setup.edit(0, documents[0], |tx| {
+        tx.set_attribute(ROOT, "list", zeros(1 << 40))
+    });
+    setup.deliver_all();
+    assert!(is_rejected(setup.events(0)));
+    assert_eq!(size(&setup), [1 << 30]);
+}
+
 #[test]
 fn old_positions_in_arrays() {
     let array = |rows: &[u8]| Array::new(&[rows.len()], rows).unwrap();

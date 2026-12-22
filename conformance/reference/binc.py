@@ -13,13 +13,13 @@ import hashlib
 import math
 import sys
 import uuid
-import zlib
+from compression import zstd
 
 HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
 TRANSACTION, CHECKSUM = 160, 161
 UUID = 66
-# Operation: name, size in bytes, and whether it is signed (SP9). 69 and 74 are not part of the format.
+# Operation: name, size in bytes, and whether it is signed (SP9). 69 and 74 are not part of the format, and 85 is in SP10.
 INTEGERS = {
     67: ("u8", 1, False),
     68: ("u16", 2, False),
@@ -29,11 +29,13 @@ INTEGERS = {
     73: ("i16", 2, True),
     75: ("i32", 4, True),
     76: ("i64", 8, True),
+    85: ("i24", 3, True),
 }
 FLOATS = {78: ("f32", 4), 79: ("f64", 8)}
 # The elements of arrays have the numbers of the operations above (SP10): name and size in bytes
 ELEMENTS = {8: ("bool", 1), 77: ("f16", 2)} | {n: (i[0], i[1]) for n, i in INTEGERS.items()} | FLOATS
-LARGEST_ARRAY = 1 << 30  # SP10, in bytes
+LARGEST_ARRAY = (1 << 63) - 1  # SP10, in bytes
+BLOCK = 1 << 18  # The elements in a compressed block
 
 
 class Torn(Exception):
@@ -81,6 +83,38 @@ class Reader:
         return self.bytes(self.varint()).decode("utf-8")
 
 
+def decompress(frame, length):
+    """The content of exactly one frame of Zstandard, without a dictionary, and with a window of at most 8 MB"""
+    if len(frame) < 6 or frame[:4] != bytes.fromhex("28b52ffd") or frame[4] & 0b1011:
+        raise Invalid("not a frame, or one with a dictionary")
+    if not frame[4] & 0x20 and frame[5] > 13 << 3:
+        raise Invalid("the window is too large")
+    try:
+        if zstd.get_frame_info(frame).decompressed_size not in (None, length):
+            raise Invalid("the wrong number of elements")
+        stream = zstd.ZstdDecompressor()
+        content = stream.decompress(frame, length + 1)
+        # It may need another call to see the end
+        if not stream.eof and not stream.needs_input:
+            content += stream.decompress(b"", 1)
+    except zstd.ZstdError:
+        raise Invalid("damaged data")
+    if not stream.eof or stream.unused_data or len(content) != length:
+        raise Invalid("not one complete frame with all elements")
+    return content
+
+
+def add_differences(block, width, distance):
+    """The first bytes of all elements come first, then the second ones, and so on"""
+    count = len(block) // width
+    planes = [block[i * count : (i + 1) * count] for i in range(width)]
+    elements = []
+    for i, element in enumerate(zip(*planes)):
+        before = elements[i - distance] if i >= distance else 0
+        elements.append((int.from_bytes(element, "big") + before) % (1 << 8 * width))
+    return b"".join(e.to_bytes(width, "big") for e in elements)
+
+
 class Array:
     """The value of an attribute (SP10). The elements are bytes, where the last dimension changes fastest."""
 
@@ -104,25 +138,29 @@ class Array:
         return math.prod(sizes) * size
 
     @staticmethod
-    def read_elements(r, length):
+    def read_elements(r, element, length):
         compression, content = r.varint(), r.bytes(r.varint())
         if compression == 0:
             if content == b"":
                 return bytearray(length)
-        elif compression == 1:
-            stream = zlib.decompressobj()
-            try:
-                content = stream.decompress(content, length + 1)
-            except zlib.error:
-                raise Invalid("damaged data")
-            # Exactly one complete stream
-            if not stream.eof or stream.unused_data:
-                raise Invalid("not one zlib stream")
-        else:
+            if len(content) != length:
+                raise Invalid("the wrong number of elements")
+            return bytearray(content)
+        if compression not in (1, 2):
             raise Invalid("unknown compression")
-        if len(content) != length:
-            raise Invalid("the wrong number of elements")
-        return bytearray(content)
+        blocks, width = Reader(content), Array.element_size(element)
+        if compression == 2:
+            distance = blocks.varint()
+            if distance == 0:
+                raise Invalid("a difference to itself")
+        result = bytearray()
+        while len(result) < length:
+            size = min(BLOCK * width, length - len(result))
+            block = decompress(blocks.bytes(blocks.varint()), size)
+            result += block if compression == 1 else add_differences(block, width, distance)
+        if blocks.position < len(content):
+            raise Invalid("more blocks than elements")
+        return result
 
     @staticmethod
     def read(r):
@@ -130,7 +168,7 @@ class Array:
         if not 1 <= count <= 8:
             raise Invalid("not 1 to 8 dimensions")
         sizes = [r.varint() for _ in range(count)]
-        return Array(element, sizes, Array.read_elements(r, Array.length(element, sizes)))
+        return Array(element, sizes, Array.read_elements(r, element, Array.length(element, sizes)))
 
     def update(self, r):
         element, count = r.varint(), r.varint()
@@ -139,7 +177,7 @@ class Array:
         ranges = [(r.varint(), r.varint()) for _ in range(count)]
         if any(start + size > whole for (start, size), whole in zip(ranges, self.sizes)):
             raise Invalid("the range is outside")
-        new = Array.read_elements(r, Array.length(element, [size for _, size in ranges]))
+        new = Array.read_elements(r, element, Array.length(element, [size for _, size in ranges]))
         if not new:
             return
         # The position of every row in the array, in bytes
@@ -166,7 +204,7 @@ class Array:
         size = self.sizes[axis] - remove + insert
         sizes = before + [size] + after
         Array.length(element, sizes)
-        new = Array.read_elements(r, Array.length(element, before + [insert] + after))
+        new = Array.read_elements(r, element, Array.length(element, before + [insert] + after))
         # What one step along the axis has, in bytes
         step = math.prod(after) * Array.element_size(element)
         old_size = self.sizes[axis] * step

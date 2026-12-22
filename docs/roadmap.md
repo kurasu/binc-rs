@@ -211,6 +211,19 @@ roadmap, in git history). A short spike tests a tree view on 100k nodes, long te
 editing, IME input, and WebSocket on wasm (`ewebsock`). Tauri remains the fallback if a polished,
 native-feeling product becomes the goal.
 
+**D12. Performance is a high priority in the format and the protocol.** Every proposal says what it costs with large documents, and
+measures it. In particular, nothing may force all data through one serial stream, because processors get more cores, but a single
+one hardly gets faster:
+
+- **Compression** is in independent parts of limited size, which can be packed and unpacked in parallel. Never one stream for a file or
+  for a large value.
+- **Hashes** of large data should be trees or lists of independent parts, not one long chain.
+- Lengths come before contents, so that a reader can skip parts and find where the next ones start.
+- It must stay possible to read a part of a document without the rest, even if programs don't do that yet.
+
+Known violation: the hash of a document (SP4) is a chain of SHA-256, where each operation needs the result of the one before. See the open
+questions.
+
 ## 7. Crate layout
 
 There is also a web client outside this repository, `binc-leptos`. It uses `binc` and `binc-repo` by path, and is the first
@@ -246,7 +259,8 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** except for comments with ids, which wait until comments are proposed for the format. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
 | **8. Images, binary data and arrays** | [SP10](spec-proposals/sp10-binary-and-arrays.md): the values and operations, undo of ranges, a rule for old positions in the live sync protocol, memory that is shared between snapshots, test files, the Python reader, pictures and tables in the explorer. **Done 2026-12-22.** | The simulator converges with overlapping updates and splices; painting on a 4K image stays fluent, measured. |
-| **9. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
+| **9. Throughput** | Profile the format and the protocol with large documents (many small operations, long histories, large arrays, large uploads), on one core and on several: reading, writing, replaying, validating, hashing, compressing, and catching up over the network. Find everything where the **design** and not the code sets the limit, starting with the hash chain of SP4, and propose changes (D12). Before 80–85 are frozen and v2 is published, because it gets hard to change afterwards. | A benchmark that anyone can run, with its results in the documentation. For every serial step that remains, it is written down what it costs and why it stays. |
+| **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
 
 ## 9. The explorer and the example apps
 
@@ -301,14 +315,15 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 
 ## 11. Open questions for the spec owner
 
-- **24-bit integers.** binc-rs writes `SET_UINT24` and `SET_INT24` values with a length prefix (4 bytes
-  for 3 bytes of data), unlike the other fixed-width integers. Keep that layout, or drop the prefix
-  before these ops are proposed?
+- **The document hash is serial** (SP4, against D12). A chain is simple and cheap to continue, and small operations don't notice. But
+  large ones go through one core: a photo with 101 MB (38 MB packed) is read in a third of the time without the hash. Options: hash
+  each operation by itself, in parallel, and chain only those hashes; or a tree hash such as BLAKE3 for large contents. Either changes
+  `Checksum` and the hashes in the live sync protocol. Phase 9 measures it.
 - **File-transfer protocol.** Is a plain HTTP file-transfer protocol worth specifying alongside the
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
-- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are frozen, comments and
-  24-bit integers are only read.
+- **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are frozen, comments
+  and the old 24-bit integers are only read. Signed ones are back with a new id, in SP10.
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11, and whether the operations of SP10 are frozen now.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

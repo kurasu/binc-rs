@@ -1,0 +1,7 @@
+# Attributes that are integers with 24 bits (SP10)
+
+62 69 6e 63 00 00 00 01  # file header
+aa 05 00 01 7f ff ff  # attribute 1: the largest one, 8388607
+aa 05 00 02 80 00 00  # attribute 2: the smallest one, -8388608
+aa 05 00 03 ff ff fe  # attribute 3: -2
+aa 05 00 01 00 01 00  # attribute 1 is now 256

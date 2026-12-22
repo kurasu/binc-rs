@@ -138,6 +138,13 @@ impl I24Ext for I24 {
 }
 
 impl AttributeValue {
+    /// An integer with 24 bits, or `None` if it doesn't fit
+    pub fn int24(value: i32) -> Option<AttributeValue> {
+        let bytes = value.to_be_bytes();
+        let value_again = (value << 8) >> 8;
+        (value == value_again).then_some(AttributeValue::I24([bytes[1], bytes[2], bytes[3]]))
+    }
+
     pub(crate) fn too_long_for_display(&self) -> bool {
         match self {
             AttributeValue::String(s) => s.len() > 100,

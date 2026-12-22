@@ -1,15 +1,19 @@
-//! Arrays with any number of dimensions, and the data of operations on them (SP10).
+//! Arrays with any number of dimensions (SP10).
 
 use crate::error::InvalidOperation;
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
-use std::borrow::Cow;
+pub use crate::packed::Data;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 
-/// The largest number of bytes in an array, and also the largest size of a dimension
-pub const MAX_ARRAY_SIZE: usize = 1 << 30;
+/// The largest number of bytes in an array, and also the largest size of a dimension. This is a limit of the
+/// format. What a program can handle is less, see `InvalidOperation::TooLarge`.
+pub const MAX_ARRAY_SIZE: u64 = i64::MAX as u64;
 pub const MAX_DIMENSIONS: usize = 8;
+
+/// An edit in the middle of the last dimensions touches a piece of the array for every row. With more than this,
+/// it would take minutes.
+const MAX_PIECES: usize = 1 << 30;
 
 type Result<T> = std::result::Result<T, InvalidOperation>;
 
@@ -64,6 +68,7 @@ element_types! {
     U64 71 8 "u64",
     I8 72 1 "i8",
     I16 73 2 "i16",
+    I24 85 3 "i24",
     I32 75 4 "i32",
     I64 76 8 "i64",
     F16 77 2 "f16",
@@ -98,6 +103,19 @@ macro_rules! elements {
 elements!(u8 => U8, u16 => U16, u32 => U32, u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64,
     f32 => F32, f64 => F64);
 
+/// Big-endian
+impl Element for [u8; 3] {
+    const TYPE: ElementType = ElementType::I24;
+
+    fn write(self, bytes: &mut Vec<u8>) {
+        bytes.extend(self);
+    }
+
+    fn read(bytes: &[u8]) -> Self {
+        bytes.try_into().expect("the size of one element")
+    }
+}
+
 impl Element for bool {
     const TYPE: ElementType = ElementType::Bool;
 
@@ -115,20 +133,32 @@ fn byte_length(element: ElementType, size: &[usize]) -> Result<usize> {
     if size.is_empty() || size.len() > MAX_DIMENSIONS {
         return invalid("an array has 1 to 8 dimensions");
     }
-    if size.iter().any(|n| *n > MAX_ARRAY_SIZE) {
-        return invalid("the array is too large");
+    let limit = |n: &u64| *n <= MAX_ARRAY_SIZE;
+    let mut length = Some(element.size() as u64);
+    for n in size {
+        let n = Some(*n as u64).filter(limit);
+        let n = n.ok_or(InvalidOperation::Array(LARGER_THAN_FORMAT))?;
+        length = length.and_then(|l| l.checked_mul(n)).filter(limit);
     }
     if size.contains(&0) {
         return Ok(0);
     }
-    let mut length = element.size();
-    for n in size {
-        match length.checked_mul(*n) {
-            Some(product) if product <= MAX_ARRAY_SIZE => length = product,
-            _ => return invalid("the array is too large"),
-        }
+    let length = length.ok_or(InvalidOperation::Array(LARGER_THAN_FORMAT))?;
+    // Only on computers with 32 bits
+    usize::try_from(length).map_err(|_| InvalidOperation::TooLarge)
+}
+
+const LARGER_THAN_FORMAT: &str = "an array can't have 2^63 bytes or more";
+
+/// Whether a range is in so many pieces that this program gives up. Without elements, there are none.
+fn check_pieces(sizes: &[usize]) -> Result<()> {
+    let pieces = sizes
+        .iter()
+        .try_fold(1usize, |n, size| n.checked_mul(*size));
+    match pieces {
+        Some(pieces) if pieces <= MAX_PIECES => Ok(()),
+        _ => Err(InvalidOperation::TooLarge),
     }
-    Ok(length)
 }
 
 const CHUNK: usize = 1 << 16;
@@ -184,11 +214,16 @@ impl Chunks {
     }
 
     fn fill_zero(&mut self, from: usize, length: usize) {
-        Self::parts(from, length, |index, range| {
-            if let Some(chunk) = self.chunks.get_mut(&index) {
-                Arc::make_mut(chunk)[range].fill(0);
-            }
-        });
+        if length == 0 {
+            return;
+        }
+        let end = from + length;
+        // Only those that exist, because there can be a lot more
+        for (index, chunk) in self.chunks.range_mut(from / CHUNK..=(end - 1) / CHUNK) {
+            let start = index * CHUNK;
+            let range = from.max(start) - start..end.min(start + CHUNK) - start;
+            Arc::make_mut(chunk)[range].fill(0);
+        }
     }
 
     /// Cut off the end, or add zeros
@@ -209,14 +244,16 @@ impl Chunks {
 
     /// Copy a range, and skip what is zero. This has to be zero there before.
     fn copy_from(&mut self, to: usize, other: &Chunks, from: usize, length: usize) {
-        let mut position = to;
-        Self::parts(from, length, |index, range| {
-            let count = range.len();
-            if let Some(chunk) = other.chunks.get(&index) {
-                self.write(position, &chunk[range]);
-            }
-            position += count;
-        });
+        if length == 0 {
+            return;
+        }
+        let end = from + length;
+        for (index, chunk) in other.chunks.range(from / CHUNK..=(end - 1) / CHUNK) {
+            let start = index * CHUNK;
+            let range = from.max(start)..end.min(start + CHUNK);
+            let part = &chunk[range.start - start..range.end - start];
+            self.write(to + range.start - from, part);
+        }
     }
 }
 
@@ -329,8 +366,8 @@ impl Array {
     pub(crate) fn from_data(element: ElementType, size: &[usize], data: &Data) -> Result<Array> {
         let mut array = Self::zeros(element, size)?;
         let mut position = 0;
-        data.unpack_with(array.bytes.length, |bytes| {
-            array.bytes.write(position, bytes);
+        data.unpack_with(element, array.bytes.length, |bytes| {
+            array.bytes.write(position, &bytes);
             position += bytes.len();
         })?;
         Ok(array)
@@ -350,11 +387,22 @@ impl Array {
         self.bytes.length
     }
 
-    /// All elements as in a file, which means big-endian
+    /// All elements as in a file, which means big-endian. An array with zeros can be much larger than the memory, so
+    /// look at `byte_length` first if it can come from somebody else.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.bytes.length);
-        self.bytes.read(0, self.bytes.length, &mut bytes);
+        self.bytes_at(0, self.bytes.length)
+    }
+
+    /// Some of the bytes that `to_bytes` returns
+    pub(crate) fn bytes_at(&self, from: usize, length: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(length);
+        self.bytes.read(from, length, &mut bytes);
         bytes
+    }
+
+    /// Whether all elements are zero
+    pub fn is_zero(&self) -> bool {
+        self.bytes.chunks.values().all(|chunk| is_zero(chunk))
     }
 
     /// All elements, or `None` if they have another type
@@ -377,6 +425,13 @@ impl Array {
         Ok(())
     }
 
+    /// Like `for_each_run`, which has one piece for the last dimensions that are completely in the range
+    fn check_pieces_of(&self, count: &[usize]) -> Result<()> {
+        let whole = count.iter().zip(&self.size).rev();
+        let whole = whole.take_while(|(count, size)| count == size).count();
+        check_pieces(&count[..count.len().saturating_sub(whole + 1)])
+    }
+
     fn check_element(&self, element: ElementType) -> Result<()> {
         if element != self.element {
             return invalid("the array has another type of elements");
@@ -388,6 +443,10 @@ impl Array {
     pub fn range(&self, start: &[usize], size: &[usize]) -> Result<Array> {
         self.check_range(start, size)?;
         let mut result = Array::zeros(self.element, size)?;
+        if result.bytes.length == 0 || self.bytes.chunks.is_empty() {
+            return Ok(result);
+        }
+        self.check_pieces_of(size)?;
         let width = self.element.size();
         let mut position = 0;
         for_each_run(&self.size, start, size, |offset, count| {
@@ -410,15 +469,23 @@ impl Array {
     ) -> Result<()> {
         self.check_element(element)?;
         self.check_range(start, size)?;
-        let new = data.unpack(byte_length(element, size)?)?;
+        let length = byte_length(element, size)?;
+        let new = data.unpack(element, length)?;
+        if length == 0 || (new.is_none() && self.bytes.chunks.is_empty()) {
+            return Ok(());
+        }
+        self.check_pieces_of(size)?;
         let width = element.size();
         let mut position = 0;
         for_each_run(&self.size, start, size, |offset, count| {
             let length = count * width;
             match &new {
                 Some(new) => {
-                    let new = &new[position..position + length];
-                    self.bytes.write(offset * width, new);
+                    let mut to = offset * width;
+                    new.read(position, length, |bytes| {
+                        self.bytes.write(to, bytes);
+                        to += bytes.len();
+                    });
                 }
                 None => self.bytes.fill_zero(offset * width, length),
             }
@@ -440,7 +507,12 @@ impl Array {
     }
 
     /// Remove and insert elements along one dimension. Changes nothing if it fails.
-    pub(crate) fn splice(&mut self, element: ElementType, splice: &Splice) -> Result<()> {
+    pub(crate) fn splice(
+        &mut self,
+        element: ElementType,
+        splice: &Splice,
+        max_length: usize,
+    ) -> Result<()> {
         let Splice {
             axis,
             start,
@@ -459,12 +531,19 @@ impl Array {
         let mut size = self.size.clone();
         size[*axis] = new_size.unwrap_or(usize::MAX);
         let length = byte_length(element, &size)?;
+        if length > max_length && length > self.bytes.length {
+            return Err(InvalidOperation::TooLarge);
+        }
         let mut inserted = size.clone();
         inserted[*axis] = *insert;
-        let new = data.unpack(byte_length(element, &inserted)?)?;
+        let new = data.unpack(element, byte_length(element, &inserted)?)?;
+        let is_zero = length == 0 || (self.bytes.chunks.is_empty() && new.is_none());
+        if !is_zero {
+            check_pieces(&size[..*axis])?;
+        }
 
         self.size = size;
-        if length == 0 || (self.bytes.chunks.is_empty() && new.is_none()) {
+        if is_zero {
             self.bytes = Chunks::zeros(length);
             return Ok(());
         }
@@ -489,8 +568,11 @@ impl Array {
                 self.bytes.copy_from(to, &old, from, head);
             }
             if let Some(new) = &new {
-                let new = &new[part * gap..(part + 1) * gap];
-                self.bytes.write(to + head, new);
+                let mut to = to + head;
+                new.read(part * gap, gap, |bytes| {
+                    self.bytes.write(to, bytes);
+                    to += bytes.len();
+                });
             }
             let rest = from + head + remove * inner;
             self.bytes.copy_from(to + head + gap, &old, rest, tail);
@@ -512,114 +594,13 @@ pub struct Splice {
     pub data: Data,
 }
 
-/// The elements in an operation as they are in the file, which may be compressed
-#[derive(Clone, PartialEq, Eq)]
-pub struct Data {
-    pub(crate) is_compressed: bool,
-    pub(crate) bytes: Arc<[u8]>,
-}
-
-impl Debug for Data {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let kind = if self.is_compressed { "zlib, " } else { "" };
-        write!(f, "Data({kind}{} bytes)", self.bytes.len())
-    }
-}
-
-impl Data {
-    /// Compress the bytes if that makes them smaller
-    pub fn pack(bytes: &[u8]) -> Data {
-        let raw = |bytes: &[u8]| Data {
-            is_compressed: false,
-            bytes: bytes.into(),
-        };
-        if is_zero(bytes) {
-            return raw(&[]);
-        }
-        // Compressing ends when there is no room, because then it isn't worth it
-        let mut packed = vec![0; bytes.len()];
-        let mut stream = Compress::new(Compression::fast(), true);
-        match stream.compress(bytes, &mut packed, FlushCompress::Finish) {
-            Ok(Status::StreamEnd) => {
-                packed.truncate(stream.total_out() as usize);
-                Data {
-                    is_compressed: true,
-                    bytes: packed.into(),
-                }
-            }
-            _ => raw(bytes),
-        }
-    }
-
-    /// The size in the file
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    /// Whether there is no data, which means that all elements are zero
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && !self.is_compressed
-    }
-
-    /// The bytes of the elements, or `None` if they are all zero. Fails if there are not exactly as many as
-    /// expected.
-    fn unpack(&self, length: usize) -> Result<Option<Cow<'_, [u8]>>> {
-        if self.is_empty() {
-            return Ok(None);
-        }
-        if !self.is_compressed {
-            return match self.bytes.len() == length {
-                true => Ok(Some(Cow::Borrowed(&self.bytes))),
-                false => invalid("the number of elements doesn't match the size"),
-            };
-        }
-        // Not allocated at once, because the length may be wrong
-        let mut bytes = vec![];
-        self.unpack_with(length, |b| bytes.extend(b))?;
-        Ok(Some(Cow::Owned(bytes)))
-    }
-
-    /// Like `unpack`, and calls a function with one part after the other
-    fn unpack_with(&self, length: usize, mut f: impl FnMut(&[u8])) -> Result<()> {
-        if !self.is_compressed {
-            if let Some(bytes) = self.unpack(length)? {
-                f(&bytes);
-            }
-            return Ok(());
-        }
-        let mut stream = Decompress::new(true);
-        let mut buffer = vec![0; CHUNK];
-        loop {
-            let (used, done) = (stream.total_in(), stream.total_out());
-            let input = &self.bytes[used as usize..];
-            let status = stream.decompress(input, &mut buffer, FlushDecompress::None);
-            let Ok(status) = status else {
-                return invalid("the elements can't be decompressed");
-            };
-            let total = stream.total_out();
-            if total > length as u64 {
-                return invalid("the number of elements doesn't match the size");
-            }
-            f(&buffer[..(total - done) as usize]);
-            if status == Status::StreamEnd {
-                if stream.total_in() < self.bytes.len() as u64 {
-                    return invalid("the elements can't be decompressed");
-                }
-                return match total == length as u64 {
-                    true => Ok(()),
-                    false => invalid("the number of elements doesn't match the size"),
-                };
-            }
-            if total == done && stream.total_in() == used {
-                return invalid("the elements can't be decompressed");
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack(bytes: &[u8]) -> Data {
+        Data::pack(&Array::new(&[bytes.len()], bytes).unwrap())
+    }
 
     fn splice(array: &mut Array, axis: usize, start: usize, remove: usize, new: &Array) {
         let splice = Splice {
@@ -627,16 +608,16 @@ mod tests {
             start,
             remove,
             insert: new.size()[axis],
-            data: Data::pack(&new.to_bytes()),
+            data: Data::pack(new),
         };
-        array.splice(new.element(), &splice).unwrap();
+        array.splice(new.element(), &splice, usize::MAX).unwrap();
     }
 
     /// The examples in SP10
     #[test]
     fn update_and_splice() {
         let mut array = Array::new(&[2, 3], &[1u8, 2, 3, 4, 5, 6]).unwrap();
-        let data = Data::pack(&[7, 8, 9, 10]);
+        let data = pack(&[7, 8, 9, 10]);
         array
             .update(ElementType::U8, &[0, 1], &[2, 2], &data)
             .unwrap();
@@ -686,7 +667,7 @@ mod tests {
     fn copies_share_memory() {
         let mut array = Array::new(&[10, CHUNK], &vec![1u8; 10 * CHUNK]).unwrap();
         let copy = array.clone();
-        let data = Data::pack(&[2]);
+        let data = pack(&[2]);
         array
             .update(ElementType::U8, &[3, 0], &[1, 1], &data)
             .unwrap();
@@ -697,39 +678,56 @@ mod tests {
 
         let zeros = Array::zeros(ElementType::F64, &[1 << 27]).unwrap();
         assert!(zeros.bytes.chunks.is_empty());
-        let same = Array::from_data(ElementType::U8, &[CHUNK * 3], &Data::pack(&[0; 9]));
+        let same = Array::from_data(ElementType::U8, &[CHUNK * 3], &pack(&[0; 9]));
         assert!(same.unwrap().bytes.chunks.is_empty());
     }
 
     #[test]
     fn limits() {
         let zeros = |size: &[usize]| Array::zeros(ElementType::U16, size);
-        assert!(zeros(&[1 << 29]).is_ok());
-        assert!(zeros(&[(1 << 29) + 1]).is_err());
-        assert!(zeros(&[0, 1 << 30]).is_ok());
-        assert!(zeros(&[0, (1 << 30) + 1]).is_err());
+        const MAX: usize = i64::MAX as usize;
+        assert_eq!(zeros(&[1 << 61]).unwrap().byte_length(), 1 << 62);
+        assert!(zeros(&[1 << 62]).is_err());
+        assert!(zeros(&[MAX, 0, MAX]).is_ok());
+        assert!(zeros(&[0, MAX + 1]).is_err());
         assert!(zeros(&[]).is_err());
         assert!(zeros(&[1; 9]).is_err());
         assert!(zeros(&[1 << 30; 8]).is_err());
     }
 
+    /// Larger than any memory, but almost everything is zero
     #[test]
-    fn data_has_to_match() {
-        let bytes = [5; 1000];
-        let packed = Data::pack(&bytes);
-        assert!(packed.is_compressed && packed.len() < 50);
-        assert_eq!(packed.unpack(1000).unwrap().unwrap()[..], bytes);
-        assert!(packed.unpack(999).is_err() && packed.unpack(1001).is_err());
-        let change = |bytes: Vec<u8>| Data {
-            is_compressed: true,
-            bytes: bytes.into(),
+    fn huge_arrays() {
+        let mut array = Array::zeros(ElementType::U8, &[1 << 50, 2]).unwrap();
+        let rows = [(1 << 50) - 1, 0];
+        array
+            .update(ElementType::U8, &rows, &[1, 2], &pack(&[1, 2]))
+            .unwrap();
+        splice(
+            &mut array,
+            0,
+            0,
+            0,
+            &Array::zeros(ElementType::U8, &[5, 2]).unwrap(),
+        );
+        assert_eq!(array.size(), [(1 << 50) + 5, 2]);
+        let last = array.range(&[(1 << 50) + 4, 0], &[1, 2]).unwrap();
+        assert_eq!(last.elements::<u8>().unwrap(), [1, 2]);
+
+        // A column has too many pieces. The array stays as it was.
+        let before = array.clone();
+        let zeros = Data::pack(&Array::zeros(ElementType::U8, &[1]).unwrap());
+        let result = array.update(ElementType::U8, &[0, 0], &[1 << 50, 1], &zeros);
+        assert_eq!(result, Err(InvalidOperation::TooLarge));
+        let column = Splice {
+            axis: 1,
+            start: 0,
+            remove: 1,
+            insert: 0,
+            data: zeros,
         };
-        let cut = change(packed.bytes[..packed.len() - 1].to_vec());
-        assert!(cut.unpack(1000).is_err());
-        let longer = change([&packed.bytes[..], &[0]].concat());
-        assert!(longer.unpack(1000).is_err());
-        assert!(change(vec![]).unpack(0).is_err());
-        assert!(!Data::pack(&[1, 2, 3]).is_compressed);
-        assert!(Data::pack(&[0; 100]).is_empty());
+        let result = array.splice(ElementType::U8, &column, usize::MAX);
+        assert_eq!(result, Err(InvalidOperation::TooLarge));
+        assert!(array == before);
     }
 }

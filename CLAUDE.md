@@ -44,8 +44,10 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 - `alias.rs` — id aliases (SP5): new things in a `Replica` get ids from 2^31. `Document::accept` is what the server
   does with a transaction: replace aliases, set indexes from places, validate, add. Compare ids only after
   `NodeStore::resolve`.
-- `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share, and `Data`, the elements in an operation, maybe
-  compressed. `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
+- `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share. Missing chunks are zero, and an array can be larger than
+  the memory, so never loop over all chunks or call `to_bytes` on one from elsewhere. `InvalidOperation::TooLarge` is not an error in the file.
+  `packed.rs` — `Data`, the elements in an operation, in blocks of Zstandard that are packed in parallel. Web pages use `ruzstd` for it.
+- `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
   `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
   it next to the index, which others may have made wrong.
@@ -231,6 +233,9 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 
 ## Conventions and gotchas
 
+- **Performance is a high priority in the design of the format and the protocols.** Never rely on a hash or compression that forces
+  everything through one serial stream: use independent parts that several cores can work on (D12 in the roadmap). Measure proposals
+  with large data.
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
   `binc-repo` by path), `../binc-todo` (a todo application with GPUI, which uses the crates by path) and `../pbinc`
   (Python) are separate repositories. Check format changes against them.
@@ -239,7 +244,7 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- Comments and 24-bit integers are only read from old files (SP9): `Transaction::apply` refuses them, and only undo
+- Comments, uint 24 (69) and int 24 with a length (74) are only read from old files (SP9). Int 24 is now 85. `Transaction::apply` refuses comments and uint 24, and only undo
   restores them. Tags are a set.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.

@@ -20,6 +20,8 @@ pub struct NodeStore {
     nodes: BTreeMap<NodeId, Node>,
     pub(crate) next_node_id: usize,
     is_complete: bool,
+    /// The largest number of bytes in an array that this program wants to handle
+    pub(crate) max_array_size: usize,
     /// Only in a `Replica`. Otherwise aliases are not valid.
     pub(crate) aliases: Option<Aliases>,
     pub type_names: NameDictionary,
@@ -59,6 +61,7 @@ impl NodeStore {
             nodes: BTreeMap::from([(root.id, root)]),
             next_node_id: 1,
             is_complete: true,
+            max_array_size: usize::MAX,
             aliases: None,
             type_names: NameDictionary::default(),
             attribute_names: NameDictionary::default(),

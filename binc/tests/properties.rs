@@ -59,6 +59,7 @@ fn array() -> impl Strategy<Value = Array> {
     let element = prop_oneof![
         3 => Just(ElementType::U8),
         1 => Just(ElementType::F16),
+        1 => Just(ElementType::I24),
         1 => Just(ElementType::I32),
     ];
     (element, vec(0..4usize, 1..4)).prop_flat_map(|(element, size)| {
@@ -78,7 +79,7 @@ fn array_edit() -> impl Strategy<Value = Operation> {
             element: new.element(),
             start: start[..new.size().len()].to_vec(),
             size: new.size().to_vec(),
-            data: Data::pack(&new.to_bytes()),
+            data: Data::pack(&new),
         },
     );
     let splice = (node(), 0..2usize, array(), 0..3usize, 0..3usize, 0..3usize).prop_map(
@@ -93,7 +94,7 @@ fn array_edit() -> impl Strategy<Value = Operation> {
                     start,
                     remove,
                     insert: new.size()[axis],
-                    data: Data::pack(&new.to_bytes()),
+                    data: Data::pack(&new),
                 },
             }
         },

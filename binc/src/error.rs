@@ -29,6 +29,8 @@ pub enum InvalidOperation {
     OnlyRead,
     /// The attribute is not an array (SP10)
     NotAnArray,
+    /// The array may be valid, but this program, or the limit that it was given, can't handle it (SP10)
+    TooLarge,
     /// An operation on an array doesn't fit (SP10)
     Array(&'static str),
     /// Somebody has inserted or removed elements of the array, or replaced it, since the edit was made (SP10)
@@ -55,6 +57,7 @@ impl Display for InvalidOperation {
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),
+            TooLarge => write!(f, "the array is too large for this program or server"),
             Array(reason) => write!(f, "{reason}"),
             OldPosition => write!(
                 f,
@@ -105,6 +108,8 @@ pub enum Error {
     UnsupportedVersion(u32),
     Damaged(Problem),
     Invalid(InvalidOperation),
+    /// The document may be valid, but it has an array that is too large for this program (SP10)
+    TooLarge,
     /// The document has operations that this version doesn't know, so it can't be edited safely
     ReadOnly,
 }
@@ -117,6 +122,7 @@ impl Display for Error {
             Error::UnsupportedVersion(v) => write!(f, "unsupported binc version {v}"),
             Error::Damaged(problem) => write!(f, "{problem}"),
             Error::Invalid(reason) => write!(f, "invalid operation: {reason}"),
+            Error::TooLarge => write!(f, "{}", InvalidOperation::TooLarge),
             Error::ReadOnly => write!(
                 f,
                 "the document was edited with a newer version and is read-only here"
@@ -135,13 +141,22 @@ impl From<io::Error> for Error {
 
 impl From<InvalidOperation> for Error {
     fn from(reason: InvalidOperation) -> Self {
-        Error::Invalid(reason)
+        match reason {
+            InvalidOperation::TooLarge => Error::TooLarge,
+            reason => Error::Invalid(reason),
+        }
     }
 }
 
 impl From<Problem> for Error {
     fn from(problem: Problem) -> Self {
-        Error::Damaged(problem)
+        match problem {
+            Problem::Invalid {
+                reason: InvalidOperation::TooLarge,
+                ..
+            } => Error::TooLarge,
+            problem => Error::Damaged(problem),
+        }
     }
 }
 

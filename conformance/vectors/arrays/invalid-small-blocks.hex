@@ -1,0 +1,7 @@
+# All blocks but the last one have 2^18 elements
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+ad 0e 00 01 43 02 02 03 00 06 01 02 03 04 05 06  # 2 rows of 3 uint 8
+ad 22 00 01 43 02 02 03 01 1a 0c 28 b5 2f fd 20 03 19 00 00 01 02 03 0c 28 b5 2f fd 20 03 19 00 00 04 05 06  # two blocks with 3 elements
+f9 03 00 01 78  # name node 0 "x"

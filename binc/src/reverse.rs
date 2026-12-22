@@ -99,7 +99,7 @@ impl ArrayStep {
             return None;
         }
         let element = self.to.element();
-        let data = Data::pack(&self.to.to_bytes());
+        let data = Data::pack(&self.to);
         Some(match self.axis {
             Some(axis) => Operation::SpliceArray {
                 node,

@@ -3,6 +3,13 @@
 Started 2026-12-22. binc v1 is the published specification. Everything we add to it is collected here, as the draft of v2.
 The spec owner decides what goes in, and how. This page is the overview; the details are in the proposals.
 
+## Principles
+
+- **Performance is a high priority,** in the format and in the protocols. No hash or compression may force everything through one serial
+  stream. Large data is packed in independent parts, so that several processor cores can work on it.
+  [D12](../roadmap.md#6-design-decisions-binc-rs-and-framework) has the details.
+- Files stay readable: what is frozen never changes (SP9).
+
 ## In the draft
 
 | What | Proposal | Ids |
@@ -16,18 +23,18 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Document type | [SP7](sp7-document-type.md) | |
 | Tags | [SP9](sp9-frozen-operations.md) | 20, 24, 25 |
 | Numbers and UUIDs as attributes | [SP9](sp9-frozen-operations.md) | 66–68, 70–73, 75, 76, 78, 79 |
-| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed | [SP10](sp10-binary-and-arrays.md) | 80–84 |
+| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits. | [SP10](sp10-binary-and-arrays.md) | 80–85 |
 
-The operations with ids, except 80–84, are frozen, like those of v1 (SP9): files that have them stay readable, whatever else v2 becomes.
+The operations with ids, except 80–85, are frozen, like those of v1 (SP9): files that have them stay readable, whatever else v2 becomes.
 
 ## To be decided
 
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 and 161 are settled.
-- **Freezing 80–84.** They are accepted and in use, but could still change until they are declared frozen.
+- **Freezing 80–85.** They are accepted and in use, but could still change until they are declared frozen. Suggested: after measuring the throughput, phase 9 of the [roadmap](../roadmap.md#8-phases-and-exit-criteria).
 - **Comments** with ids, as outlined in SP2.
-- **24-bit integers.** Left out for now. If v2 wants them, they get new ids and no length in front.
+- **The document hash** (SP4) is a serial chain, against the principle above. Options are in the [roadmap](../roadmap.md#11-open-questions-for-the-spec-owner).
 
 ## Proposed
 

@@ -124,12 +124,16 @@ fn person(channel: u64, person: u64, presence: Option<Presence>) -> ServerMessag
     }
 }
 
+/// See `Server::with_max_array_size`
+pub const DEFAULT_MAX_ARRAY_SIZE: usize = 1 << 30;
+
 pub struct Server<S> {
     storage: S,
     name: String,
     token: String,
     login: Option<LoginInfo>,
     max_size: usize,
+    max_array_size: usize,
     connections: BTreeMap<ConnectionId, Connection>,
     last_connection: ConnectionId,
     /// The documents that someone follows
@@ -175,11 +179,19 @@ impl<S: Storage> Server<S> {
             token: token.to_string(),
             login: None,
             max_size,
+            max_array_size: DEFAULT_MAX_ARRAY_SIZE,
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
             actions: vec![],
         }
+    }
+
+    /// The number of bytes that an array can have after a change by a client. A few bytes can describe a very large
+    /// one, so without a limit, anyone could fill the memory.
+    pub fn with_max_array_size(mut self, size: usize) -> Self {
+        self.max_array_size = size;
+        self
     }
 
     /// Let people in who have logged in. An empty token doesn't let everyone in any more, but one that is set
@@ -468,7 +480,7 @@ impl<S: Storage> Server<S> {
         let mut data = vec![];
         Journal::new().write(&mut data).map_err(storage_error)?;
         data.extend(operations);
-        let document = Document::read(&mut data.as_slice());
+        let document = Document::read_with_limit(&mut data.as_slice(), self.max_array_size);
         let document = document.map_err(|e| error(ErrorCode::InvalidDocument, e))?;
         if document.id().is_none() {
             let text = "the document has no id";
@@ -496,7 +508,9 @@ impl<S: Storage> Server<S> {
         let data = self.storage.read(path).map_err(storage_error)?;
         let loaded = Document::load(&mut data.as_slice());
         let loaded = loaded.map_err(|e| error(ErrorCode::Storage, e))?;
-        let document = loaded.document;
+        let mut document = loaded.document;
+        // What is stored may be larger, if the limit was different before
+        document.set_max_array_size(self.max_array_size);
         match loaded.problem {
             None => {}
             Some(Problem::Torn) => {
@@ -642,6 +656,11 @@ impl<S: Storage> Server<S> {
         };
 
         let start = open.document.num_operations();
+        // Without a revision, nobody can tell whether positions in arrays are right
+        let mut moved = match revision {
+            Some(_) => Moved::default(),
+            None => Moved::nothing_known(),
+        };
         let known = revision.unwrap_or(start as u64);
         if known > start as u64 {
             let e = error(ErrorCode::Malformed, "a revision that doesn't exist");
@@ -649,7 +668,6 @@ impl<S: Storage> Server<S> {
         }
         // What the client didn't know yet. It has no changes of its own there, because only one submission is
         // on its way at a time.
-        let mut moved = Moved::default();
         let unknown = &open.document.journal.operations()[known as usize..];
         for (index, operation) in unknown.iter().enumerate() {
             moved.note(operation, known as usize + index + 1);

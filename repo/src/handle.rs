@@ -2,6 +2,7 @@ use crate::events::{Event, Subscribers};
 use crate::file::{OpenFile, canonical, read};
 use crate::remote::{self, Remote, ServerStatus};
 use crate::timeline::{LogEntry, Timeline, log};
+use crate::tokens::{Access, Tokens};
 use crate::view::Source;
 use crate::{Error, Notice, View};
 use binc::document::Document;
@@ -26,7 +27,7 @@ pub struct Repo {
 #[derive(Default)]
 struct Shared {
     storage: Option<PathBuf>,
-    token: String,
+    access: Access,
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
     remotes: HashMap<String, Weak<Remote>>,
@@ -109,9 +110,30 @@ impl Repo {
         self
     }
 
-    /// The token for servers, for documents that are opened later
+    /// Get tokens for servers from here, so that people can log in. Affects documents that are opened later.
+    #[must_use]
+    pub fn with_tokens(self, tokens: Arc<dyn Tokens>) -> Repo {
+        lock(&self.shared).access.tokens = Some(tokens);
+        self
+    }
+
+    /// The token for servers, for documents that are opened later. As long as it is not empty, it is used instead
+    /// of those from `with_tokens`.
     pub fn set_token(&self, token: &str) {
-        lock(&self.shared).token = token.to_string();
+        lock(&self.shared).access.fixed = token.to_string();
+    }
+
+    /// Connect again to a server, because somebody has logged in or out there. The path has no meaning.
+    pub fn tokens_changed(&self, server: &str) -> Result<(), Error> {
+        let server = parse_url(server)?.server();
+        let shared = lock(&self.shared);
+        for remote in shared.remotes.values().filter_map(Weak::upgrade) {
+            if remote.url().server() == server {
+                remote.set_token(&shared.access.fixed);
+                remote.tokens_changed();
+            }
+        }
+        Ok(())
     }
 
     fn local(&self, document: Document) -> State {
@@ -177,14 +199,22 @@ impl Repo {
         let key = url.to_string();
         let mut shared = lock(&self.shared);
         if let Some(remote) = shared.remotes.get(&key).and_then(Weak::upgrade) {
-            if matches!(remote.read(|s| s.status()), ServerStatus::Failed(_)) {
+            let status = remote.read(|s| s.status());
+            if matches!(
+                status,
+                ServerStatus::Failed(_) | ServerStatus::LoginNeeded(_)
+            ) {
                 // The reason may have been the token, or that there was no document yet
-                remote.set_token(&shared.token);
+                remote.set_token(&shared.access.fixed);
                 remote.retry();
             }
             return Ok(self.handle(Inner::Remote(remote)));
         }
-        let remote = Arc::new(Remote::open(url, &shared.token, shared.storage.as_deref())?);
+        let remote = Arc::new(Remote::open(
+            url,
+            shared.access.clone(),
+            shared.storage.as_deref(),
+        )?);
         shared.remotes.retain(|_, remote| remote.strong_count() > 0);
         shared.remotes.insert(key, Arc::downgrade(&remote));
         Ok(self.handle(Inner::Remote(remote)))
@@ -193,17 +223,17 @@ impl Repo {
     /// The contents of a directory on a server. Waits for the answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn list(&self, url: &str) -> Result<Vec<Entry>, Error> {
-        remote::block_on(remote::list(parse_url(url)?, self.token()))
+        remote::block_on(remote::list(parse_url(url)?, self.access()))
     }
 
     /// The contents of a directory on a server. This is `list` for browsers, where nothing can wait.
     #[cfg(target_arch = "wasm32")]
     pub async fn list_async(&self, url: &str) -> Result<Vec<Entry>, Error> {
-        remote::list(parse_url(url)?, self.token()).await
+        remote::list(parse_url(url)?, self.access()).await
     }
 
-    fn token(&self) -> String {
-        lock(&self.shared).token.clone()
+    fn access(&self) -> Access {
+        lock(&self.shared).access.clone()
     }
 }
 
@@ -497,14 +527,18 @@ impl DocHandle {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn upload(&self, url: &str) -> Result<(), Error> {
         let document = self.document_to_upload()?;
-        remote::block_on(remote::upload(parse_url(url)?, self.repo.token(), document))
+        remote::block_on(remote::upload(
+            parse_url(url)?,
+            self.repo.access(),
+            document,
+        ))
     }
 
     /// Put a copy of the document on a server. This is `upload` for browsers, where nothing can wait.
     #[cfg(target_arch = "wasm32")]
     pub async fn upload_async(&self, url: &str) -> Result<(), Error> {
         let document = self.document_to_upload()?;
-        remote::upload(parse_url(url)?, self.repo.token(), document).await
+        remote::upload(parse_url(url)?, self.repo.access(), document).await
     }
 
     fn document_to_upload(&self) -> Result<Document, Error> {

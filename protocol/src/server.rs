@@ -356,7 +356,7 @@ impl<S: Storage> Server<S> {
 
     fn token_error(&self, text: &str) -> RemoteError {
         RemoteError {
-            login: self.login.clone(),
+            login: self.login.clone().map(Box::new),
             ..error(ErrorCode::Token, text)
         }
     }

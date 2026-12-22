@@ -6,11 +6,12 @@ use crate::events::Subscribers;
 use crate::handle::lock;
 #[cfg(target_arch = "wasm32")]
 use crate::time::{Instant, sleep_until, timeout};
+use crate::tokens::{Access, Token};
 use crate::{Error, Event, Notice};
 use binc::document::Document;
 use binc::replica::Replica;
 use binc_protocol::client::{self, Client, DocumentId, Status};
-use binc_protocol::message::{Entry, ErrorCode, Presence};
+use binc_protocol::message::{Entry, ErrorCode, LoginInfo, Presence, RemoteError};
 use binc_protocol::transport::{self, Reader, Received, SILENCE, Writer};
 use binc_protocol::url::DocumentUrl;
 use std::io;
@@ -25,7 +26,7 @@ use uuid::Uuid;
 /// The name that servers see
 const NAME: &str = concat!("binc-repo ", env!("CARGO_PKG_VERSION"));
 
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 /// The time before trying to connect again, which doubles every time
 const FIRST_DELAY: Duration = Duration::from_millis(500);
 const LAST_DELAY: Duration = Duration::from_secs(30);
@@ -48,6 +49,9 @@ pub enum ServerStatus {
     Offline(String),
     /// The server doesn't let us in, or the document can't be opened. See `DocHandle::retry`.
     Failed(String),
+    /// Somebody has to log in, and then `Repo::tokens_changed` has to be called. Editing works if the document has
+    /// been received before.
+    LoginNeeded(Box<LoginInfo>),
 }
 
 enum Connection {
@@ -55,6 +59,7 @@ enum Connection {
     Connected,
     Lost(String),
     Refused(String),
+    LoginNeeded(Box<LoginInfo>),
 }
 
 pub(crate) struct State {
@@ -62,6 +67,11 @@ pub(crate) struct State {
     pub id: DocumentId,
     connection: Connection,
     failure: Option<String>,
+    access: Access,
+    /// Who made the changes that have not been sent, if it is known
+    person: String,
+    /// Connect again, although there is a connection
+    is_outdated: bool,
     pub subscribers: Subscribers,
     pub notice: Option<Notice>,
 }
@@ -80,6 +90,7 @@ impl State {
     pub fn status(&self) -> ServerStatus {
         match (&self.connection, &self.failure) {
             (Connection::Refused(reason), _) => ServerStatus::Failed(reason.clone()),
+            (Connection::LoginNeeded(login), _) => ServerStatus::LoginNeeded(login.clone()),
             (_, Some(reason)) => ServerStatus::Failed(reason.clone()),
             (Connection::Lost(reason), _) => ServerStatus::Offline(reason.clone()),
             (Connection::Trying, _) => ServerStatus::Opening,
@@ -95,8 +106,25 @@ impl State {
             url: url.to_string(),
             session: self.client.session(),
             connections: self.client.connections(),
+            person: self.person.clone(),
             drafts: self.replica().drafts().cloned().collect(),
         }
+    }
+
+    /// Use a token for the next connection. Fails if there are changes of somebody else.
+    fn use_token(&mut self, token: &Token) -> Result<(), String> {
+        if !token.person.is_empty() && token.person != self.person {
+            if !self.person.is_empty() && self.replica().drafts().len() > 0 {
+                return Err(
+                    "somebody else changed this document here, and that has not been sent yet. They have to \
+                     log in again first"
+                        .to_string(),
+                );
+            }
+            self.person = token.person.clone();
+        }
+        self.client.set_token(&token.text);
+        Ok(())
     }
 
     /// Pass on what happened. Returns whether anything did.
@@ -134,8 +162,9 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    pub fn open(url: DocumentUrl, token: &str, folder: Option<&Path>) -> Result<Remote, Error> {
-        let mut client = Client::new(NAME, token, Uuid::new_v4());
+    pub fn open(url: DocumentUrl, access: Access, folder: Option<&Path>) -> Result<Remote, Error> {
+        let mut client = Client::new(NAME, "", Uuid::new_v4());
+        let mut person = String::new();
         let mut replica = Replica::new(Uuid::new_v4());
         let mut cache = None;
         let mut notice = None;
@@ -145,7 +174,8 @@ impl Remote {
                     let mut drafts = vec![];
                     if let Some(pending) = stored.pending {
                         let session = pending.session;
-                        client = Client::resume(NAME, token, session, pending.connections);
+                        client = Client::resume(NAME, "", session, pending.connections);
+                        person = pending.person;
                         drafts = pending.drafts;
                     }
                     replica = Replica::resume(Uuid::new_v4(), stored.document, drafts);
@@ -165,6 +195,9 @@ impl Remote {
             id,
             connection: Connection::Trying,
             failure: None,
+            access,
+            person,
+            is_outdated: false,
             subscribers: Subscribers::default(),
             notice,
         };
@@ -237,7 +270,17 @@ impl Remote {
 
     /// Use another token from the next connection on
     pub fn set_token(&self, token: &str) {
-        lock(&self.shared.state).client.set_token(token);
+        lock(&self.shared.state).access.fixed = token.to_string();
+    }
+
+    /// Connect again with another token
+    pub fn tokens_changed(&self) {
+        {
+            let mut state = lock(&self.shared.state);
+            state.is_outdated = true;
+            state.connection = Connection::Trying;
+        }
+        self.retry();
     }
 
     pub fn retry(&self) {
@@ -269,6 +312,7 @@ impl Remote {
             ServerStatus::Offline(reason) | ServerStatus::Failed(reason) => {
                 Err(Error::Server(reason))
             }
+            ServerStatus::LoginNeeded(login) => Err(Error::LoginNeeded(login)),
             _ if result.timed_out() => Err(Error::Server("the server doesn't answer".into())),
             _ => Ok(()),
         }
@@ -292,6 +336,8 @@ impl Drop for Remote {
 enum End {
     Lost(String),
     Refused(String),
+    /// The token is missing or not accepted any more
+    LoginNeeded(Box<LoginInfo>),
     /// Connect again at once
     Again,
 }
@@ -342,22 +388,49 @@ impl Worker {
 
     async fn stay_connected(&mut self) {
         let mut delay = FIRST_DELAY;
+        // A token that has just expired is replaced without asking anyone
+        let mut refused = None;
         loop {
-            let end = match timeout(PATIENCE, transport::connect(&self.shared.url)).await {
-                Ok(Ok((reader, writer))) => {
-                    let (end, was_live) = self.follow(reader, writer).await;
-                    if was_live {
-                        delay = FIRST_DELAY;
-                    }
-                    end
-                }
-                Ok(Err(e)) => End::Lost(e.to_string()),
-                Err(_) => End::Lost("the server doesn't answer".to_string()),
+            let access = {
+                let mut state = lock(&self.shared.state);
+                state.is_outdated = false;
+                state.access.clone()
             };
+            let was_refused = refused.is_some();
+            let token = access.token(&self.shared.url, refused.take()).await;
+            let mut end = match token {
+                Ok(token) => {
+                    let result = lock(&self.shared.state).use_token(&token);
+                    match result {
+                        Ok(()) => {
+                            let (end, was_live) = self.connect().await;
+                            if was_live {
+                                delay = FIRST_DELAY;
+                            }
+                            let is_new = was_live || !was_refused;
+                            if matches!(end, End::LoginNeeded(_))
+                                && is_new
+                                && !token.text.is_empty()
+                            {
+                                refused = Some(token.text);
+                            }
+                            end
+                        }
+                        Err(reason) => End::Refused(reason),
+                    }
+                }
+                Err(reason) => End::Lost(reason),
+            };
+            let is_outdated = lock(&self.shared.state).is_outdated;
+            if is_outdated || (refused.is_some() && access.fixed.is_empty()) {
+                end = End::Again;
+            } else {
+                refused = None;
+            }
             let retry_at = match end {
                 End::Again => Some(Instant::now()),
                 End::Lost(_) => Some(Instant::now() + delay),
-                End::Refused(_) => None,
+                End::Refused(_) | End::LoginNeeded(_) => None,
             };
             self.change(|state| {
                 state.client.disconnected();
@@ -366,6 +439,7 @@ impl Worker {
                     End::Again => Connection::Trying,
                     End::Lost(reason) => Connection::Lost(reason),
                     End::Refused(reason) => Connection::Refused(reason),
+                    End::LoginNeeded(login) => Connection::LoginNeeded(login),
                 };
             });
             self.wait_to_retry(retry_at).await;
@@ -375,6 +449,15 @@ impl Worker {
             delay = (delay * 2)
                 .min(LAST_DELAY)
                 .mul_f64(0.75 + f64::from(random) / 1024.0);
+        }
+    }
+
+    /// Also returns whether the document could be opened
+    async fn connect(&mut self) -> (End, bool) {
+        match timeout(PATIENCE, transport::connect(&self.shared.url)).await {
+            Ok(Ok((reader, writer))) => self.follow(reader, writer).await,
+            Ok(Err(e)) => (End::Lost(e.to_string()), false),
+            Err(_) => (End::Lost("the server doesn't answer".to_string()), false),
         }
     }
 
@@ -430,6 +513,10 @@ impl Worker {
                 }
             }
             was_live |= lock(&self.shared.state).status() == ServerStatus::Live;
+            if lock(&self.shared.state).is_outdated {
+                writer.close().await;
+                return (End::Again, was_live);
+            }
             self.plan_saving();
             let time_to_save = self.next_save();
             let deadline = match asked {
@@ -489,7 +576,11 @@ impl Worker {
             Err(client::ConnectionError::Refused(e)) => Some(match e.code {
                 ErrorCode::Replaced => End::Again,
                 // Trying again would not change anything
-                ErrorCode::Token | ErrorCode::Version { .. } | ErrorCode::Malformed => {
+                ErrorCode::Token => match e.login {
+                    Some(login) => End::LoginNeeded(login),
+                    None => End::Refused(e.text),
+                },
+                ErrorCode::NotAllowed | ErrorCode::Version { .. } | ErrorCode::Malformed => {
                     End::Refused(e.text)
                 }
                 _ => End::Lost(e.text),
@@ -557,45 +648,90 @@ impl Worker {
     }
 }
 
+fn server_error(e: impl ToString) -> Error {
+    Error::Server(e.to_string())
+}
+
+fn refused(e: RemoteError) -> Error {
+    match e.login {
+        Some(login) => Error::LoginNeeded(login),
+        None => Error::Server(e.text),
+    }
+}
+
+/// A connection for one request
+struct Session {
+    client: Client,
+    reader: Reader,
+    writer: Writer,
+}
+
+impl Session {
+    async fn open(url: &DocumentUrl, access: &Access) -> Result<Session, Error> {
+        let token = access.token(url, None).await.map_err(server_error)?;
+        match Session::with_token(url, &token).await {
+            // It may have expired
+            Err(Error::LoginNeeded(_)) if !token.text.is_empty() && access.fixed.is_empty() => {
+                let token = access.token(url, Some(token.text)).await;
+                Session::with_token(url, &token.map_err(server_error)?).await
+            }
+            result => result,
+        }
+    }
+
+    async fn with_token(url: &DocumentUrl, token: &Token) -> Result<Session, Error> {
+        let connection = timeout(PATIENCE, transport::connect(url)).await;
+        let connection = connection.map_err(|_| server_error("the server doesn't answer"))?;
+        let (reader, writer) = connection.map_err(server_error)?;
+        let mut client = Client::new(NAME, &token.text, Uuid::new_v4());
+        client.connected();
+        let mut session = Session {
+            client,
+            reader,
+            writer,
+        };
+        while !matches!(session.next_event().await?, client::Event::Connected) {}
+        Ok(session)
+    }
+
+    async fn next_event(&mut self) -> Result<client::Event, Error> {
+        loop {
+            while let Some(message) = self.client.next_message() {
+                self.writer.send(message).await.map_err(server_error)?;
+            }
+            if let Some(event) = self.client.next_event() {
+                return Ok(event);
+            }
+            let received = timeout(SILENCE, self.reader.receive()).await;
+            let received = received.map_err(|_| server_error("the server doesn't answer"))?;
+            match received.map_err(server_error)? {
+                None => return Err(server_error("the server closed the connection")),
+                Some(Received::Ping) => {}
+                Some(Received::Message(message)) => {
+                    self.client.receive(&message).map_err(|e| match e {
+                        client::ConnectionError::Refused(e) => refused(e),
+                        e => server_error(e),
+                    })?;
+                }
+            }
+        }
+    }
+}
+
 /// Connect, do one thing, and return the result
 async fn request<R>(
     url: DocumentUrl,
-    token: String,
+    access: Access,
     start: impl FnOnce(&mut Client) -> Result<(), Error>,
     mut finish: impl FnMut(client::Event) -> Option<Result<R, Error>>,
 ) -> Result<R, Error> {
-    let server = |e: &dyn ToString| Error::Server(e.to_string());
-    let mut client = Client::new(NAME, &token, Uuid::new_v4());
-    let connection = timeout(PATIENCE, transport::connect(&url)).await;
-    let connection = connection.map_err(|_| server(&"the server doesn't answer"))?;
-    let (mut reader, mut writer) = connection.map_err(|e| server(&e))?;
-    client.connected();
-    let mut start = Some(start);
+    let mut session = Session::open(&url, &access).await?;
+    start(&mut session.client)?;
     loop {
-        while let Some(message) = client.next_message() {
-            writer.send(message).await.map_err(|e| server(&e))?;
-        }
-        let received = timeout(SILENCE, reader.receive()).await;
-        let received = received.map_err(|_| server(&"the server doesn't answer"))?;
-        match received.map_err(|e| server(&e))? {
-            None => return Err(server(&"the server closed the connection")),
-            Some(Received::Ping) => {}
-            Some(Received::Message(message)) => {
-                client.receive(&message).map_err(|e| match e {
-                    client::ConnectionError::Refused(e) => server(&e.text),
-                    e => server(&e),
-                })?;
-            }
-        }
-        while let Some(event) = client.next_event() {
-            if matches!(event, client::Event::Connected)
-                && let Some(start) = start.take()
-            {
-                start(&mut client)?;
-            } else if let Some(result) = finish(event) {
-                writer.close().await;
-                return result;
-            }
+        let event = session.next_event().await?;
+        if let Some(result) = finish(event) {
+            session.writer.close().await;
+            return result;
         }
     }
 }
@@ -613,13 +749,13 @@ pub(crate) fn block_on<R: Send>(
     result.map_err(|_| Error::Server("the request failed because of a bug".to_string()))?
 }
 
-pub(crate) async fn list(url: DocumentUrl, token: String) -> Result<Vec<Entry>, Error> {
+pub(crate) async fn list(url: DocumentUrl, access: Access) -> Result<Vec<Entry>, Error> {
     let path = url.path.trim_matches('/').to_string();
     let start = move |client: &mut Client| {
         client.list(&path);
         Ok(())
     };
-    request(url, token, start, |event| match event {
+    request(url, access, start, |event| match event {
         client::Event::Listing { result, .. } => Some(result.map_err(|e| Error::Server(e.text))),
         _ => None,
     })
@@ -628,7 +764,7 @@ pub(crate) async fn list(url: DocumentUrl, token: String) -> Result<Vec<Entry>, 
 
 pub(crate) async fn upload(
     url: DocumentUrl,
-    token: String,
+    access: Access,
     mut document: Document,
 ) -> Result<(), Error> {
     let path = url.path.clone();
@@ -636,7 +772,7 @@ pub(crate) async fn upload(
         client.create(&path, &mut document)?;
         Ok(())
     };
-    request(url, token, start, |event| match event {
+    request(url, access, start, |event| match event {
         client::Event::Created { result, .. } => Some(result.map_err(|e| match e.code {
             ErrorCode::AlreadyExists => {
                 Error::Server("there is already another document with this name".to_string())

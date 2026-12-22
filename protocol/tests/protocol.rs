@@ -781,7 +781,7 @@ fn messages_can_be_read_again() {
         ServerMessage::Error(RemoteError {
             code: ErrorCode::Token,
             text: text(),
-            login: Some(login()),
+            login: Some(Box::new(login())),
         }),
         ServerMessage::Error(RemoteError::new(ErrorCode::NotAllowed, text())),
         ServerMessage::Error(RemoteError::new(ErrorCode::Other(1000), text())),
@@ -1006,7 +1006,10 @@ fn logins() {
     // An empty token is what everyone has who doesn't know where to log in
     let connection = server.connect();
     let e = refusal(&server.receive(connection, &connect(1, "").encode(1)));
-    assert_eq!((e.code, e.login), (ErrorCode::Token, Some(login())));
+    assert_eq!(
+        (e.code, e.login),
+        (ErrorCode::Token, Some(Box::new(login())))
+    );
 
     // The shared token works next to the login
     let mut shared = new("secret");
@@ -1043,7 +1046,10 @@ fn logins() {
     let e = refusal(&server.checked(other, Ok(person("b"))));
     assert_eq!(e.code, ErrorCode::TryLater);
     let e = refusal(&server.expire(first));
-    assert_eq!((e.code, e.login), (ErrorCode::Token, Some(login())));
+    assert_eq!(
+        (e.code, e.login),
+        (ErrorCode::Token, Some(Box::new(login())))
+    );
     assert_eq!(server.expire(first), []);
     let other = start(&mut server, "b");
     assert_eq!(server.checked(other, Ok(person("b"))).len(), 1);

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const MAGIC: &[u8; 8] = b"bincpend";
-const VERSION: u64 = 1;
+/// Version 1 had no person
+const VERSION: u64 = 2;
 const HASH_SIZE: usize = 32;
 
 /// The changes that the server doesn't have yet, and what the client has to remember about its connections
@@ -21,6 +22,8 @@ pub(crate) struct Pending {
     pub url: String,
     pub session: Uuid,
     pub connections: u64,
+    /// Who made the changes, see `Token::person`
+    pub person: String,
     pub drafts: Vec<Draft>,
 }
 
@@ -33,6 +36,7 @@ impl Pending {
             w.write_str(&self.url)?;
             w.write_bytes(self.session.as_bytes())?;
             w.write_varint(self.connections)?;
+            w.write_str(&self.person)?;
             w.write_length(self.drafts.len())?;
             for draft in &self.drafts {
                 w.write_bytes(&draft.encode())?;
@@ -59,12 +63,17 @@ impl Pending {
         let r = &mut contents
             .strip_prefix(MAGIC)
             .ok_or(invalid("another file"))?;
-        if r.read_varint()? != VERSION {
+        let version = r.read_varint()?;
+        if !(1..=VERSION).contains(&version) {
             return Err(invalid("from another version"));
         }
         let url = r.read_string()?;
         let session = Uuid::from_slice(&r.read_bytes()?).map_err(io::Error::other)?;
         let connections = r.read_varint()?;
+        let person = match version {
+            1 => String::new(),
+            _ => r.read_string()?,
+        };
         let mut drafts = vec![];
         for _ in 0..r.read_length()? {
             let transaction = r.read_bytes()?;
@@ -78,6 +87,7 @@ impl Pending {
             url,
             session,
             connections,
+            person,
             drafts,
         })
     }
@@ -217,12 +227,22 @@ mod tests {
             url: "binc://host/a".to_string(),
             session: Uuid::from_u128(2),
             connections: 3,
+            person: "id".to_string(),
             drafts: replica.drafts().cloned().collect(),
         };
         let bytes = pending.encode();
         let decoded = Pending::decode(&bytes).unwrap();
         assert_eq!(decoded.encode(), bytes);
-        assert_eq!(decoded.connections, 3);
+        assert_eq!((decoded.connections, decoded.person.as_str()), (3, "id"));
+
+        // The version before had no person
+        let mut old = bytes[..bytes.len() - HASH_SIZE].to_vec();
+        old[MAGIC.len()] = 1;
+        let position = old.windows(3).position(|w| w == b"\x02id").unwrap();
+        old.drain(position..position + 3);
+        old.extend(Sha256::digest(&old));
+        let old = Pending::decode(&old).unwrap();
+        assert_eq!((old.person.as_str(), old.drafts.len()), ("", 2));
 
         let mut resumed = Replica::resume(Uuid::from_u128(4), Document::default(), decoded.drafts);
         let names = |r: &Replica| format!("{:?}", r.nodes().nodes().collect::<Vec<_>>());

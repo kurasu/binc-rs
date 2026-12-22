@@ -103,6 +103,21 @@ impl DocumentUrl {
         })
     }
 
+    /// The address of the server, without a document
+    pub fn server(&self) -> DocumentUrl {
+        DocumentUrl {
+            path: String::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether nobody can read what is sent there, because it is encrypted or stays on this computer
+    pub fn is_private(&self) -> bool {
+        let local = ["localhost", "127.0.0.1", "[::1]"];
+        self.transport == Transport::SecureWebSocket
+            || local.iter().any(|h| h.eq_ignore_ascii_case(&self.host))
+    }
+
     /// The address to connect to, unless the transport is TCP
     pub fn websocket_url(&self) -> Option<String> {
         let scheme = match self.transport {

@@ -95,7 +95,7 @@ pub struct RemoteError {
     pub code: ErrorCode,
     pub text: String,
     /// Only with `ErrorCode::Token`, if the server has a login
-    pub login: Option<LoginInfo>,
+    pub login: Option<Box<LoginInfo>>,
 }
 
 impl RemoteError {
@@ -562,12 +562,12 @@ impl ServerMessage {
                 };
                 let has_login = code == ErrorCode::Token && !r.is_empty() && r.read_bool()?;
                 let login = match has_login {
-                    true => Some(LoginInfo {
+                    true => Some(Box::new(LoginInfo {
                         issuer: r.read_string()?,
                         client_id: r.read_string()?,
                         scopes: r.read_string()?,
                         audience: r.read_string()?,
-                    }),
+                    })),
                     false => None,
                 };
                 ServerMessage::Error(RemoteError { code, text, login })

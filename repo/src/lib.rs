@@ -33,14 +33,16 @@ mod remote;
 #[cfg(target_arch = "wasm32")]
 mod time;
 mod timeline;
+mod tokens;
 mod view;
 
-pub use binc_protocol::message::{Entry, Presence};
+pub use binc_protocol::message::{Entry, LoginInfo, Presence};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Location, Repo};
 pub use remote::ServerStatus;
 pub use timeline::{LogEntry, Timeline};
+pub use tokens::{Token, TokenFuture, Tokens};
 pub use view::View;
 
 use binc::error::Problem;
@@ -63,6 +65,8 @@ pub enum Error {
     Address(String),
     /// What the server said, or why there is no connection
     Server(String),
+    /// The server only lets people in who have logged in here
+    LoginNeeded(Box<LoginInfo>),
     /// The document has not been received from the server yet, so it can't be edited or copied
     NotReceived,
 }
@@ -79,6 +83,7 @@ impl Display for Error {
                 "another program has changed the file, so saving would lose those changes"
             ),
             Error::Address(text) | Error::Server(text) => write!(f, "{text}"),
+            Error::LoginNeeded(_) => write!(f, "you have to log in to use this server"),
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")
             }

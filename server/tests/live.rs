@@ -428,7 +428,7 @@ fn bad_clients_only_hurt_themselves() {
         answer
     };
     // A message that is much too large, one of zeros, and the wrong first one
-    assert_eq!(answer(&[0xf0, 0xff, 0xff, 0xff, 0xff]), []);
+    assert_eq!(answer(&[0xf0, 0xff, 0xff, 0xff, 0xff]), Vec::<u8>::new());
     assert!(!answer(&[4, 0, 0, 0, 0]).is_empty());
     let list = ClientMessage::List {
         path: String::new(),

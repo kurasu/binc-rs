@@ -7,25 +7,30 @@
 // The error is that of tungstenite
 #![allow(clippy::result_large_err)]
 
+mod login;
 mod storage;
 
+pub use login::LoginConfig;
 pub use storage::FileStorage;
 
-use binc_protocol::server::{Action, ConnectionId, Server};
+use binc_protocol::message::RemoteError;
+use binc_protocol::server::{Action, ConnectionId, Person, Server};
 use binc_protocol::transport::{
     self, PING_INTERVAL, Reader, Received, SILENCE, Writer, websocket_config,
 };
 use binc_protocol::url::WEBSOCKET_PROTOCOL;
+use login::Login;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::accept_hdr_async_with_config;
@@ -43,8 +48,10 @@ pub struct Config {
     /// The address for plain TCP connections, if they are wanted
     pub tcp_address: Option<SocketAddr>,
     pub name: String,
-    /// What clients need to know to be let in. If it is empty, everyone is.
+    /// What clients need to know to be let in. If it is empty, everyone is, unless there is a login.
     pub token: String,
+    /// Let people in who have an account somewhere else
+    pub login: Option<LoginConfig>,
     /// The size of the largest message from a client, and so of the largest file that can be uploaded
     pub max_message: usize,
     pub max_connections: usize,
@@ -61,6 +68,7 @@ impl Config {
             tcp_address: None,
             name: concat!("binc-server ", env!("CARGO_PKG_VERSION")).to_string(),
             token: String::new(),
+            login: None,
             max_message: 16 << 20,
             max_connections: 1000,
             origins: vec![],
@@ -82,6 +90,10 @@ enum Input {
     Connect(Outbox, oneshot::Sender<ConnectionId>),
     Message(ConnectionId, Vec<u8>),
     Disconnect(ConnectionId),
+    /// Whose token it is
+    Checked(ConnectionId, Result<Person, RemoteError>),
+    /// The token is not valid any more
+    Expired(ConnectionId),
 }
 
 /// Messages to a client. The connection is closed after sending them when this is dropped.
@@ -91,9 +103,55 @@ struct Outbox {
     queued: Arc<AtomicUsize>,
     /// Tells to close the connection at once
     abort: Arc<Notify>,
+    /// Checks the token, and tells when it expires
+    check: Option<AbortHandle>,
 }
 
-fn run_engine(mut server: Server<FileStorage>, mut inputs: mpsc::Receiver<Input>) {
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        if let Some(check) = &self.check {
+            check.abort();
+        }
+    }
+}
+
+/// Checks tokens in the background, so that the engine never waits for the provider
+struct Checker {
+    login: Arc<Login>,
+    runtime: Handle,
+    /// The engine ends when nobody else can send anything
+    inputs: mpsc::WeakSender<Input>,
+}
+
+impl Checker {
+    fn start(&self, id: ConnectionId, token: String) -> AbortHandle {
+        let (login, inputs) = (self.login.clone(), self.inputs.clone());
+        let send = async move |input| {
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(input).await;
+            }
+        };
+        let check = async move {
+            let (person, expiry) = match login.check(&token).await {
+                Ok(result) => result,
+                Err(e) => return send(Input::Checked(id, Err(e))).await,
+            };
+            send(Input::Checked(id, Ok(person))).await;
+            // The clock may be changed, and doesn't go on while the computer sleeps
+            while let Ok(left) = expiry.duration_since(SystemTime::now()) {
+                tokio::time::sleep(left.min(Duration::from_secs(60))).await;
+            }
+            send(Input::Expired(id)).await;
+        };
+        self.runtime.spawn(check).abort_handle()
+    }
+}
+
+fn run_engine(
+    mut server: Server<FileStorage>,
+    mut inputs: mpsc::Receiver<Input>,
+    checker: Option<Checker>,
+) {
     let mut outboxes: HashMap<ConnectionId, Outbox> = HashMap::new();
     while let Some(input) = inputs.blocking_recv() {
         let actions = match input {
@@ -112,6 +170,8 @@ fn run_engine(mut server: Server<FileStorage>, mut inputs: mpsc::Receiver<Input>
                 outboxes.remove(&id);
                 server.disconnect(id)
             }
+            Input::Checked(id, result) => server.checked(id, result),
+            Input::Expired(id) => server.expire(id),
         };
 
         // How far each client was behind before. One answer can be larger than the limit.
@@ -120,6 +180,11 @@ fn run_engine(mut server: Server<FileStorage>, mut inputs: mpsc::Receiver<Input>
         while let Some(action) = actions.pop_front() {
             match action {
                 Action::Close(id) => _ = outboxes.remove(&id),
+                Action::Check(id, token) => {
+                    if let (Some(checker), Some(outbox)) = (&checker, outboxes.get_mut(&id)) {
+                        outbox.check = Some(checker.start(id, token));
+                    }
+                }
                 Action::Send(id, message) => {
                     let Some(outbox) = outboxes.get(&id) else {
                         continue;
@@ -156,7 +221,8 @@ fn is_allowed(origin: &str, config: &Config) -> bool {
         let host = uri.as_ref().and_then(Uri::host);
         host.is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "[::1]"))
     };
-    !config.token.is_empty() || config.origins.iter().any(|o| o == origin) || is_local()
+    let needs_token = !config.token.is_empty() || config.login.is_some();
+    needs_token || config.origins.iter().any(|o| o == origin) || is_local()
 }
 
 impl Shared {
@@ -211,6 +277,7 @@ impl Shared {
             sender,
             queued: queued.clone(),
             abort: abort.clone(),
+            check: None,
         };
         let (reply, id) = oneshot::channel();
         let stopped = || io::Error::other("the server has stopped");
@@ -319,7 +386,11 @@ pub struct Running {
 /// at any time.
 pub fn start(config: Config) -> io::Result<Running> {
     let storage = FileStorage::new(&config.directory)?;
-    let server = Server::new(storage, &config.name, &config.token, config.max_message);
+    let mut server = Server::new(storage, &config.name, &config.token, config.max_message);
+    let login = config.login.clone().map(Login::new).transpose()?;
+    if let Some(login) = &login {
+        server = server.with_login(login.info());
+    }
     let runtime = Runtime::new()?;
     let listener = runtime.block_on(TcpListener::bind(config.address))?;
     let address = listener.local_addr()?;
@@ -331,9 +402,14 @@ pub fn start(config: Config) -> io::Result<Running> {
     let tcp_address = tcp_address.transpose()?;
 
     let (inputs, receiver) = mpsc::channel(QUEUE_LENGTH);
+    let checker = login.map(|login| Checker {
+        login: Arc::new(login),
+        runtime: runtime.handle().clone(),
+        inputs: inputs.downgrade(),
+    });
     let engine = std::thread::Builder::new()
         .name("engine".to_string())
-        .spawn(move || run_engine(server, receiver))?;
+        .spawn(move || run_engine(server, receiver, checker))?;
     let shared = Arc::new(Shared {
         connections: Arc::new(Semaphore::new(config.max_connections)),
         config,

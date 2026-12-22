@@ -3,7 +3,9 @@ members = [
     "binc",
     "cli",
     "conformance",
+    "fake-provider",
     "gui",
+    "login",
     "protocol",
     "repo",
     "server"

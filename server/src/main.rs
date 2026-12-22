@@ -1,7 +1,8 @@
-use binc_server::{Config, start};
+use binc_server::{Config, LoginConfig, start};
 use clap::Parser;
+use serde::Deserialize;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Let any number of clients edit the binc documents in a directory at the same time
@@ -23,6 +24,10 @@ struct Arguments {
     #[arg(long, env = "BINC_TOKEN", hide_env_values = true, default_value = "")]
     token: String,
 
+    /// A file with settings, such as the login, see docs/login.md
+    #[arg(long)]
+    config: Option<PathBuf>,
+
     /// Let everyone in who can reach the server, even from other computers
     #[arg(long)]
     allow_everyone: bool,
@@ -39,14 +44,40 @@ struct Arguments {
     max_connections: usize,
 }
 
+/// The file for `--config`
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    login: Option<LoginConfig>,
+}
+
+fn read_settings(path: &Path) -> Result<Settings, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
+    let settings = text.and_then(|t| toml::from_str(&t).map_err(|e| e.to_string()));
+    settings.map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let arguments = Arguments::parse();
     let mut addresses = [Some(arguments.listen), arguments.listen_tcp].into_iter();
     let is_public = addresses.any(|a| a.is_some_and(|a| !a.ip().is_loopback()));
-    if is_public && arguments.token.is_empty() && !arguments.allow_everyone {
+    let settings = match arguments.config.as_deref().map(read_settings).transpose() {
+        Ok(settings) => settings.unwrap_or_default(),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let is_open = arguments.token.is_empty() && settings.login.is_none();
+    if settings.login.is_some() && arguments.allow_everyone {
+        eprintln!("Error: --allow-everyone doesn't go together with a login");
+        return ExitCode::FAILURE;
+    }
+    if is_public && is_open && !arguments.allow_everyone {
         eprintln!(
-            "Error: other computers can reach this address, so set BINC_TOKEN, or use --allow-everyone"
+            "Error: other computers can reach this address, so set BINC_TOKEN, use --config with a login, or \
+             use --allow-everyone"
         );
         return ExitCode::FAILURE;
     }
@@ -54,6 +85,7 @@ fn main() -> ExitCode {
     let mut config = Config::new(arguments.directory, arguments.listen);
     config.tcp_address = arguments.listen_tcp;
     config.token = arguments.token;
+    config.login = settings.login;
     config.origins = arguments.origins;
     config.max_message = arguments.max_message << 20;
     config.max_connections = arguments.max_connections;

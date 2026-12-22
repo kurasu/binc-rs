@@ -11,7 +11,9 @@ use crate::{Error, Event, Notice};
 use binc::document::Document;
 use binc::replica::{Replica, Unconfirmed};
 use binc_protocol::client::{self, Client, DocumentId, Status};
-use binc_protocol::message::{Entry, ErrorCode, LoginInfo, Presence, RemoteError};
+#[cfg(target_arch = "wasm32")]
+use binc_protocol::message::{Details, Entry};
+use binc_protocol::message::{ErrorCode, LoginInfo, Presence, RemoteError};
 use binc_protocol::transport::{self, Reader, Received, SILENCE, Writer};
 use binc_protocol::url::DocumentUrl;
 use std::io;
@@ -659,7 +661,7 @@ impl Worker {
     }
 }
 
-fn server_error(e: impl ToString) -> Error {
+pub(crate) fn server_error(e: impl ToString) -> Error {
     Error::Server(e.to_string())
 }
 
@@ -670,15 +672,15 @@ fn refused(e: RemoteError) -> Error {
     }
 }
 
-/// A connection for one request
-struct Session {
-    client: Client,
+/// A connection for requests, without documents
+pub(crate) struct Session {
+    pub client: Client,
     reader: Reader,
-    writer: Writer,
+    pub writer: Writer,
 }
 
 impl Session {
-    async fn open(url: &DocumentUrl, access: &Access) -> Result<Session, Error> {
+    pub async fn open(url: &DocumentUrl, access: &Access) -> Result<Session, Error> {
         let token = access.token(url, None).await.map_err(server_error)?;
         match Session::with_token(url, &token).await {
             // It may have expired
@@ -707,23 +709,35 @@ impl Session {
 
     async fn next_event(&mut self) -> Result<client::Event, Error> {
         loop {
-            while let Some(message) = self.client.next_message() {
-                self.writer.send(message).await.map_err(server_error)?;
-            }
+            self.send().await?;
             if let Some(event) = self.client.next_event() {
                 return Ok(event);
             }
-            let received = timeout(SILENCE, self.reader.receive()).await;
-            let received = received.map_err(|_| server_error("the server doesn't answer"))?;
-            match received.map_err(server_error)? {
-                None => return Err(server_error("the server closed the connection")),
-                Some(Received::Ping) => {}
-                Some(Received::Message(message)) => {
-                    self.client.receive(&message).map_err(|e| match e {
-                        client::ConnectionError::Refused(e) => refused(e),
-                        e => server_error(e),
-                    })?;
-                }
+            let received = timeout(SILENCE, self.receive()).await;
+            received.map_err(|_| server_error("the server doesn't answer"))??;
+        }
+    }
+
+    /// Send everything that the client has to say
+    pub async fn send(&mut self) -> Result<(), Error> {
+        while let Some(message) = self.client.next_message() {
+            let sent = timeout(PATIENCE, self.writer.send(message)).await;
+            let sent = sent.map_err(|_| server_error("the connection is stuck"))?;
+            sent.map_err(server_error)?;
+        }
+        Ok(())
+    }
+
+    /// Wait for one message. Nothing is lost if this is dropped before it is done.
+    pub async fn receive(&mut self) -> Result<(), Error> {
+        match self.reader.receive().await.map_err(server_error)? {
+            None => Err(server_error("the server closed the connection")),
+            Some(Received::Ping) => Ok(()),
+            Some(Received::Message(message)) => {
+                self.client.receive(&message).map_err(|e| match e {
+                    client::ConnectionError::Refused(e) => refused(e),
+                    e => server_error(e),
+                })
             }
         }
     }
@@ -760,10 +774,12 @@ pub(crate) fn block_on<R: Send>(
     result.map_err(|_| Error::Server("the request failed because of a bug".to_string()))?
 }
 
+/// What is in a directory. Other programs have `Lists`.
+#[cfg(target_arch = "wasm32")]
 pub(crate) async fn list(url: DocumentUrl, access: Access) -> Result<Vec<Entry>, Error> {
     let path = url.path.trim_matches('/').to_string();
     let start = move |client: &mut Client| {
-        client.list(&path);
+        client.list(&path, Details::NONE);
         Ok(())
     };
     request(url, access, start, |event| match event {

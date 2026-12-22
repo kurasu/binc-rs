@@ -22,7 +22,7 @@ use binc_protocol::message::{
     ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage,
 };
-use binc_protocol::server::{Action, ConnectionId, Person, Server, Storage};
+use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -132,8 +132,8 @@ impl Disk {
 }
 
 impl Storage for Disk {
-    fn list(&mut self, _: &str) -> io::Result<Vec<Entry>> {
-        Ok(vec![])
+    fn list(&mut self, _: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        Some(Ok(vec![]))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {

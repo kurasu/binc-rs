@@ -1,7 +1,7 @@
 # SP15: Lists that say what is in them
 
 Status: **accepted** by the spec owner on 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: none. Two optional fields
-in the [live sync protocol](live-sync-protocol.md), without a new version of it. Not implemented yet.
+in the [live sync protocol](live-sync-protocol.md), without a new version of it. Implemented in `binc-server` and `binc-repo`.
 
 ## Problem
 
@@ -93,10 +93,16 @@ Each file can be done by another core.
 - Lists in parts, for directories with very many files. 10,000 entries with all details are roughly 1 MB.
 - Deleting, renaming, and making directories.
 
-## In binc-rs, later
+## In binc-rs
 
-`Entry` gets the details as `Option`s, and `Repo::list` a way to ask for them. For local directories, the same function can find the same details, so
-programs show both in the same way. The new [command line](../cli.md) is the first that needs it.
+`Entry` has the details as `Option`s, and `Repo::list_with` asks for them. For local directories, the same function finds the same details, so
+programs show both in the same way. `Summary` in `binc` goes through the operations, and `Summaries` remembers the results. The new
+[command line](../cli.md) is the first that uses it.
+
+`binc-server` makes at most 8 lists at a time in the background. If there are more, it makes them itself, so clients that ask for many have to wait, but
+then so does everybody else.
+
+The id is left out if `binc.id` isn't a UUID, and the type if it has more than about 2000 bytes.
 
 ## Example
 

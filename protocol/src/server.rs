@@ -1,7 +1,7 @@
 //! The server's side of the protocol
 
 use crate::message::{
-    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
+    ClientMessage, Details, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage, choose_version,
 };
 use binc::alias::{AliasMap, Origin};
@@ -23,8 +23,9 @@ const CHUNK_SIZE: usize = 1 << 18;
 /// Where the documents are stored. Paths have been checked: they consist of names separated by `/`, and none
 /// of them is empty, `.` or `..`.
 pub trait Storage {
-    /// The contents of a directory. An empty path is the top.
-    fn list(&mut self, path: &str) -> io::Result<Vec<Entry>>;
+    /// The contents of a directory. If finding out takes long, this returns `None`, and the result goes to
+    /// `Server::listed` later. So a large directory doesn't stop everybody else.
+    fn list(&mut self, request: &ListRequest) -> Option<io::Result<Vec<Entry>>>;
     /// Make a new file. Fails with `AlreadyExists` if there is one. After a crash, the file must either be
     /// complete or not exist.
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
@@ -42,6 +43,29 @@ pub trait Storage {
 }
 
 pub type ConnectionId = u64;
+
+/// Somebody wants to know what is in a directory
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRequest {
+    /// An empty path is the top
+    pub path: String,
+    /// What the entries should have. Others that they have are not sent.
+    pub details: Details,
+    connection: ConnectionId,
+    request: u64,
+}
+
+impl ListRequest {
+    /// For using a `Storage` without a server
+    pub fn new(path: &str, details: Details) -> ListRequest {
+        ListRequest {
+            path: path.to_string(),
+            details,
+            connection: 0,
+            request: 0,
+        }
+    }
+}
 
 /// Something to do for a connection. The order matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,7 +469,23 @@ impl<S: Storage> Server<S> {
                 }
                 return;
             }
-            Some(ClientMessage::List { path }) => self.list(&path),
+            Some(ClientMessage::List { path, details }) => {
+                if !path.is_empty()
+                    && let Err(e) = check_path(&path)
+                {
+                    return self.send(connection, request, ServerMessage::Error(e));
+                }
+                let list = ListRequest {
+                    path,
+                    details: details.and(Details::ALL),
+                    connection,
+                    request,
+                };
+                if let Some(result) = self.storage.list(&list) {
+                    self.send_list(&list, result);
+                }
+                return;
+            }
             Some(ClientMessage::Create { path, operations }) => self.create(&path, &operations),
             Some(ClientMessage::Open {
                 path,
@@ -575,13 +615,24 @@ impl<S: Storage> Server<S> {
         true
     }
 
-    fn list(&mut self, path: &str) -> Result<ServerMessage, RemoteError> {
-        if !path.is_empty() {
-            check_path(path)?;
+    fn send_list(&mut self, list: &ListRequest, result: io::Result<Vec<Entry>>) {
+        let message = match result {
+            Ok(mut entries) => {
+                entries.sort();
+                let details = list.details;
+                ServerMessage::Listing { entries, details }
+            }
+            Err(e) => ServerMessage::Error(storage_error(e)),
+        };
+        self.send(list.connection, list.request, message);
+    }
+
+    /// The result of `Storage::list`, if that didn't return it at once
+    pub fn listed(&mut self, list: &ListRequest, result: io::Result<Vec<Entry>>) -> Vec<Action> {
+        if self.connections.contains_key(&list.connection) {
+            self.send_list(list, result);
         }
-        let mut entries = self.storage.list(path).map_err(storage_error)?;
-        entries.sort();
-        Ok(ServerMessage::Listing { entries })
+        std::mem::take(&mut self.actions)
     }
 
     fn create(&mut self, path: &str, operations: &[u8]) -> Result<ServerMessage, RemoteError> {

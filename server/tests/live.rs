@@ -4,7 +4,9 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
-use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo, ServerStatus};
+use binc_repo::{
+    Details, DocHandle, Entry, Error, Event, Kind, Location, Notice, Repo, ServerStatus,
+};
 use binc_server::{Config, start};
 use std::collections::BTreeSet;
 use std::fs;
@@ -187,6 +189,7 @@ fn edit_together() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "ä b.binc");
     assert_eq!(Repo::new().list(&server.url("")).unwrap().len(), 1);
+    assert_eq!(entries[0].file, None);
 
     // A copy is a document of its own
     let path = server.folder.join("copy.binc");
@@ -433,6 +436,7 @@ fn bad_clients_only_hurt_themselves() {
     assert!(!answer(&[4, 0, 0, 0, 0]).is_empty());
     let list = ClientMessage::List {
         path: String::new(),
+        details: Details::NONE,
     };
     let reply = answer(&binc_protocol::frame::encode(&list.encode(1)));
     let (_, message) = ServerMessage::decode(&reply[1..]).unwrap();
@@ -815,4 +819,70 @@ fn server_is_killed() {
             wait_until("the same document", || dump(doc.view().nodes()) == expected);
         }
     }
+}
+
+#[test]
+fn lists_with_details() {
+    let mut server = Server::new(&[]);
+    let folder = server.folder.join("server");
+    fs::create_dir(folder.join("folder")).unwrap();
+    fs::write(folder.join("text"), "12345").unwrap();
+    let doc = Repo::new().create();
+    doc.transact(|tx| tx.set_string(ROOT, "binc.type", "urn:x"))
+        .unwrap();
+    doc.upload(&server.url("a.binc")).unwrap();
+
+    let repo = Repo::new();
+    let list = |repo: &Repo, path: &str| -> Vec<Entry> {
+        let mut entries = repo.list_with(path, Details::ALL).unwrap();
+        entries.sort();
+        entries
+    };
+    let url = server.url("");
+    let entries = list(&repo, &url);
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a.binc", "folder", "text"]);
+    let Some(Kind::Document { id, document_type }) = &entries[0].kind else {
+        panic!("{entries:?}");
+    };
+    assert!(id.is_some());
+    assert_eq!(document_type.as_deref(), Some("urn:x"));
+    assert_eq!(entries[1].kind, Some(Kind::Unknown));
+    assert_eq!(entries[2].kind, Some(Kind::Other));
+    let file = entries[2].file.unwrap();
+    assert!(file.size == 5 && file.time > 1_700_000_000_000);
+    // It is the same for a folder here
+    assert_eq!(list(&repo, folder.to_str().unwrap()), entries);
+
+    // Somebody changes it, and it isn't remembered from before
+    let doc = open(&repo, &server.url("a.binc"));
+    doc.transact(|tx| tx.set_string(ROOT, "binc.type", "urn:other"))
+        .unwrap();
+    doc.wait(LIMIT).unwrap();
+    let Some(Kind::Document { document_type, .. }) = &list(&repo, &url)[0].kind else {
+        panic!("not a document");
+    };
+    assert_eq!(document_type.as_deref(), Some("urn:other"));
+
+    // Many at once, on the same connection
+    std::thread::scope(|scope| {
+        for i in 0..20 {
+            let (list, repo, url) = (&list, &repo, &url);
+            let folder = server.url("folder");
+            scope.spawn(move || match i % 2 {
+                0 => assert_eq!(list(repo, url).len(), 3),
+                _ => assert_eq!(list(repo, &folder), []),
+            });
+        }
+    });
+    let missing = repo.list_with(server.url("missing"), Details::ALL);
+    assert!(matches!(missing, Err(Error::Server(_))));
+    // The connection is lost, and there is a new one
+    server.kill();
+    assert!(repo.list(&url).is_err());
+    server.start();
+    assert_eq!(list(&repo, &url).len(), 3);
+    server.kill();
+    server.start();
+    assert_eq!(list(&repo, &url).len(), 3);
 }

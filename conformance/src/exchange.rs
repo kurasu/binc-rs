@@ -1,9 +1,10 @@
 //! Recorded messages between clients and a server. The format is described in `conformance/README.md`.
 
 use crate::{Result, parse_hex};
+use binc::summary::Summary;
 use binc_protocol::frame;
-use binc_protocol::message::{Entry, ServerMessage};
-use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use binc_protocol::message::{Entry, FileInfo, Kind, ServerMessage};
+use binc_protocol::server::{Action, ConnectionId, ListRequest, Server, Storage};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -62,8 +63,8 @@ impl Exchange {
 #[derive(Default)]
 struct Memory(Files);
 
-impl Storage for Memory {
-    fn list(&mut self, path: &str) -> io::Result<Vec<Entry>> {
+impl Memory {
+    fn entries(&self, path: &str) -> io::Result<Vec<Entry>> {
         let prefix = match path {
             "" => String::new(),
             path => format!("{path}/"),
@@ -79,8 +80,35 @@ impl Storage for Memory {
         }
         let entries = entries.into_iter();
         Ok(entries
-            .map(|(name, is_directory)| Entry { name, is_directory })
+            .map(|(name, is_directory)| {
+                let data = self.0.get(&format!("{prefix}{name}"));
+                Entry {
+                    name,
+                    is_directory,
+                    file: Some(FileInfo {
+                        size: data.map_or(0, |d| d.len() as u64),
+                        time: 0,
+                    }),
+                    kind: data.map(|data| kind(data)),
+                }
+            })
             .collect())
+    }
+}
+
+fn kind(data: &[u8]) -> Kind {
+    match Summary::read(io::Cursor::new(data)) {
+        Ok(Some(summary)) => Kind::Document {
+            id: summary.id,
+            document_type: summary.document_type,
+        },
+        _ => Kind::Other,
+    }
+}
+
+impl Storage for Memory {
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        Some(self.entries(&list.path))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -198,7 +226,7 @@ fn hex(bytes: &[u8]) -> String {
 fn describe(message: &[u8]) -> Result<String> {
     Ok(match ServerMessage::decode(message)?.1 {
         Some(ServerMessage::Connected { version, .. }) => format!("Connected, version {version}"),
-        Some(ServerMessage::Listing { entries }) => {
+        Some(ServerMessage::Listing { entries, .. }) => {
             let names = entries.iter().map(|e| match e.is_directory {
                 true => format!("{}/", e.name),
                 false => e.name.clone(),
@@ -233,7 +261,7 @@ fn describe(message: &[u8]) -> Result<String> {
 }
 
 /// Whether a message is what is expected. What servers may choose is left out: their name, the list of operations
-/// that they know, and texts for users.
+/// that they know, the times of files, and texts for users.
 fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
     let simplify = |message: &[u8]| -> Result<_> {
         let (request, message) = ServerMessage::decode(message)?;
@@ -249,6 +277,10 @@ fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
                 rejected.iter_mut().for_each(String::clear);
             }
             ServerMessage::Error(e) => e.text.clear(),
+            ServerMessage::Listing { entries, .. } => {
+                let files = entries.iter_mut().filter_map(|e| e.file.as_mut());
+                files.for_each(|file| file.time = 0);
+            }
             _ => {}
         }
         Ok((request, message))
@@ -290,9 +322,12 @@ pub fn check_server(exchange: &Exchange, address: SocketAddr, directory: &Path) 
         return Err(format!("{} exists already", file.display()).into());
     }
     let result = run(exchange, address, directory);
-    for file in files {
-        let _ = fs::remove_file(&file);
-        if let Some(parent) = file.parent().filter(|p| *p != directory) {
+    for file in &files {
+        let _ = fs::remove_file(file);
+    }
+    for file in &files {
+        let parents = file.ancestors().skip(1);
+        for parent in parents.take_while(|p| *p != directory) {
             // Only works if it is empty
             let _ = fs::remove_dir(parent);
         }

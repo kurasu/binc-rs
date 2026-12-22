@@ -1,5 +1,7 @@
 use crate::events::{Event, Subscribers};
 use crate::file::{OpenFile, canonical, read};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::lists::Lists;
 use crate::remote::{self, Remote, ServerStatus};
 use crate::timeline::{LogEntry, Timeline, log, snapshots};
 use crate::tokens::{Access, Tokens};
@@ -8,7 +10,13 @@ use crate::{Error, Notice, View};
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
+#[cfg(not(target_arch = "wasm32"))]
+use binc::summary::Summaries;
 use binc::transaction::Transaction;
+#[cfg(not(target_arch = "wasm32"))]
+use binc_protocol::directory;
+#[cfg(not(target_arch = "wasm32"))]
+use binc_protocol::message::Details;
 use binc_protocol::message::{Entry, Presence};
 use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
@@ -31,6 +39,12 @@ struct Shared {
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
     remotes: HashMap<String, Weak<Remote>>,
+    /// Connections for lists, by server
+    #[cfg(not(target_arch = "wasm32"))]
+    lists: HashMap<String, Lists>,
+    /// What is known about files
+    #[cfg(not(target_arch = "wasm32"))]
+    summaries: Arc<Summaries>,
 }
 
 /// A document that is open. Copies of a handle are for the same document.
@@ -135,20 +149,28 @@ impl Repo {
     /// Get tokens for servers from here, so that people can log in. Affects documents that are opened later.
     #[must_use]
     pub fn with_tokens(self, tokens: Arc<dyn Tokens>) -> Repo {
-        lock(&self.shared).access.tokens = Some(tokens);
+        let mut shared = lock(&self.shared);
+        shared.access.tokens = Some(tokens);
+        shared.access_changed();
+        drop(shared);
         self
     }
 
     /// The token for servers, for documents that are opened later. As long as it is not empty, it is used instead
     /// of those from `with_tokens`.
     pub fn set_token(&self, token: &str) {
-        lock(&self.shared).access.fixed = token.to_string();
+        let mut shared = lock(&self.shared);
+        shared.access.fixed = token.to_string();
+        shared.access_changed();
     }
 
     /// Connect again to a server, because somebody has logged in or out there. The path has no meaning.
     pub fn tokens_changed(&self, server: &str) -> Result<(), Error> {
         let server = parse_url(server)?.server();
-        let shared = lock(&self.shared);
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        let mut shared = lock(&self.shared);
+        #[cfg(not(target_arch = "wasm32"))]
+        shared.lists.remove(&server.to_string());
         for remote in shared.remotes.values().filter_map(Weak::upgrade) {
             if remote.url().server() == server {
                 remote.set_token(&shared.access.fixed);
@@ -245,7 +267,34 @@ impl Repo {
     /// The contents of a directory on a server. Waits for the answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn list(&self, url: &str) -> Result<Vec<Entry>, Error> {
-        remote::block_on(remote::list(parse_url(url)?, self.access()))
+        self.list_with(url, Details::NONE)
+    }
+
+    /// Like `list`, with details about what is there. The path is that of a directory on this computer or on a
+    /// server, which doesn't tell what it doesn't know. The connection to the server is kept for some time.
+    ///
+    /// Hidden files are left out. The order is not defined for directories on this computer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn list_with(&self, path: impl AsRef<Path>, details: Details) -> Result<Vec<Entry>, Error> {
+        let path = path.as_ref();
+        let Some(url) = path.to_str().filter(|p| p.contains("://")) else {
+            let known = lock(&self.shared).summaries.clone();
+            return Ok(directory::list(path, details, true, &known)?);
+        };
+        let url = parse_url(url)?;
+        let lists = {
+            let mut shared = lock(&self.shared);
+            let server = url.server().to_string();
+            match shared.lists.get(&server) {
+                Some(lists) => lists.clone(),
+                None => {
+                    let lists = Lists::new(url.clone(), shared.access.clone())?;
+                    shared.lists.insert(server, lists.clone());
+                    lists
+                }
+            }
+        };
+        lists.get(&url.path, details)
     }
 
     /// The contents of a directory on a server. This is `list` for browsers, where nothing can wait.
@@ -256,6 +305,14 @@ impl Repo {
 
     fn access(&self) -> Access {
         lock(&self.shared).access.clone()
+    }
+}
+
+impl Shared {
+    /// Other tokens are used from now on
+    fn access_changed(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.lists.clear();
     }
 }
 

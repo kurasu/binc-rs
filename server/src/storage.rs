@@ -1,11 +1,18 @@
 //! The documents of a server, as files in a directory
 
+use crate::Input;
+use binc::summary::Summaries;
+use binc_protocol::directory;
 use binc_protocol::message::Entry;
-use binc_protocol::server::Storage;
+use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::WeakSender;
 
 const LOCK_FILE: &str = ".binc-server.lock";
 const TEMPORARY_FILE: &str = ".binc-server.tmp";
@@ -22,6 +29,39 @@ pub struct FileStorage {
     changed: HashMap<String, Changed>,
     /// The directories in which files were replaced since then
     directories: HashSet<PathBuf>,
+    lists: Lists,
+    /// Makes lists in the background
+    background: Option<Background>,
+}
+
+/// Finds out what is in directories
+#[derive(Clone)]
+struct Lists {
+    root: PathBuf,
+    known: Arc<Summaries>,
+}
+
+/// Where lists are made, so that the engine doesn't wait for a large directory
+struct Background {
+    runtime: Handle,
+    /// The engine ends when nobody else can send anything
+    inputs: WeakSender<Input>,
+    /// The number of lists that are being made
+    running: Arc<AtomicUsize>,
+}
+
+/// If there are more, the engine makes them itself, and so everybody who asks has to wait
+const MAX_LISTS: usize = 8;
+
+impl Lists {
+    fn make(&self, list: &ListRequest) -> io::Result<Vec<Entry>> {
+        let path = match list.path.as_str() {
+            "" => self.root.clone(),
+            path => existing(&self.root, path)?,
+        };
+        // Links can't be opened either
+        directory::list(&path, list.details, false, &self.known)
+    }
 }
 
 /// It stays locked until it is synced
@@ -54,6 +94,17 @@ fn is_hidden(path: &str) -> bool {
     path.split('/').any(|name| name.starts_with('.'))
 }
 
+/// The path of something that exists. The name has to be exactly that on the disk, even if the file system
+/// also finds it by others. So there are no two names for one file, which would be two documents for the
+/// server. It also means that there are no links, which could lead out of the directory.
+fn existing(root: &Path, path: &str) -> io::Result<PathBuf> {
+    let full = root.join(path);
+    if is_hidden(path) || fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(full)
+}
+
 impl FileStorage {
     pub fn new(root: &Path) -> io::Result<FileStorage> {
         let root = fs::canonicalize(root)?;
@@ -61,24 +112,32 @@ impl FileStorage {
         lock(&file, "another server uses this directory")?;
         // From a server that was stopped while it made a file
         let _ = fs::remove_file(root.join(TEMPORARY_FILE));
+        let lists = Lists {
+            root: root.clone(),
+            known: Arc::default(),
+        };
         Ok(FileStorage {
             root,
             _lock: file,
             sizes: HashMap::new(),
             changed: HashMap::new(),
             directories: HashSet::new(),
+            lists,
+            background: None,
         })
     }
 
-    /// The path of something that exists. The name has to be exactly that on the disk, even if the file system
-    /// also finds it by others. So there are no two names for one file, which would be two documents for the
-    /// server. It also means that there are no links, which could lead out of the directory.
+    /// Make lists in the background from now on, and send them to the engine
+    pub(crate) fn list_in_background(&mut self, runtime: Handle, inputs: WeakSender<Input>) {
+        self.background = Some(Background {
+            runtime,
+            inputs,
+            running: Arc::default(),
+        });
+    }
+
     fn existing(&self, path: &str) -> io::Result<PathBuf> {
-        let full = self.root.join(path);
-        if is_hidden(path) || fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
-            return Err(ErrorKind::NotFound.into());
-        }
-        Ok(full)
+        existing(&self.root, path)
     }
 
     /// Write a file completely before it gets its name. Whether the name survives a crash is up to `sync_directory`.
@@ -140,25 +199,24 @@ impl FileStorage {
 }
 
 impl Storage for FileStorage {
-    fn list(&mut self, path: &str) -> io::Result<Vec<Entry>> {
-        let directory = match path {
-            "" => self.root.clone(),
-            path => self.existing(path)?,
-        };
-        let mut entries = vec![];
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            // Links and names that are not Unicode can't be opened
-            if let Ok(name) = entry.file_name().into_string()
-                && !is_hidden(&name)
-                && (kind.is_file() || kind.is_dir())
-            {
-                let is_directory = kind.is_dir();
-                entries.push(Entry { name, is_directory });
-            }
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        if let Some(background) = &self.background
+            && background.running.load(Ordering::Relaxed) < MAX_LISTS
+        {
+            let running = background.running.clone();
+            running.fetch_add(1, Ordering::Relaxed);
+            let (lists, list) = (self.lists.clone(), list.clone());
+            let inputs = background.inputs.clone();
+            background.runtime.spawn_blocking(move || {
+                let result = lists.make(&list);
+                running.fetch_sub(1, Ordering::Relaxed);
+                if let Some(inputs) = inputs.upgrade() {
+                    let _ = inputs.blocking_send(Input::Listed(list, result));
+                }
+            });
+            return None;
         }
-        Ok(entries)
+        Some(self.lists.make(list))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -267,6 +325,7 @@ impl Storage for FileStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use binc_protocol::message::Details;
 
     struct Folder(PathBuf);
 
@@ -289,6 +348,11 @@ mod tests {
         result.map(|_| ()).unwrap_err().kind()
     }
 
+    fn list(storage: &mut FileStorage, path: &str) -> io::Result<Vec<Entry>> {
+        let request = ListRequest::new(path, Details::ALL);
+        storage.list(&request).expect("not in the background")
+    }
+
     #[test]
     fn files() {
         let folder = Folder::new("files");
@@ -301,7 +365,7 @@ mod tests {
         storage.append("a/b/c", b"6").unwrap();
         assert_eq!(storage.read("a/b/c").unwrap(), b"12346");
         let names = |storage: &mut FileStorage, path| -> Vec<_> {
-            let entries = storage.list(path).unwrap().into_iter();
+            let entries = list(storage, path).unwrap().into_iter();
             entries.map(|e| (e.name, e.is_directory)).collect()
         };
         assert_eq!(names(&mut storage, ""), [("a".to_string(), true)]);
@@ -364,7 +428,7 @@ mod tests {
         assert_eq!(kind(storage.read("name")), ErrorKind::NotFound);
         assert_eq!(kind(storage.read(LOCK_FILE)), ErrorKind::NotFound);
         assert!(storage.create(".hidden/a", b"").is_err());
-        assert!(storage.list(".hidden").is_err());
+        assert!(list(&mut storage, ".hidden").is_err());
     }
 
     #[cfg(unix)]
@@ -378,8 +442,8 @@ mod tests {
         symlink(&outside.0, folder.0.join("folder")).unwrap();
         symlink(outside.0.join("secret"), folder.0.join("file")).unwrap();
         symlink(outside.0.join("new"), folder.0.join("nowhere")).unwrap();
-        assert!(storage.list("").unwrap().is_empty());
-        assert!(storage.list("folder").is_err());
+        assert!(list(&mut storage, "").unwrap().is_empty());
+        assert!(list(&mut storage, "folder").is_err());
         assert!(storage.read("folder/secret").is_err());
         assert!(storage.read("file").is_err());
         assert!(storage.append("file", b"2").is_err());

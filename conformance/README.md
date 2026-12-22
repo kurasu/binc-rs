@@ -118,7 +118,8 @@ Bytes are in hexadecimal. A connection starts with its first line. Lines of the 
 Between connections, only this order matters: a client sends a message after everything above it has arrived.
 
 The server has the token `secret`, and its largest message has 1000 bytes. These may differ from the recording:
-the name of the server, the list of operations it knows, and the texts of errors and of rejected transactions.
+the name of the server, the list of operations it knows, the times of files, and the texts of errors and of rejected
+transactions.
 The documents are so small that the server isn't expected to add checkpoints (SP12).
 
 To test a server, start it with an empty directory. Clients have to reach it by TCP:

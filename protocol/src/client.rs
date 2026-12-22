@@ -1,7 +1,8 @@
 //! The client's side of the protocol
 
 use crate::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
+    ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
+    ServerMessage,
 };
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
@@ -41,8 +42,10 @@ pub enum Event {
         document: DocumentId,
         error: RemoteError,
     },
+    /// `details` is what was asked for. The server may not know all of it.
     Listing {
         path: String,
+        details: Details,
         result: Result<Vec<Entry>, RemoteError>,
     },
     Created {
@@ -140,7 +143,7 @@ const MAX_FAILURES: usize = 2;
 
 enum Request {
     Connect,
-    List(String),
+    List(String, Details),
     Create(String),
     Open(DocumentId),
     /// The channel is that of the document when it was submitted
@@ -275,8 +278,9 @@ impl Client {
         for (_, request) in std::mem::take(&mut self.requests) {
             let lost = || local_error("the connection was lost");
             let event = match request {
-                Request::List(path) => Event::Listing {
+                Request::List(path, details) => Event::Listing {
                     path,
+                    details,
                     result: Err(lost()),
                 },
                 Request::Create(path) => Event::Created {
@@ -301,10 +305,13 @@ impl Client {
     }
 
     /// Ask for the contents of a directory. Only possible with a connection; returns whether there is one.
-    pub fn list(&mut self, path: &str) -> bool {
+    pub fn list(&mut self, path: &str, details: Details) -> bool {
         let path = path.to_string();
-        let message = ClientMessage::List { path: path.clone() };
-        self.request_if_ready(message, Request::List(path))
+        let message = ClientMessage::List {
+            path: path.clone(),
+            details,
+        };
+        self.request_if_ready(message, Request::List(path, details))
     }
 
     /// Put a document on the server, which can be new or have contents. It gets an id if it has none. If the
@@ -663,13 +670,19 @@ impl Client {
                 }
             }
             (Request::Connect, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
-            (Request::List(path), ServerMessage::Listing { entries }) => {
-                let result = Ok(entries);
-                self.events.push_back(Event::Listing { path, result });
+            (Request::List(path, details), ServerMessage::Listing { entries, .. }) => {
+                self.events.push_back(Event::Listing {
+                    path,
+                    details,
+                    result: Ok(entries),
+                });
             }
-            (Request::List(path), ServerMessage::Error(e)) => {
-                let result = Err(e);
-                self.events.push_back(Event::Listing { path, result });
+            (Request::List(path, details), ServerMessage::Error(e)) => {
+                self.events.push_back(Event::Listing {
+                    path,
+                    details,
+                    result: Err(e),
+                });
             }
             (Request::Create(path), ServerMessage::Done) => {
                 let result = Ok(());

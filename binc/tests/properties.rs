@@ -13,6 +13,7 @@ use binc::node_id::NodeId;
 use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
+use binc::summary::Summary;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -270,6 +271,30 @@ fn fit(mut operation: Operation, doc: &Document) -> Operation {
         _ => {}
     }
     operation
+}
+
+/// Edits of what a summary has (SP15), also with the wrong kinds of values and swapped names
+fn summary_edit() -> impl Strategy<Value = Operation> {
+    let id = || 0..3usize;
+    let name = prop::sample::select(vec!["binc.id", "binc.type", "other", ""]);
+    let text = prop_oneof![
+        any::<[u8; 16]>().prop_map(|b| uuid::Uuid::from_bytes(b).to_string()),
+        "[a-c]{0,2}",
+    ];
+    let text = text.prop_map(AttributeValue::String);
+    let value = prop_oneof![5 => text, 1 => attribute_value()];
+    let node = (0..2usize).prop_map(NodeId::new);
+    prop_oneof![
+        2 => (id(), name).prop_map(|(id, name)| {
+            Operation::DefineAttributeName { id, name: name.to_string() }
+        }),
+        4 => (node, id(), value).prop_map(|(node, attribute, value)| {
+            Operation::SetAttribute { node, attribute, value }
+        }),
+        1 => id().prop_map(|attribute| {
+            Operation::RemoveAttribute { node: NodeId::ROOT_NODE, attribute }
+        }),
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -803,6 +828,35 @@ proptest! {
         prop_assert_eq!(before, (format!("{:?}", doc.nodes), save(&doc)));
     }
 
+    /// The quick way finds the same as reading the document, also if the end of the file is missing.
+    #[test]
+    fn summaries(
+        edits in vec((vec(summary_edit(), 1..4), any::<bool>(), edit()), 0..12),
+        cut in proptest::option::of(any::<prop::sample::Index>()),
+    ) {
+        let mut doc = Document::default();
+        for (operations, together, other) in edits {
+            apply_edit(&mut doc, other);
+            if together {
+                let info = TransactionInfo::default();
+                apply_edit(&mut doc, Edit::Transact { operations, info, fail: false });
+            } else {
+                operations.into_iter().for_each(|o| _ = doc.apply(o));
+            }
+        }
+        let mut bytes = save(&doc);
+        if let Some(cut) = cut {
+            bytes.truncate(8 + cut.index(bytes.len() - 7));
+        }
+        let doc = Document::load(&mut bytes.as_slice()).unwrap().document;
+        let expected = Summary {
+            id: doc.id(),
+            document_type: doc.string_attribute(NodeId::ROOT_NODE, "binc.type").map(Into::into),
+        };
+        let summary = Summary::read(std::io::Cursor::new(bytes)).unwrap();
+        prop_assert_eq!(summary, Some(expected));
+    }
+
     /// Any sequence of operations can be opened without a panic, and what is left is valid.
     #[test]
     fn random_operations_never_panic(operations in vec(likely_operation(), 0..40)) {
@@ -829,5 +883,32 @@ proptest! {
         file.extend(bytes);
         let _ = Document::load(&mut file.as_slice());
         let _ = repair(&mut file.as_slice());
+        prop_assert!(Summary::read(std::io::Cursor::new(file)).unwrap().is_some());
     }
+}
+
+#[test]
+fn summaries_of_other_files() {
+    let read = |bytes: &[u8]| Summary::read(std::io::Cursor::new(bytes)).unwrap();
+    for bytes in [&b""[..], b"bin", b"text of a file"] {
+        assert_eq!(read(bytes), None);
+    }
+    // Damaged, or from a later version
+    for bytes in [&b"binc"[..], b"binc\0\0\0\x02abcdef"] {
+        assert_eq!(read(bytes), Some(Summary::default()));
+    }
+    // Something large before it is skipped, and a type that is too long is left out
+    let mut doc = Document::default();
+    let root = NodeId::ROOT_NODE;
+    let id = doc.get_or_assign_id().unwrap();
+    doc.transact(|tx| tx.set_attribute(root, "data", vec![7; 1 << 20]))
+        .unwrap();
+    doc.transact(|tx| tx.set_string(root, "binc.type", "urn:x"))
+        .unwrap();
+    let summary = read(&save(&doc)).unwrap();
+    assert_eq!(summary.id, Some(id));
+    assert_eq!(summary.document_type.as_deref(), Some("urn:x"));
+    doc.transact(|tx| tx.set_string(root, "binc.type", &"x".repeat(3000)))
+        .unwrap();
+    assert_eq!(read(&save(&doc)).unwrap().document_type, None);
 }

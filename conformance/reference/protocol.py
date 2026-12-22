@@ -42,13 +42,23 @@ def optional(size):
 
 
 def entries(r):
-    return [(boolean(r), r.string()) for _ in range(r.varint())]
+    """Whether each is a directory, its name, and its details (SP15): (size, time) and (kind, id, type)"""
+    names = [(boolean(r), r.string()) for _ in range(r.varint())]
+    details = later(number)(r) or 0
+    files = [(r.varint(), r.varint()) if details & 1 else None for _ in names]
+    kinds = [kind(r) if details & 2 else None for _ in names]
+    return [(*name, file, k) for name, file, k in zip(names, files, kinds)]
+
+
+def kind(r):
+    number = r.varint()
+    return (number, uuid(r), r.string()) if number == 1 else (number,)
 
 
 number, string, uuid, digest = Reader.varint, Reader.string, optional(16), optional(32)
 CLIENT = {
     1: ("Connect", number, number, string, string, uuid, number),
-    2: ("List", string),
+    2: ("List", string, later(number)),
     3: ("Create", string, data),
     4: ("Open", string, uuid, number, digest),
     5: ("Submit", number, data, varints, later(number)),

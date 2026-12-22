@@ -116,10 +116,104 @@ impl Display for RemoteError {
 
 impl std::error::Error for RemoteError {}
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// What a list tells about each entry besides its name (SP15)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Details(u64);
+
+impl Details {
+    pub const NONE: Details = Details(0);
+    /// `Entry::file`
+    pub const FILE: Details = Details(1);
+    /// `Entry::kind`
+    pub const KIND: Details = Details(2);
+    pub const ALL: Details = Details(3);
+
+    pub fn contains(self, other: Details) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Those that both have
+    pub fn and(self, other: Details) -> Details {
+        Details(self.0 & other.0)
+    }
+}
+
+/// Something in a directory
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub name: String,
     pub is_directory: bool,
+    /// `None` if the server didn't tell
+    pub file: Option<FileInfo>,
+    pub kind: Option<Kind>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileInfo {
+    /// In bytes. 0 for directories.
+    pub size: u64,
+    /// The last change, in milliseconds since 1970, or 0 if that is not known. Only meant for people.
+    pub time: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// Not known, or a directory
+    #[default]
+    Unknown,
+    /// It starts like a binc document, but can still be damaged
+    Document {
+        /// `binc.id` (SP4)
+        id: Option<Uuid>,
+        /// `binc.type` (SP7)
+        document_type: Option<String>,
+    },
+    /// A file that is no document, so it can't be opened
+    Other,
+}
+
+const UNKNOWN: u64 = 0;
+const DOCUMENT: u64 = 1;
+const OTHER: u64 = 2;
+
+impl Kind {
+    fn write(&self, w: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Kind::Unknown => w.write_varint(UNKNOWN),
+            Kind::Document { id, document_type } => {
+                w.write_varint(DOCUMENT)?;
+                write_optional(w, id.as_ref().map(|id| &id.as_bytes()[..]))?;
+                w.write_str(document_type.as_deref().unwrap_or_default())
+            }
+            Kind::Other => w.write_varint(OTHER),
+        }
+    }
+
+    fn read(r: &mut &[u8]) -> io::Result<Kind> {
+        Ok(match r.read_varint()? {
+            DOCUMENT => Kind::Document {
+                id: read_optional(r)?.map(Uuid::from_bytes),
+                document_type: Some(r.read_string()?).filter(|t| !t.is_empty()),
+            },
+            OTHER => Kind::Other,
+            _ => Kind::Unknown,
+        })
+    }
+}
+
+/// A field at the end of a message, which older versions don't send
+fn read_details(r: &mut &[u8]) -> io::Result<Details> {
+    match r.is_empty() {
+        true => Ok(Details::NONE),
+        false => Ok(Details(r.read_varint()?)),
+    }
+}
+
+fn write_details(w: &mut Vec<u8>, details: Details) -> io::Result<()> {
+    match details {
+        Details::NONE => Ok(()),
+        Details(number) => w.write_varint(number),
+    }
 }
 
 /// What others see of someone who has a document open
@@ -166,7 +260,7 @@ pub enum ClientMessage {
         number: u64,
     },
     /// Ask for the contents of a directory. An empty path is the top.
-    List { path: String },
+    List { path: String, details: Details },
     /// Make a new document from the operations of a file. It must have an id.
     Create { path: String, operations: Vec<u8> },
     /// Follow a document. If the client already has a part of it, it sends the revision and the hash.
@@ -204,6 +298,8 @@ pub enum ServerMessage {
     },
     Listing {
         entries: Vec<Entry>,
+        /// What it has about all entries
+        details: Details,
     },
     Done,
     Opened {
@@ -331,7 +427,10 @@ impl ClientMessage {
                 w.write_bytes(session.as_bytes())?;
                 w.write_varint(*number)
             }),
-            ClientMessage::List { path } => message(LIST, request, |w| w.write_str(path)),
+            ClientMessage::List { path, details } => message(LIST, request, |w| {
+                w.write_str(path)?;
+                write_details(w, *details)
+            }),
             ClientMessage::Create { path, operations } => message(CREATE, request, |w| {
                 w.write_str(path)?;
                 w.write_bytes(operations)
@@ -399,6 +498,7 @@ impl ClientMessage {
             }
             LIST => ClientMessage::List {
                 path: r.read_string()?,
+                details: read_details(r)?,
             },
             CREATE => ClientMessage::Create {
                 path: r.read_string()?,
@@ -450,12 +550,27 @@ impl ServerMessage {
                 w.write_varint(*max_size)?;
                 write_numbers(w, operations.iter().copied())
             }),
-            ServerMessage::Listing { entries } => message(LISTING, request, |w| {
+            ServerMessage::Listing { entries, details } => message(LISTING, request, |w| {
+                let details = details.and(Details::ALL);
                 w.write_length(entries.len())?;
-                entries.iter().try_for_each(|entry| {
+                for entry in entries {
                     w.write_bool(entry.is_directory)?;
-                    w.write_str(&entry.name)
-                })
+                    w.write_str(&entry.name)?;
+                }
+                write_details(w, details)?;
+                if details.contains(Details::FILE) {
+                    for entry in entries {
+                        let info = entry.file.unwrap_or_default();
+                        w.write_varint(info.size)?;
+                        w.write_varint(info.time)?;
+                    }
+                }
+                if details.contains(Details::KIND) {
+                    for entry in entries {
+                        entry.kind.as_ref().unwrap_or(&Kind::Unknown).write(w)?;
+                    }
+                }
+                Ok(())
             }),
             ServerMessage::Done => message(DONE, request, |_| Ok(())),
             ServerMessage::Opened {
@@ -535,9 +650,25 @@ impl ServerMessage {
                     entries.push(Entry {
                         is_directory: r.read_bool()?,
                         name: r.read_string()?,
+                        ..Entry::default()
                     });
                 }
-                ServerMessage::Listing { entries }
+                // Those of later versions come after the known ones
+                let details = read_details(r)?.and(Details::ALL);
+                if details.contains(Details::FILE) {
+                    for entry in &mut entries {
+                        entry.file = Some(FileInfo {
+                            size: r.read_varint()?,
+                            time: r.read_varint()?,
+                        });
+                    }
+                }
+                if details.contains(Details::KIND) {
+                    for entry in &mut entries {
+                        entry.kind = Some(Kind::read(r)?);
+                    }
+                }
+                ServerMessage::Listing { entries, details }
             }
             DONE => ServerMessage::Done,
             OPENED => ServerMessage::Opened {

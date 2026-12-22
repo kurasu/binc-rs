@@ -4,8 +4,11 @@
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::Journal;
+use binc::node_id::NodeId;
 use binc::repair::repair;
+use binc::summary::Summary;
 use libfuzzer_sys::fuzz_target;
+use std::io::Cursor;
 
 fn save(document: &Document) -> Vec<u8> {
     let mut bytes = vec![];
@@ -29,6 +32,15 @@ fuzz_target!(|data: &[u8]| {
     assert!(file.starts_with(&bytes));
     if !matches!(loaded.problem, Some(Problem::Checkpoint { .. })) {
         assert!(Document::read(&mut bytes.as_slice()).is_ok());
+    }
+
+    // The quick way finds the same (SP15), except for very long operations
+    let _ = Summary::read(Cursor::new(&file)).unwrap();
+    if bytes.len() < 2000 {
+        let summary = Summary::read(Cursor::new(&bytes)).unwrap().unwrap();
+        assert_eq!(summary.id, loaded.document.id());
+        let document_type = loaded.document.string_attribute(NodeId::ROOT_NODE, "binc.type");
+        assert_eq!(summary.document_type.as_deref(), document_type);
     }
 
     // The history can be removed anywhere. This compares the documents itself.

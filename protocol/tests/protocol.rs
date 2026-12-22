@@ -12,10 +12,10 @@ use binc::replica::{Replica, Unconfirmed};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
-    ServerMessage,
+    ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
+    Presence, RemoteError, ServerMessage,
 };
-use binc_protocol::server::{Action, ConnectionId, Person, Server, Storage};
+use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::collections::BTreeMap;
 use std::io;
 use uuid::Uuid;
@@ -25,13 +25,49 @@ const ROOT: NodeId = NodeId::ROOT_NODE;
 #[derive(Default)]
 struct Memory(BTreeMap<String, Vec<u8>>);
 
+/// Keeps the last request for a list
+struct Recorder<'a>(&'a mut Option<ListRequest>);
+
+impl Storage for Recorder<'_> {
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        *self.0 = Some(list.clone());
+        None
+    }
+    fn create(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn read(&mut self, _: &str) -> io::Result<Vec<u8>> {
+        unreachable!()
+    }
+    fn append(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn replace(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn truncate(&mut self, _: &str, _: u64) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
 impl Storage for Memory {
-    fn list(&mut self, _: &str) -> io::Result<Vec<Entry>> {
-        let entry = |name: &String| Entry {
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        if list.path == "later" {
+            return None;
+        }
+        let entry = |(name, data): (&String, &Vec<u8>)| Entry {
             name: name.clone(),
             is_directory: false,
+            file: Some(FileInfo {
+                size: data.len() as u64,
+                time: 5,
+            }),
+            kind: Some(Kind::Other),
         };
-        Ok(self.0.keys().map(entry).collect())
+        Some(Ok(self.0.iter().map(entry).collect()))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -271,7 +307,7 @@ fn edits_without_a_connection() {
 #[test]
 fn list_create_and_fail() {
     let (mut setup, _) = Setup::new(1);
-    setup.clients[0].0.list("");
+    setup.clients[0].0.list("", Details::FILE);
     let client = &mut setup.clients[0].0;
     client.create("doc.binc", &mut Document::default()).unwrap();
     client
@@ -297,9 +333,106 @@ fn list_create_and_fail() {
         panic!("{events:?}");
     };
     assert_eq!(entries[0].name, "doc.binc");
+    // Only what the client wanted
+    assert!(entries[0].file.is_some_and(|f| f.size > 8 && f.time == 5));
+    assert_eq!(entries[0].kind, None);
     assert_eq!(e1.code, ErrorCode::AlreadyExists);
     assert_eq!(e2.code, ErrorCode::InvalidPath);
     assert_eq!((*document, error.code), (missing, ErrorCode::NotFound));
+}
+
+/// The bytes are those of the example in SP15
+#[test]
+fn lists_with_details() {
+    let list = |details| ClientMessage::List {
+        path: String::new(),
+        details,
+    };
+    assert_eq!(hex(&list(Details::ALL).encode(5)), "02050003");
+    // As before there were any
+    assert_eq!(hex(&list(Details::NONE).encode(5)), "020500");
+    let entry = |name: &str, size, kind| Entry {
+        name: name.to_string(),
+        is_directory: size == 0,
+        file: Some(FileInfo {
+            size,
+            time: if size == 0 { 0 } else { 1_767_225_600_000 },
+        }),
+        kind: Some(kind),
+    };
+    let document = Kind::Document {
+        id: Some(Uuid::from_bytes([1; 16])),
+        document_type: Some("urn:x".to_string()),
+    };
+    let mut entries = vec![
+        entry("old", 0, Kind::Unknown),
+        entry("a.binc", 97, document),
+        entry("b.txt", 12, Kind::Other),
+    ];
+    let names = "4205030103".to_string() + "6f6c64" + "0006612e62696e63" + "0005622e747874";
+    let files = "0000".to_string() + "61ff0000019b76daa800" + "0cff0000019b76daa800";
+    let kinds = "000110".to_string() + &"01".repeat(16) + "0575726e3a78" + "02";
+    let listing = |entries: &Vec<Entry>, details| ServerMessage::Listing {
+        entries: entries.clone(),
+        details,
+    };
+    let bytes = listing(&entries, Details::ALL).encode(5);
+    assert_eq!(hex(&bytes), format!("{names}03{files}{kinds}"));
+    let bytes = listing(&entries, Details::FILE).encode(5);
+    assert_eq!(hex(&bytes), format!("{names}01{files}"));
+
+    // A client that doesn't know them stops after the names. One from now ignores later ones.
+    let mut later = message_bytes(&format!("{names}07{files}{kinds}"));
+    later.extend([9; 20]);
+    let expected = (5, Some(listing(&entries, Details::ALL)));
+    assert_eq!(ServerMessage::decode(&later).unwrap(), expected);
+    for entry in &mut entries {
+        (entry.file, entry.kind) = (None, None);
+    }
+    let expected = (5, Some(listing(&entries, Details::NONE)));
+    assert_eq!(
+        ServerMessage::decode(&message_bytes(&names)).unwrap(),
+        expected
+    );
+    // The end is missing
+    let bytes = message_bytes(&format!("{names}03{files}"));
+    assert!(ServerMessage::decode(&bytes).is_err());
+}
+
+fn message_bytes(hex: &str) -> Vec<u8> {
+    let digits = hex.as_bytes().chunks(2);
+    let digits = digits.map(|d| std::str::from_utf8(d).unwrap());
+    digits.map(|d| u8::from_str_radix(d, 16).unwrap()).collect()
+}
+
+#[test]
+fn a_list_can_come_later() {
+    let mut server = Server::new(Memory::default(), "test", "secret", 1000);
+    let connection = server.connect();
+    server.receive(connection, &connect(2, "secret").encode(1));
+    let list = |path: &str| ClientMessage::List {
+        path: path.to_string(),
+        details: Details::NONE,
+    };
+    assert_eq!(server.receive(connection, &list("later").encode(2)), []);
+    // Others are not stopped by it
+    assert_eq!(server.receive(connection, &list("").encode(3)).len(), 1);
+    assert_eq!(server.receive(connection, &list("../a").encode(4)).len(), 1);
+    // The storage returns what it got
+    let mut request = None;
+    let storage = Recorder(&mut request);
+    let mut other = Server::new(storage, "test", "secret", 1000);
+    let id = other.connect();
+    other.receive(id, &connect(2, "secret").encode(1));
+    other.receive(id, &list("later").encode(2));
+    let request = other.into_storage().0.take().unwrap();
+    let actions = server.listed(&request, Ok(vec![]));
+    let [Action::Send(to, message)] = &actions[..] else {
+        panic!("{actions:?}");
+    };
+    assert_eq!((*to, hex(message)), (connection, "420200".to_string()));
+    server.disconnect(connection);
+    assert_eq!(server.listed(&request, Ok(vec![])), []);
 }
 
 fn connect(lowest: u64, token: &str) -> ClientMessage {
@@ -333,6 +466,7 @@ fn refused_connections() {
     };
     let list = ClientMessage::List {
         path: String::new(),
+        details: Details::NONE,
     };
     let good = connect(PROTOCOL_VERSION, "secret").encode(1);
     let version = ErrorCode::Version {
@@ -856,7 +990,10 @@ fn messages_can_be_read_again() {
     };
     let client = [
         connect(1, "token"),
-        ClientMessage::List { path: text() },
+        ClientMessage::List {
+            path: text(),
+            details: Details::ALL,
+        },
         ClientMessage::Create {
             path: text(),
             operations: vec![1],
@@ -894,10 +1031,16 @@ fn messages_can_be_read_again() {
         assert_eq!(ClientMessage::decode(&bytes).unwrap(), expected);
     }
 
-    let entry = |is_directory| Entry {
+    let entry = |kind| Entry {
         name: text(),
-        is_directory,
+        is_directory: kind == Kind::Unknown,
+        file: Some(FileInfo {
+            size: 1 << 40,
+            time: 1 << 41,
+        }),
+        kind: Some(kind),
     };
+    let document_type = Some(text());
     let server = [
         ServerMessage::Connected {
             version: PROTOCOL_VERSION,
@@ -906,7 +1049,16 @@ fn messages_can_be_read_again() {
             operations: vec![1, 300],
         },
         ServerMessage::Listing {
-            entries: vec![entry(true), entry(false)],
+            entries: vec![
+                entry(Kind::Unknown),
+                entry(Kind::Document { id, document_type }),
+                entry(Kind::Document {
+                    id: None,
+                    document_type: None,
+                }),
+                entry(Kind::Other),
+            ],
+            details: Details::ALL,
         },
         ServerMessage::Done,
         ServerMessage::Opened {

@@ -62,7 +62,7 @@ From the client:
 | Type | Message | Fields | Reply |
 |---|---|---|---|
 | 1 | Connect | varint lowest and varint highest protocol version, string client name, string token, uuid session, varint connection number | Connected |
-| 2 | List | string path of a directory, empty for the top | Listing |
+| 2 | List | string path of a directory, empty for the top, varint [details](sp15-document-lists.md) that are wanted | Listing |
 | 3 | Create | string path, bytes operations | Done |
 | 4 | Open | string path, uuid document id or none, varint revision, hash at that revision or none | Opened |
 | 5 | Submit | varint channel, bytes transactions, varints places, varint [revision](#positions-in-arrays) | Accepted |
@@ -74,7 +74,7 @@ From the server:
 | Type | Message | Fields |
 |---|---|---|
 | 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows |
-| 66 | Listing | varint count, then for each entry: bool is a directory, string name |
+| 66 | Listing | varint count, then for each entry: bool is a directory, string name. Then the [details](sp15-document-lists.md): varint which, and those of all entries for each. |
 | 67 | Done | |
 | 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
 | 69 | Appended | varint channel, varint revision after it, hash at that revision, bytes operations |

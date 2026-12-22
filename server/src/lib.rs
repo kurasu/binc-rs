@@ -13,8 +13,10 @@ mod storage;
 pub use login::LoginConfig;
 pub use storage::FileStorage;
 
-use binc_protocol::message::RemoteError;
-use binc_protocol::server::{Action, ConnectionId, DEFAULT_MAX_ARRAY_SIZE, Person, Server};
+use binc_protocol::message::{Entry, RemoteError};
+use binc_protocol::server::{
+    Action, ConnectionId, DEFAULT_MAX_ARRAY_SIZE, ListRequest, Person, Server,
+};
 use binc_protocol::transport::{
     self, PING_INTERVAL, Reader, Received, SILENCE, Writer, websocket_config,
 };
@@ -103,6 +105,8 @@ enum Input {
     Checked(ConnectionId, Result<Person, RemoteError>),
     /// The token is not valid any more
     Expired(ConnectionId),
+    /// What is in a directory
+    Listed(ListRequest, io::Result<Vec<Entry>>),
     /// Look for old history
     Tick,
 }
@@ -191,6 +195,7 @@ fn run_engine(
                 }
                 Input::Checked(id, result) => server.checked(id, result),
                 Input::Expired(id) => server.expire(id),
+                Input::Listed(list, result) => server.listed(&list, result),
                 Input::Tick => server.tick(),
             });
             count += 1;
@@ -411,7 +416,10 @@ pub struct Running {
 /// Start a server. Every change that a client knows to be accepted is on the disk already, so it can be stopped
 /// at any time.
 pub fn start(config: Config) -> io::Result<Running> {
-    let storage = FileStorage::new(&config.directory)?;
+    let mut storage = FileStorage::new(&config.directory)?;
+    let runtime = Runtime::new()?;
+    let (inputs, receiver) = mpsc::channel(QUEUE_LENGTH);
+    storage.list_in_background(runtime.handle().clone(), inputs.downgrade());
     let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
         .with_max_array_size(config.max_array)
         .with_history(config.keep_history.map(|keep| keep.as_millis() as u64));
@@ -419,7 +427,6 @@ pub fn start(config: Config) -> io::Result<Running> {
     if let Some(login) = &login {
         server = server.with_login(login.info());
     }
-    let runtime = Runtime::new()?;
     let listener = runtime.block_on(TcpListener::bind(config.address))?;
     let address = listener.local_addr()?;
     let tcp_listener = match config.tcp_address {
@@ -429,7 +436,6 @@ pub fn start(config: Config) -> io::Result<Running> {
     let tcp_address = tcp_listener.as_ref().map(TcpListener::local_addr);
     let tcp_address = tcp_address.transpose()?;
 
-    let (inputs, receiver) = mpsc::channel(QUEUE_LENGTH);
     let checker = login.map(|login| Checker {
         login: Arc::new(login),
         runtime: runtime.handle().clone(),

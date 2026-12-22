@@ -39,4 +39,5 @@ pub mod readwrite;
 pub mod repair;
 pub mod replica;
 mod reverse;
+pub mod summary;
 pub mod transaction;

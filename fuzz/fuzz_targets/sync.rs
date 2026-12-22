@@ -5,7 +5,7 @@ use binc::document::Document;
 use binc::place::Place;
 use binc_protocol::client::Client;
 use binc_protocol::message::{ClientMessage, Entry, PROTOCOL_VERSION, ServerMessage};
-use binc_protocol::server::{Server, Storage};
+use binc_protocol::server::{ListRequest, Server, Storage};
 use libfuzzer_sys::fuzz_target;
 use std::io;
 use uuid::Uuid;
@@ -13,8 +13,8 @@ use uuid::Uuid;
 struct OneFile(Vec<u8>);
 
 impl Storage for OneFile {
-    fn list(&mut self, _: &str) -> io::Result<Vec<Entry>> {
-        Ok(vec![])
+    fn list(&mut self, _: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        Some(Ok(vec![]))
     }
     fn create(&mut self, _: &str, data: &[u8]) -> io::Result<()> {
         self.0 = data.to_vec();

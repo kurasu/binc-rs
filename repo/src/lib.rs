@@ -29,6 +29,8 @@ mod cache;
 mod events;
 mod file;
 mod handle;
+#[cfg(not(target_arch = "wasm32"))]
+mod lists;
 mod remote;
 #[cfg(target_arch = "wasm32")]
 mod time;
@@ -36,7 +38,7 @@ mod timeline;
 mod tokens;
 mod view;
 
-pub use binc_protocol::message::{Entry, LoginInfo, Presence};
+pub use binc_protocol::message::{Details, Entry, FileInfo, Kind, LoginInfo, Presence};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Keep, Location, Removed, Repo};

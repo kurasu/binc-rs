@@ -245,6 +245,8 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **5. `binc-repo`, local backend** | `Repo`/`DocHandle` over files; port the explorer and the example apps to it, with no direct `Document` use. **Done 2026-12-21.** | All three apps run on the repo API only. |
 | **6. Server, network backend, CLI** | `binc-server` (document actors, fsync before acknowledging, checkpoints, path sandboxing, size limits, bounded queues, rejecting without replaying the whole journal, shared-token auth); network backend in `binc-repo` with reconnect and the sidecar (D10); `binc` CLI rewritten on `binc-repo`; protocol test vectors added to the conformance suite. **Done 2026-12-21,** with these changes: one thread handles all documents, on tokio without axum, since the work for a message is short; and there are no checkpoints, since a document is read whole when it is opened (see the measurements in `server/tests/speed.rs`). | Simulator passes against the real server over sockets; two explorers edit one document live; killing the server mid-write loses no acknowledged transaction. |
 | **7. Undo, history, presence, types** | SP2 and SP7 proposals; inverses and conditional undo (D8); presence; explorer history features; browser build; document types in the generic tools. **Done 2026-12-22,** except for comments with ids, which wait until comments are proposed for the format. | Undo under concurrent editing is covered by the simulator; the explorer runs in a browser against the server. |
+| **8. Binary data and arrays** | [SP10](spec-proposals/sp10-binary-and-arrays.md), once it is accepted: the values and operations, undo of ranges, memory that is shared between snapshots, test files, the Python reader, pictures and tables in the explorer. | The simulator converges with overlapping updates; painting on a 4K image stays fluent, measured. |
+| **9. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. | The simulator compacts at random moments, and no change is lost or made twice. |
 
 ## 9. The explorer and the example apps
 
@@ -307,8 +309,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are frozen, comments and
   24-bit integers are only read.
-- **Richer data.** Lists, N-dimensional arrays, binary data and images, and compaction, for
-  [binc v2](spec-proposals/binc-v2.md).
+- **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP10 and SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

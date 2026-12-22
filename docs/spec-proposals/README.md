@@ -36,6 +36,11 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 **Accepted by the spec owner on 2026-12-22:** [SP9](sp9-frozen-operations.md), the operations that are frozen. Everything beyond v1
 is now the [draft of binc v2](binc-v2.md), which also lists what is still to be decided, and the richer data types for later.
 
+## Round 4
+
+Drafts, to be decided by the spec owner: [SP10](sp10-binary-and-arrays.md), binary data and arrays, and
+[SP11](sp11-compaction.md), compaction, which is planned for later.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

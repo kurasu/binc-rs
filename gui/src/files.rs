@@ -7,14 +7,29 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-type Task = Box<dyn FnOnce(&mut Application) -> Result<(), Error>>;
+// Only in browsers does everything happen on one thread
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Task = Box<dyn FnOnce(&mut Application) -> Result<(), Error> + Send>;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Task = Box<dyn FnOnce(&mut Application) -> Result<(), Error>>;
 
 /// What has to be done with the application when something has finished that it did not wait for
 pub(crate) struct Tasks {
-    // Only used in browsers
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     sender: Sender<Task>,
     receiver: Receiver<Task>,
+}
+
+/// Sends tasks to the application from elsewhere
+pub(crate) struct Reporter {
+    pub ctx: egui::Context,
+    sender: Sender<Task>,
+}
+
+impl Reporter {
+    pub fn send(&self, task: Task) {
+        let _ = self.sender.send(task);
+        self.ctx.request_repaint();
+    }
 }
 
 impl Default for Tasks {
@@ -29,14 +44,20 @@ impl Tasks {
         self.receiver.try_iter().collect()
     }
 
+    pub fn reporter(&self, ctx: &egui::Context) -> Reporter {
+        Reporter {
+            ctx: ctx.clone(),
+            sender: self.sender.clone(),
+        }
+    }
+
     /// Do something in the background, and then something with the application
     #[cfg(target_arch = "wasm32")]
     pub fn spawn(&self, ctx: &egui::Context, work: impl Future<Output = Option<Task>> + 'static) {
-        let (ctx, sender) = (ctx.clone(), self.sender.clone());
+        let reporter = self.reporter(ctx);
         wasm_bindgen_futures::spawn_local(async move {
             if let Some(task) = work.await {
-                let _ = sender.send(task);
-                ctx.request_repaint();
+                reporter.send(task);
             }
         });
     }

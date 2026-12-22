@@ -258,6 +258,10 @@ fn main() -> eframe::Result {
 fn main() {
     use wasm_bindgen::JsCast;
 
+    // This may be the login window, which has nothing else to do
+    if binc_login::finish_in_popup() {
+        return;
+    }
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     wasm_bindgen_futures::spawn_local(async {
         let document = web_sys::window().and_then(|w| w.document());

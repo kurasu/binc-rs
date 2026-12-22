@@ -1,5 +1,6 @@
 use crate::files::{self, Picked, Tasks};
 use crate::importer::{IMPORTERS, Import, Importer};
+use crate::login::{LoginState, login_dialog};
 use binc::diff::Difference;
 use binc::document::Document;
 use binc::node_id::NodeId;
@@ -12,6 +13,7 @@ use eframe::egui;
 use eframe::egui::{Id, Modal, TextEdit, Ui};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -72,13 +74,13 @@ pub struct UiState {
     pub selected_node_name: String,
     expanded_nodes: HashSet<NodeId>,
     pub is_editing: bool,
-    address: String,
-    token: String,
+    pub(crate) address: String,
+    pub(crate) token: String,
     /// What others see on documents of servers
     pub user_name: String,
     show_connect_dialog: bool,
     /// What the user should know, until it is closed
-    messages: Vec<String>,
+    pub(crate) messages: Vec<String>,
 }
 
 impl Default for UiState {
@@ -134,7 +136,8 @@ impl Past {
 const LOG_LENGTH: usize = 1000;
 
 pub struct Application {
-    repo: Repo,
+    pub(crate) repo: Repo,
+    pub(crate) login: LoginState,
     doc: DocHandle,
     /// The document as it is shown, see `edit_document` and `past`
     view: View,
@@ -208,11 +211,30 @@ impl Application {
         self.tasks.spawn(ctx, async move {
             let result = doc.upload_async(&url).await;
             Some(Box::new(move |app: &mut Application| {
-                result?;
-                app.open(url)
+                let result = result.and_then(|()| app.open(url));
+                app.report_connect(result, true);
+                Ok(())
             }) as _)
         });
         Ok(())
+    }
+
+    pub(crate) fn connect_or_report(&mut self, ctx: &egui::Context, upload: bool) {
+        let result = self.connect(ctx, upload);
+        self.report_connect(result, upload);
+    }
+
+    /// Opening a document never needs a login at once. That shows later, in its status.
+    fn report_connect(&mut self, result: Result<(), Error>, upload: bool) {
+        match result {
+            Err(Error::LoginNeeded(info)) => {
+                let url = self.ui.address.trim().to_string();
+                self.login.ask(url, *info, upload);
+            }
+            result => {
+                self.report(result, "The document can't be opened");
+            }
+        }
     }
 
     /// Show changes that were not made through `edit_document`
@@ -359,10 +381,12 @@ impl Application {
     }
 
     pub fn empty() -> Application {
-        let repo = Repo::new();
+        let login = LoginState::new();
+        let repo = Repo::new().with_tokens(Arc::new(login.logins.clone()));
         let doc = repo.create();
         Application {
             repo,
+            login,
             view: doc.view(),
             past: None,
             log: vec![],
@@ -765,6 +789,13 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
                 app.ui.show_connect_dialog = true;
                 ui.close_menu();
             }
+            if let Location::Server { url, .. } = app.doc.location()
+                && let Some(name) = app.login.logins.name(&url)
+                && ui.button(format!("Log out {name}")).clicked()
+            {
+                app.log_out(&url);
+                ui.close_menu();
+            }
 
             let save_as = if cfg!(target_arch = "wasm32") {
                 "Download"
@@ -864,6 +895,7 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
     if app.ui.show_connect_dialog {
         connect_dialog(app, ui);
     }
+    login_dialog(app, ui.ctx());
 }
 
 fn connect_dialog(app: &mut Application, ui: &mut Ui) {
@@ -879,10 +911,10 @@ fn connect_dialog(app: &mut Application, ui: &mut Ui) {
                 .password(true)
                 .desired_width(f32::INFINITY),
         )
-        .on_hover_text("Leave this empty if the server doesn't need one");
+        .on_hover_text("Leave this empty if the server doesn't need one, or if you log in there");
         ui.label("Your name");
         ui.add(TextEdit::singleline(&mut app.ui.user_name).desired_width(f32::INFINITY))
-            .on_hover_text("Others who have the document open see it");
+            .on_hover_text("Others who have the document open see it, unless you log in there");
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let open = ui.button("Open").clicked();
@@ -893,8 +925,7 @@ fn connect_dialog(app: &mut Application, ui: &mut Ui) {
             if open || upload {
                 // Any error is shown above the document
                 app.ui.show_connect_dialog = false;
-                let result = app.connect(ui.ctx(), upload);
-                app.report(result, "The document can't be opened");
+                app.connect_or_report(ui.ctx(), upload);
             }
             if ui.button("Cancel").clicked() {
                 app.ui.show_connect_dialog = false;
@@ -922,7 +953,7 @@ pub fn person_color(person: &Presence) -> egui::Color32 {
 }
 
 /// Where the document is, and a dot if it has unsaved changes
-fn document_status(app: &Application, ui: &mut Ui) {
+fn document_status(app: &mut Application, ui: &mut Ui) {
     let (text, status) = match app.doc.location() {
         Location::Memory => ("Not saved".to_string(), None),
         Location::File(path) => {
@@ -939,6 +970,7 @@ fn document_status(app: &Application, ui: &mut Ui) {
         true => " •",
         false => "",
     };
+    let address = text.clone();
     ui.weak(format!("{text}{dot}"));
     let Some((status, pending)) = status else {
         return;
@@ -954,6 +986,17 @@ fn document_status(app: &Application, ui: &mut Ui) {
         }
         ServerStatus::Offline(reason) => ("Offline".to_string(), reason),
         ServerStatus::Failed(reason) => (format!("Can't be opened: {reason}"), reason),
+        ServerStatus::LoginNeeded(info) => {
+            let text = match pending {
+                0 => "You are not logged in".to_string(),
+                _ => format!("You are not logged in, {pending} changes to send"),
+            };
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+            if ui.button("Log in…").clicked() {
+                app.login.ask(address, *info, false);
+            }
+            return;
+        }
     };
     ui.colored_label(ui.visuals().warn_fg_color, text)
         .on_hover_text(reason);

@@ -280,7 +280,7 @@ points at a position in a list, and undo stops at them if there is a snapshot af
 - Old comments (operation 49) don't matter, because no files with them are in use. The new operations replace 49, which isn't read any more then, and nothing is
   converted. Its id can be used again. Until then, the code stays as it is.
 
-**To be decided by the spec owner:** the questions 2 to 7 in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
+**To be decided by the spec owner:** question 2 in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 
 **Work, in this order**
 1. The proposal. **Draft written on 2026-12-22.**
@@ -352,7 +352,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
   and unsigned 24-bit integers are only read. Signed ones are in SP10.
-- **Comments.** The questions 2 to 7 in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
+- **Comments.** Question 2 in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

@@ -307,7 +307,8 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are frozen, comments and
   24-bit integers are only read.
-- **Richer data.** Lists, N-dimensional arrays, binary data and images, for [binc v2](spec-proposals/binc-v2.md).
+- **Richer data.** Lists, N-dimensional arrays, binary data and images, and compaction, for
+  [binc v2](spec-proposals/binc-v2.md).
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

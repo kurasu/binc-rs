@@ -57,6 +57,10 @@ pub struct Config {
     /// The number of bytes in the largest array, without compression
     pub max_array: usize,
     pub max_connections: usize,
+    /// Remove history from documents that is older than this. By default, everything is kept.
+    pub keep_history: Option<Duration>,
+    /// How often to look for it in documents that are open
+    pub compaction_interval: Duration,
     /// Web pages that may connect if there is no token, such as `https://example.com`. Those on this computer
     /// always can.
     pub origins: Vec<String>,
@@ -74,6 +78,8 @@ impl Config {
             max_message: 16 << 20,
             max_array: DEFAULT_MAX_ARRAY_SIZE,
             max_connections: 1000,
+            keep_history: None,
+            compaction_interval: Duration::from_secs(3600),
             origins: vec![],
         }
     }
@@ -97,6 +103,8 @@ enum Input {
     Checked(ConnectionId, Result<Person, RemoteError>),
     /// The token is not valid any more
     Expired(ConnectionId),
+    /// Look for old history
+    Tick,
 }
 
 /// Messages to a client. The connection is closed after sending them when this is dropped.
@@ -160,6 +168,8 @@ fn run_engine(
         // Storing changes takes a few milliseconds, but not longer if there are more. So everything that has arrived
         // in the meantime is handled together. Nobody is told anything before that.
         let mut actions = vec![];
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        server.set_time(now.map_or(0, |now| now.as_millis() as u64));
         let mut next = Some(input);
         let mut count = 0;
         while let Some(input) = next.take() {
@@ -181,6 +191,7 @@ fn run_engine(
                 }
                 Input::Checked(id, result) => server.checked(id, result),
                 Input::Expired(id) => server.expire(id),
+                Input::Tick => server.tick(),
             });
             count += 1;
             if count < QUEUE_LENGTH {
@@ -402,7 +413,8 @@ pub struct Running {
 pub fn start(config: Config) -> io::Result<Running> {
     let storage = FileStorage::new(&config.directory)?;
     let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
-        .with_max_array_size(config.max_array);
+        .with_max_array_size(config.max_array)
+        .with_history(config.keep_history.map(|keep| keep.as_millis() as u64));
     let login = config.login.clone().map(Login::new).transpose()?;
     if let Some(login) = &login {
         server = server.with_login(login.info());
@@ -426,6 +438,17 @@ pub fn start(config: Config) -> io::Result<Running> {
     let engine = std::thread::Builder::new()
         .name("engine".to_string())
         .spawn(move || run_engine(server, receiver, checker))?;
+    if config.keep_history.is_some() {
+        let (inputs, interval) = (inputs.clone(), config.compaction_interval);
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if inputs.send(Input::Tick).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
     let shared = Arc::new(Shared {
         connections: Arc::new(Semaphore::new(config.max_connections)),
         config,

@@ -5,14 +5,15 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
 use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo, ServerStatus};
+use binc_server::{Config, start};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -485,6 +486,206 @@ fn bad_clients_only_hurt_themselves() {
     assert_eq!(status(&doc), ServerStatus::Live);
     add(&doc, "a");
     doc.wait(LIMIT).unwrap();
+}
+
+/// Passes everything on between clients and a server, until it is told not to
+struct Proxy {
+    port: u16,
+    /// Nothing comes back from the server
+    is_mute: AtomicBool,
+    /// Nobody can connect, and the connections end
+    is_down: AtomicBool,
+}
+
+impl Proxy {
+    fn start(server: std::net::SocketAddr) -> Arc<Proxy> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = Arc::new(Proxy {
+            port: listener.local_addr().unwrap().port(),
+            is_mute: AtomicBool::new(false),
+            is_down: AtomicBool::new(false),
+        });
+        let result = proxy.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let client = client.unwrap();
+                if proxy.is_down.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let server = TcpStream::connect(server).unwrap();
+                let streams = [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server, client),
+                ];
+                for (is_answer, (from, to)) in [false, true].into_iter().zip(streams) {
+                    let proxy = proxy.clone();
+                    std::thread::spawn(move || proxy.pass_on(from, to, is_answer));
+                }
+            }
+        });
+        result
+    }
+
+    fn pass_on(&self, mut from: TcpStream, mut to: TcpStream, is_answer: bool) {
+        from.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let mut buffer = [0; 4096];
+        while !self.is_down.load(Ordering::Relaxed) {
+            let count = match from.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue;
+                }
+                Err(_) => break,
+            };
+            if is_answer && self.is_mute.load(Ordering::Relaxed) {
+                continue;
+            }
+            if to.write_all(&buffer[..count]).is_err() {
+                break;
+            }
+        }
+        let _ = to.shutdown(Shutdown::Both);
+        let _ = from.shutdown(Shutdown::Both);
+    }
+}
+
+/// The answer to a change is lost, and when the client comes back, the server has no history from before that. The
+/// program can be closed in the meantime.
+#[test]
+fn answer_is_lost_and_history_removed() {
+    for is_closed in [false, true] {
+        let name = format!("binc-unclear-{is_closed}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(folder.join("server")).unwrap();
+        let mut config = Config::new(folder.join("server"), ([127, 0, 0, 1], 0).into());
+        config.tcp_address = Some(([127, 0, 0, 1], 0).into());
+        config.keep_history = Some(Duration::from_millis(1000));
+        config.compaction_interval = Duration::from_millis(100);
+        let running = start(config).unwrap();
+        let proxy = Proxy::start(running.tcp_address.unwrap());
+        let direct = format!("binc://{}/a.binc", running.address);
+        Repo::new().create().upload(&direct).unwrap();
+        let stored = || {
+            let file = fs::read(folder.join("server/a.binc")).unwrap();
+            Document::read(&mut file.as_slice()).unwrap()
+        };
+
+        let url = format!("binc+tcp://127.0.0.1:{}/a.binc", proxy.port);
+        let repo = || Repo::new().with_storage(folder.join("client"));
+        let mut doc = open(&repo(), &url);
+        add(&doc, "first");
+        doc.wait(LIMIT).unwrap();
+        proxy.is_mute.store(true, Ordering::Relaxed);
+        add(&doc, "sent");
+        wait_until("the change is stored", || stored().find_roots().len() == 2);
+        proxy.is_down.store(true, Ordering::Relaxed);
+        wait_until("noticing", || {
+            matches!(status(&doc), ServerStatus::Offline(_))
+        });
+        add(&doc, "not sent");
+        if is_closed {
+            drop(doc);
+            doc = repo().open(&url).unwrap();
+        }
+        assert_eq!(names(&doc), ["first", "sent", "not sent"]);
+        assert_eq!(doc.unclear(), 0);
+
+        let other = open(&Repo::new(), &direct);
+        wait_until("everything is removed", || {
+            let document = stored();
+            document.journal.beginning() == document.num_operations()
+        });
+        let events = doc.subscribe();
+        proxy.is_mute.store(false, Ordering::Relaxed);
+        proxy.is_down.store(false, Ordering::Relaxed);
+        doc.retry();
+        wait_until("the question", || doc.unclear() == 1);
+        assert!(matches!(doc.wait(LIMIT), Err(Error::Unclear)));
+        assert!(events.try_iter().any(|e| e == Event::Unclear));
+        // It is there twice, so the user can see what to do
+        assert_eq!(names(&doc), ["first", "sent", "sent", "not sent"]);
+        assert_eq!(stored().find_roots().len(), 2);
+
+        doc.discard_unclear();
+        doc.wait(LIMIT).unwrap();
+        assert_eq!(names(&doc), ["first", "sent", "not sent"]);
+        wait_until("the other one sees it", || names(&other) == names(&doc));
+        drop((doc, other, running));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+/// The server removes the history again and again, while everyone edits
+#[test]
+fn history_is_removed() {
+    let folder = std::env::temp_dir().join(format!("binc-history-{}", std::process::id()));
+    fs::create_dir_all(folder.join("server")).unwrap();
+    let mut config = Config::new(folder.join("server"), ([127, 0, 0, 1], 0).into());
+    config.keep_history = Some(Duration::from_millis(300));
+    config.compaction_interval = Duration::from_millis(200);
+    let running = start(config).unwrap();
+    let url = format!("binc://{}/a.binc", running.address);
+    Repo::new().create().upload(&url).unwrap();
+
+    const COUNT: usize = 100;
+    let docs: Vec<DocHandle> = (0..3).map(|_| open(&Repo::new(), &url)).collect();
+    let events: Vec<_> = docs.iter().map(DocHandle::subscribe).collect();
+    std::thread::scope(|scope| {
+        for (i, doc) in docs.iter().enumerate() {
+            scope.spawn(move || {
+                for n in 0..COUNT {
+                    add(doc, &format!("{i}/{n}"));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                wait_until("everything is sent", || {
+                    if doc.unclear() > 0 {
+                        doc.send_again();
+                    }
+                    doc.wait(LIMIT).is_ok()
+                });
+            });
+        }
+    });
+    let is_problem = |e: &Event| matches!(e, Event::Rejected { .. });
+    assert!(
+        !events
+            .iter()
+            .flat_map(|e| e.try_iter())
+            .any(|e| is_problem(&e))
+    );
+    let stored = || {
+        let file = fs::read(folder.join("server/a.binc")).unwrap();
+        Document::read(&mut file.as_slice()).unwrap()
+    };
+    // Now that nobody edits any more, all of the history gets old
+    wait_until("everything is removed", || {
+        let document = stored();
+        document.journal.beginning() == document.num_operations()
+    });
+    let expected = binc::dump::dump_tree(&stored().nodes);
+    for doc in &docs {
+        wait_until("connecting again", || {
+            doc.wait(LIMIT).is_ok() && binc::dump::dump_tree(doc.view().nodes()) == expected
+        });
+    }
+    for doc in &docs {
+        let mut all = names(doc);
+        let own = |all: &[String], i: usize| -> Vec<String> {
+            let own = all.iter().filter(|n| n.starts_with(&format!("{i}/")));
+            own.cloned().collect()
+        };
+        for i in 0..docs.len() {
+            let expected: Vec<_> = (0..COUNT).map(|n| format!("{i}/{n}")).collect();
+            assert_eq!(own(&all, i), expected);
+        }
+        all.dedup();
+        assert_eq!(all.len(), COUNT * docs.len());
+    }
+    drop(docs);
+    drop(running);
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 struct Random(u64);

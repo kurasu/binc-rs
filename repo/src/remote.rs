@@ -9,7 +9,7 @@ use crate::time::{Instant, sleep_until, timeout};
 use crate::tokens::{Access, Token};
 use crate::{Error, Event, Notice};
 use binc::document::Document;
-use binc::replica::Replica;
+use binc::replica::{Replica, Unconfirmed};
 use binc_protocol::client::{self, Client, DocumentId, Status};
 use binc_protocol::message::{Entry, ErrorCode, LoginInfo, Presence, RemoteError};
 use binc_protocol::transport::{self, Reader, Received, SILENCE, Writer};
@@ -101,13 +101,23 @@ impl State {
         }
     }
 
+    /// Whether there are changes that the server will answer
+    fn is_sending(&self) -> bool {
+        self.replica().drafts().len() > 0 && self.replica().unclear() == 0
+    }
+
     fn pending(&self, url: &DocumentUrl) -> Pending {
+        let mut unconfirmed = self.replica().unconfirmed();
+        if self.client.status(self.id) == Some(Status::Live) && unconfirmed.unclear == 0 {
+            // They may be sent before this is stored the next time
+            unconfirmed.sent = unconfirmed.drafts.len();
+        }
         Pending {
             url: url.to_string(),
             session: self.client.session(),
             connections: self.client.connections(),
             person: self.person.clone(),
-            drafts: self.replica().drafts().cloned().collect(),
+            unconfirmed,
         }
     }
 
@@ -136,6 +146,7 @@ impl State {
                     self.subscribers.send(&Event::Rejected { reason });
                     self.subscribers.send(&Event::Changed);
                 }
+                client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error.text),
                 _ => {}
@@ -171,14 +182,14 @@ impl Remote {
         if let Some(folder) = folder {
             match Cache::open(folder, &url.to_string()) {
                 Ok(stored) => {
-                    let mut drafts = vec![];
+                    let mut unconfirmed = Unconfirmed::default();
                     if let Some(pending) = stored.pending {
                         let session = pending.session;
                         client = Client::resume(NAME, "", session, pending.connections);
                         person = pending.person;
-                        drafts = pending.drafts;
+                        unconfirmed = pending.unconfirmed;
                     }
-                    replica = Replica::resume(Uuid::new_v4(), stored.document, drafts);
+                    replica = Replica::resume(Uuid::new_v4(), stored.document, unconfirmed);
                     notice = stored.damaged.map(Notice::DamagedChanges);
                     cache = Some(stored.cache);
                 }
@@ -247,8 +258,7 @@ impl Remote {
     pub fn edit<R>(&self, edit: impl FnOnce(&mut Client, DocumentId) -> R) -> Result<R, Error> {
         let mut state = lock(&self.shared.state);
         let state = &mut *state;
-        // Every document on a server has at least an id. This one has never been here.
-        if state.replica().revision() == 0 {
+        if !state.replica().is_received() {
             return Err(Error::NotReceived);
         }
         let result = edit(&mut state.client, state.id);
@@ -299,7 +309,7 @@ impl Remote {
     pub fn wait(&self, limit: Duration) -> Result<(), Error> {
         let is_waiting = |state: &mut State| match state.status() {
             ServerStatus::Opening => true,
-            ServerStatus::Live => state.replica().drafts().len() > 0,
+            ServerStatus::Live => state.is_sending(),
             _ => false,
         };
         let state = lock(&self.shared.state);
@@ -313,6 +323,7 @@ impl Remote {
                 Err(Error::Server(reason))
             }
             ServerStatus::LoginNeeded(login) => Err(Error::LoginNeeded(login)),
+            _ if state.replica().unclear() > 0 => Err(Error::Unclear),
             _ if result.timed_out() => Err(Error::Server("the server doesn't answer".into())),
             _ => Ok(()),
         }
@@ -356,7 +367,7 @@ impl Shared {
         let start = Instant::now();
         let is_sending = || {
             let state = lock(&self.state);
-            state.status() == ServerStatus::Live && state.replica().drafts().len() > 0
+            state.status() == ServerStatus::Live && state.is_sending()
         };
         while is_sending() && start.elapsed() < LAST_WAIT {
             sleep_until(Instant::now() + Duration::from_millis(5)).await;
@@ -633,7 +644,7 @@ impl Worker {
             document.write(&mut bytes)?;
             cache.save_document(&bytes, revision)
         });
-        let has_drafts = !pending.drafts.is_empty();
+        let has_drafts = !pending.unconfirmed.drafts.is_empty();
         self.save_at = None;
         if with_document {
             self.save_document_at = None;

@@ -1,9 +1,11 @@
+use binc::compact::parse_age;
 use binc_server::{Config, LoginConfig, start};
 use clap::Parser;
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// Let any number of clients edit the binc documents in a directory at the same time
 #[derive(Parser)]
@@ -46,6 +48,17 @@ struct Arguments {
 
     #[arg(long, default_value_t = 1000)]
     max_connections: usize,
+
+    /// Remove the history of documents that is older than this, such as 30d, 8w, 6m (months) or 1y. Nobody can undo
+    /// that. By default, everything is kept.
+    #[arg(long, value_name = "AGE", value_parser = age)]
+    keep_history: Option<Duration>,
+}
+
+fn age(text: &str) -> Result<Duration, String> {
+    let age = parse_age(text).filter(|age| *age > 0);
+    let age = age.ok_or("expected something like 30d, 8w, 6m or 1y")?;
+    Ok(Duration::from_millis(age))
 }
 
 /// The file for `--config`
@@ -94,6 +107,7 @@ fn main() -> ExitCode {
     config.max_message = arguments.max_message << 20;
     config.max_array = arguments.max_array.saturating_mul(1 << 20);
     config.max_connections = arguments.max_connections;
+    config.keep_history = arguments.keep_history;
     let directory = config.directory.display().to_string();
     match start(config) {
         Ok(server) => {

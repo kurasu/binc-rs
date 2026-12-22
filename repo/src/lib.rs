@@ -69,6 +69,8 @@ pub enum Error {
     LoginNeeded(Box<LoginInfo>),
     /// The document has not been received from the server yet, so it can't be edited or copied
     NotReceived,
+    /// The user has to decide about changes first, see `DocHandle::unclear`
+    Unclear,
     /// Only the server can remove the history of a document that it has
     OnlyServer,
 }
@@ -89,6 +91,10 @@ impl Display for Error {
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")
             }
+            Error::Unclear => write!(
+                f,
+                "nobody can tell whether the server has some changes that were made here"
+            ),
             Error::OnlyServer => {
                 write!(f, "only the server can remove the history of this document")
             }

@@ -163,18 +163,27 @@ impl NodeStore {
     }
 }
 
+/// What a server knows about the transactions that a client sends
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Origin<'a> {
+    /// Replaces the author of transactions, and of new comments
+    pub author: Option<&'a str>,
+    /// The time now, in milliseconds since 1970, for transactions that don't have one
+    pub time: u64,
+}
+
 impl Document {
     /// Add a transaction or a snapshot from a client, as a server does: replace the aliases, correct the indexes, and
     /// check the result. If it is invalid, nothing changes.
     ///
     /// `aliases` has those from earlier in the same submission, and `places` one place for each node that is
-    /// added or moved, as far as they are known. `author` replaces the one in the transaction, and in new comments. `moved` has the arrays
+    /// added or moved, as far as they are known. `moved` has the arrays
     /// that others have changed since the client got its last revision.
     pub fn accept(
         &mut self,
         journal: &Journal,
         transaction: Range<usize>,
-        author: Option<&str>,
+        origin: Origin,
         aliases: &mut AliasMap,
         places: &mut impl Iterator<Item = Place>,
         moved: &mut Moved,
@@ -190,12 +199,16 @@ impl Document {
             let mut operation = original.clone();
             if let Operation::Transaction { info, .. } | Operation::Snapshot { info } =
                 &mut operation
-                && let Some(author) = author
             {
-                info.author = author.to_string();
+                if let Some(author) = origin.author {
+                    info.author = author.to_string();
+                }
+                if info.time == 0 {
+                    info.time = origin.time;
+                }
             }
             if let Operation::AddComment { author: writer, .. } = &mut operation
-                && let Some(author) = author
+                && let Some(author) = origin.author
             {
                 *writer = author.to_string();
             }

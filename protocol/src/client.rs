@@ -31,6 +31,10 @@ pub enum Event {
         draft: Draft,
         reason: String,
     },
+    /// Changes were sent without an answer, and nobody can tell whether the server has them, because it has removed
+    /// the history since then. Nothing is sent until the user decides: `Client::send_again` or
+    /// `Client::discard_unclear`. See `Replica::unclear` for the number of them.
+    Unclear(DocumentId),
     /// The document can't be opened. If the server says so, it is tried again with the next connection. If
     /// this client can't make sense of what it gets (`ErrorCode::Local`), only after `Client::retry`.
     Failed {
@@ -384,6 +388,25 @@ impl Client {
         }
     }
 
+    /// Send the changes again of which nobody knows whether the server has them, see `Event::Unclear`
+    pub fn send_again(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.replica.send_again();
+            self.submit(id);
+        }
+    }
+
+    /// Give up the changes of which nobody knows whether the server has them, see `Event::Unclear`
+    pub fn discard_unclear(&mut self, id: DocumentId) {
+        if let Some(open) = self.documents.get_mut(&id)
+            && open.replica.unclear() > 0
+        {
+            open.replica.discard_unclear();
+            self.events.push_back(Event::Changed(id));
+            self.submit(id);
+        }
+    }
+
     pub fn replica(&self, id: DocumentId) -> Option<&Replica> {
         self.documents.get(&id).map(|open| &open.replica)
     }
@@ -487,7 +510,7 @@ impl Client {
             let revision = replica.revision() as u64;
             let message = ClientMessage::Open {
                 path: open.path.clone(),
-                id: replica.confirmed().id(),
+                id: replica.document_id(),
                 revision,
                 hash: (revision > 0).then(|| replica.hash()),
             };
@@ -512,6 +535,9 @@ impl Client {
         let (State::Live { channel }, None) = (open.state, open.submitted) else {
             return;
         };
+        if open.replica.unclear() > 0 {
+            return;
+        }
         let max_size = max_size.saturating_sub(ROOM_FOR_FIELDS);
         // A place takes at most 9 bytes
         let size = |draft: &Draft| draft.encode().len() + 9 * draft.places.len();
@@ -707,7 +733,7 @@ impl Client {
             if start != 0 {
                 return protocol_error("the document starts at the wrong revision");
             }
-            let old_id = replica.confirmed().id();
+            let old_id = replica.document_id();
             if old_id.is_some() && old_id != id {
                 // These were made for another document
                 while let Some(draft) = replica.reject_first() {
@@ -718,8 +744,9 @@ impl Client {
                     });
                 }
             }
-            replica.restart(true);
+            replica.restart();
         }
+        replica.check_revision(usize::try_from(revision).unwrap_or(usize::MAX));
         open.state = State::CatchingUp { channel, revision };
         self.check_live(document);
         Ok(())
@@ -746,6 +773,9 @@ impl Client {
             open.failures = 0;
             open.replica.update_view();
             self.events.push_back(Event::Changed(id));
+            if open.replica.unclear() > 0 {
+                self.events.push_back(Event::Unclear(id));
+            }
             self.submit(id);
         }
     }
@@ -798,7 +828,7 @@ impl Client {
         let Some(open) = self.documents.get_mut(&id) else {
             return;
         };
-        open.replica.restart(false);
+        open.replica.restart();
         open.submitted = None;
         open.forget_people();
         open.failures += 1;

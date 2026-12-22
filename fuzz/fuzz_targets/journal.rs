@@ -31,6 +31,13 @@ fuzz_target!(|data: &[u8]| {
         assert!(Document::read(&mut bytes.as_slice()).is_ok());
     }
 
+    // The history can be removed anywhere. This compares the documents itself.
+    let journal = &loaded.document.journal;
+    if let Ok(Some(new)) = loaded.document.compact(journal.previous_boundary(journal.len() / 2)) {
+        let new = Document::read(&mut save(&new).as_slice()).unwrap();
+        assert_eq!(new.nodes.root().children, loaded.document.nodes.root().children);
+    }
+
     if let Ok(repaired) = repair(&mut file.as_slice()) {
         let bytes = save(&repaired.document);
         assert!(Document::read(&mut bytes.as_slice()).is_ok());

@@ -4,7 +4,7 @@ use crate::message::{
     ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage, choose_version,
 };
-use binc::alias::AliasMap;
+use binc::alias::{AliasMap, Origin};
 use binc::document::Document;
 use binc::error::Problem;
 use binc::hash::RunningHash;
@@ -34,6 +34,9 @@ pub trait Storage {
     /// Make sure that everything that was added survives a crash. If this fails, a file may still have any part of
     /// what was added since the last time.
     fn sync(&mut self) -> io::Result<()>;
+    /// Replace the contents of a file. After a crash, it has either the old or the new contents, and the new ones after
+    /// the next `sync`. If this fails, nothing has changed.
+    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Cut off the end of a file, which was not completely written
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()>;
 }
@@ -139,6 +142,10 @@ pub struct Server<S> {
     max_size: usize,
     max_array_size: usize,
     checkpoint_distance: usize,
+    /// In milliseconds
+    keep_history: Option<u64>,
+    /// In milliseconds since 1970, or 0 if nobody has told
+    now: u64,
     connections: BTreeMap<ConnectionId, Connection>,
     last_connection: ConnectionId,
     /// The documents that someone follows
@@ -186,6 +193,8 @@ impl<S: Storage> Server<S> {
             max_size,
             max_array_size: DEFAULT_MAX_ARRAY_SIZE,
             checkpoint_distance: Journal::CHECKPOINT_DISTANCE,
+            keep_history: None,
+            now: 0,
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
@@ -204,6 +213,75 @@ impl<S: Storage> Server<S> {
     pub fn with_checkpoint_distance(mut self, distance: usize) -> Self {
         self.checkpoint_distance = distance;
         self
+    }
+
+    /// Remove history from documents (SP11) that is older than this, in milliseconds. By default, everything is kept.
+    /// Call `tick` from time to time.
+    pub fn with_history(mut self, keep: Option<u64>) -> Self {
+        self.keep_history = keep;
+        self
+    }
+
+    /// Tell the time, in milliseconds since 1970. If old history is removed, transactions get it that don't have one.
+    pub fn set_time(&mut self, now: u64) {
+        self.now = now;
+    }
+
+    /// Remove old history from the documents that are open, if that is wanted. For the others, this happens when somebody
+    /// opens them. Clients that have such a document open have to connect again, and receive it from the start.
+    /// Once an hour is often enough.
+    pub fn tick(&mut self) -> Vec<Action> {
+        for path in self.documents.keys().cloned().collect::<Vec<_>>() {
+            let Some(open) = self.documents.remove(&path) else {
+                continue;
+            };
+            if self.compact(&path, &open.document).is_none() {
+                self.documents.insert(path, open);
+                continue;
+            }
+            let text = "the server has removed old history from the document";
+            self.refuse_followers(open, &error(ErrorCode::TryLater, text));
+        }
+        std::mem::take(&mut self.actions)
+    }
+
+    /// Remove old history, and return the new document if there was any
+    fn compact(&mut self, path: &str, document: &Document) -> Option<Document> {
+        let keep = self.keep_history?;
+        // Clients have to load the document again, so do more at once instead of a bit every hour
+        let limit = self.now.checked_sub(keep.saturating_add(keep / 4))?;
+        if document.journal.oldest_time()? >= limit {
+            return None;
+        }
+        let revision = document.journal.revision_at(self.now - keep);
+        let new = match document.compact(revision) {
+            Ok(new) => new?,
+            Err(e) => {
+                log::warn!("can't remove old history from {path}: {e}");
+                return None;
+            }
+        };
+        let mut data = vec![];
+        let result = new.write(&mut data);
+        if let Err(e) = result.and_then(|()| self.storage.replace(path, &data)) {
+            log::warn!("can't replace {path}, to remove old history: {e}");
+            return None;
+        }
+        let old_size = document.journal.file_length();
+        log::info!(
+            "removed old history from {path}, which had {old_size} bytes and has {} now",
+            data.len()
+        );
+        Some(new)
+    }
+
+    /// Everyone who has a document open has to connect again, which reads the file
+    fn refuse_followers(&mut self, open: OpenDocument, e: &RemoteError) {
+        for follower in open.followers {
+            if self.connections.contains_key(&follower.connection) {
+                self.refuse(follower.connection, 0, e.clone());
+            }
+        }
     }
 
     /// Let people in who have logged in. An empty token doesn't let everyone in any more, but one that is set
@@ -229,8 +307,6 @@ impl<S: Storage> Server<S> {
         self.last_connection
     }
 
-    /// Tell that a connection is closed, and return what to tell the others. It is fine if the server knows
-    /// already.
     /// Call this before doing any of the actions that the other functions have returned, and do those that this
     /// returns instead. Only then are the changes stored, and may others know about them.
     ///
@@ -250,6 +326,8 @@ impl<S: Storage> Server<S> {
         actions
     }
 
+    /// Tell that a connection is closed, and return what to tell the others. It is fine if the server knows
+    /// already.
     pub fn disconnect(&mut self, connection: ConnectionId) -> Vec<Action> {
         self.remove(connection);
         std::mem::take(&mut self.actions)
@@ -552,6 +630,10 @@ impl<S: Storage> Server<S> {
             }
             Some(problem) => return Err(error(ErrorCode::Storage, problem)),
         }
+        // Nobody has it open, so nobody has to load it again
+        if let Some(new) = self.compact(path, &document) {
+            document = new;
+        }
         Ok(OpenDocument {
             hash: document.journal.running_hash(document.num_operations()),
             document,
@@ -712,11 +794,15 @@ impl<S: Storage> Server<S> {
         let mut rejected = None;
         for transaction in submitted.transactions() {
             let document = &mut open.document;
-            let author = author.as_deref();
+            let origin = Origin {
+                author: author.as_deref(),
+                // Otherwise nobody would know when it is old. Those from before count as old as the next one.
+                time: self.keep_history.map_or(0, |_| self.now),
+            };
             let result = document.accept(
                 &submitted,
                 transaction,
-                author,
+                origin,
                 &mut aliases,
                 &mut places,
                 &mut moved,
@@ -749,11 +835,8 @@ impl<S: Storage> Server<S> {
                 // What is in memory is not what is stored. The clients have to connect again, which reads
                 // the file.
                 let e = storage_error(e);
-                let open = self.documents.remove(&path);
-                for follower in open.map(|o| o.followers).unwrap_or_default() {
-                    if self.connections.contains_key(&follower.connection) {
-                        self.refuse(follower.connection, 0, e.clone());
-                    }
+                if let Some(open) = self.documents.remove(&path) {
+                    self.refuse_followers(open, &e);
                 }
                 return;
             }

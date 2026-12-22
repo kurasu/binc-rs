@@ -106,6 +106,12 @@ impl Storage for Memory {
         Ok(())
     }
 
+    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let file = self.0.get_mut(path).ok_or(io::ErrorKind::NotFound)?;
+        *file = data.to_vec();
+        Ok(())
+    }
+
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
         let file = self.0.get_mut(path).ok_or(io::ErrorKind::NotFound)?;
         file.truncate(usize::try_from(length).map_err(io::Error::other)?);

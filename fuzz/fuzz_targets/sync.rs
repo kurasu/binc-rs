@@ -35,6 +35,11 @@ impl Storage for OneFile {
         self.0.truncate(length as usize);
         Ok(())
     }
+
+    fn replace(&mut self, _: &str, data: &[u8]) -> io::Result<()> {
+        self.0 = data.to_vec();
+        Ok(())
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -102,7 +107,11 @@ fuzz_target!(|data: &[u8]| {
         let _ = client.receive(message);
     }
 
-    // Whatever the server has stored can be read again
-    let data = server.into_storage().0;
-    Document::read(&mut data.as_slice()).unwrap();
+    // Whatever the server has stored can be read again, also after it has removed some history
+    let before = Document::read(&mut server.storage().0.as_slice()).unwrap();
+    let mut server = server.with_history(Some(1));
+    server.set_time(1 << 40);
+    server.tick();
+    let after = Document::read(&mut server.into_storage().0.as_slice()).unwrap();
+    assert_eq!(before.nodes.root().children, after.nodes.root().children);
 });

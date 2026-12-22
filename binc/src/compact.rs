@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 /// The message of the transactions that make the first state. People read it in the history. Nothing in the format
 /// depends on it, but this library doesn't undo them.
-const MESSAGE: &str = "Earlier history was removed";
+pub const MESSAGE: &str = "Earlier history was removed";
 
 /// Read how much history to keep, such as `30d`, `8w`, `6m` or `2y`, or `nothing`. Returns milliseconds. A month has 30 days,
 /// and a year 365.

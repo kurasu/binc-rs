@@ -1,6 +1,6 @@
 //! Property tests for the codec and for replaying journals.
 
-use binc::alias::AliasMap;
+use binc::alias::{AliasMap, Origin};
 use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::{AttributeValue, Image};
 use binc::comments::CommentId;
@@ -798,7 +798,7 @@ proptest! {
         let journal = Journal::parse_operations(&bytes).unwrap();
         let before = (format!("{:?}", doc.nodes), save(&doc));
         let mut places = std::iter::empty();
-        let result = doc.accept(&journal, 0..journal.len(), None, &mut AliasMap::default(), &mut places, &mut Moved::default());
+        let result = doc.accept(&journal, 0..journal.len(), Origin::default(), &mut AliasMap::default(), &mut places, &mut Moved::default());
         prop_assert!(result.is_err());
         prop_assert_eq!(before, (format!("{:?}", doc.nodes), save(&doc)));
     }

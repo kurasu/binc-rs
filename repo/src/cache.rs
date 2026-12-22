@@ -5,7 +5,7 @@ use crate::file::{OpenFile, lock, replace};
 use binc::document::Document;
 use binc::place::Place;
 use binc::readwrite::{ReadExt, WriteExt};
-use binc::replica::{Draft, Replica};
+use binc::replica::{Draft, KnownPoint, Replica, Unconfirmed};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io;
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const MAGIC: &[u8; 8] = b"bincpend";
-/// Version 1 had no person
-const VERSION: u64 = 3;
+/// Version 1 had no person, and before 4, all drafts counted as sent
+const VERSION: u64 = 4;
 const HASH_SIZE: usize = 32;
 
 /// The changes that the server doesn't have yet, and what the client has to remember about its connections
@@ -24,7 +24,7 @@ pub(crate) struct Pending {
     pub connections: u64,
     /// Who made the changes, see `Token::person`
     pub person: String,
-    pub drafts: Vec<Draft>,
+    pub unconfirmed: Unconfirmed,
 }
 
 impl Pending {
@@ -37,8 +37,9 @@ impl Pending {
             w.write_bytes(self.session.as_bytes())?;
             w.write_varint(self.connections)?;
             w.write_str(&self.person)?;
-            w.write_length(self.drafts.len())?;
-            for draft in &self.drafts {
+            let drafts = &self.unconfirmed.drafts;
+            w.write_length(drafts.len())?;
+            for draft in drafts {
                 w.write_bytes(&draft.encode())?;
                 w.write_length(draft.places.len())?;
                 for place in &draft.places {
@@ -46,6 +47,19 @@ impl Pending {
                 }
                 // 0 means that a position in an array is wrong
                 w.write_length(draft.known.map_or(0, |known| known + 1))?;
+            }
+            w.write_length(self.unconfirmed.sent)?;
+            w.write_length(self.unconfirmed.unclear)?;
+            let write_id = |w: &mut Vec<u8>, id: Option<Uuid>| {
+                w.write_bytes(id.as_ref().map_or(&[], |id| id.as_bytes()))
+            };
+            // The document is never empty, so 0 means that nothing is known
+            let known = self.unconfirmed.known.as_ref();
+            w.write_length(known.map_or(0, |known| known.revision))?;
+            if let Some(known) = known.filter(|known| known.revision > 0) {
+                w.write_bytes(&known.hash)?;
+                write_id(w, known.last)?;
+                write_id(w, known.document)?;
             }
             io::Result::Ok(())
         };
@@ -90,12 +104,33 @@ impl Pending {
             };
             drafts.push(Draft::decode(&transaction, places, known)?);
         }
+        let mut unconfirmed = Unconfirmed::from(drafts);
+        if version >= 4 {
+            unconfirmed.sent = r.read_length()?;
+            unconfirmed.unclear = r.read_length()?;
+            let read_id = |r: &mut &[u8]| -> io::Result<Option<Uuid>> {
+                match &r.read_bytes()?[..] {
+                    [] => Ok(None),
+                    id => Uuid::from_slice(id).map(Some).map_err(io::Error::other),
+                }
+            };
+            let revision = r.read_length()?;
+            if revision > 0 {
+                let hash = r.read_bytes()?;
+                unconfirmed.known = Some(KnownPoint {
+                    revision,
+                    hash: hash.try_into().map_err(|_| invalid("a wrong hash"))?,
+                    last: read_id(r)?,
+                    document: read_id(r)?,
+                });
+            }
+        }
         Ok(Pending {
             url,
             session,
             connections,
             person,
-            drafts,
+            unconfirmed,
         })
     }
 }
@@ -193,7 +228,8 @@ impl Cache {
     }
 
     pub fn needs_document(&self, replica: &Replica) -> bool {
-        replica.revision() != self.saved_revision
+        // While it is received again, it may have changes that are also in the other file
+        !replica.is_received_again() && replica.revision() != self.saved_revision
     }
 
     /// Call `save_pending` before, with what is pending at the same time or later
@@ -235,17 +271,32 @@ mod tests {
             session: Uuid::from_u128(2),
             connections: 3,
             person: "id".to_string(),
-            drafts: replica.drafts().cloned().collect(),
+            unconfirmed: Unconfirmed {
+                sent: 2,
+                unclear: 1,
+                known: Some(KnownPoint {
+                    revision: 7,
+                    hash: [5; 32],
+                    last: Some(Uuid::from_u128(6)),
+                    document: None,
+                }),
+                ..replica.unconfirmed()
+            },
         };
         let bytes = pending.encode();
         let decoded = Pending::decode(&bytes).unwrap();
         assert_eq!(decoded.encode(), bytes);
         assert_eq!((decoded.connections, decoded.person.as_str()), (3, "id"));
 
-        // The first version had no person, and no revision after each transaction
+        let stored = &decoded.unconfirmed;
+        assert_eq!((stored.sent, stored.unclear), (2, 1));
+        assert_eq!(stored.known, pending.unconfirmed.known);
+
+        // The first version had no person, no revision after each transaction, and nothing after those
         let mut old = bytes[..bytes.len() - HASH_SIZE].to_vec();
+        old.truncate(old.len() - (3 + 33 + 17 + 1));
         old.pop();
-        let last = pending.drafts[1].encode();
+        let last = pending.unconfirmed.drafts[1].encode();
         let position = old.windows(last.len()).position(|w| w == last);
         // The size of the transaction is before it
         old.remove(position.unwrap() - 2);
@@ -254,9 +305,13 @@ mod tests {
         old.drain(position..position + 3);
         old.extend(Sha256::digest(&old));
         let old = Pending::decode(&old).unwrap();
-        assert_eq!((old.person.as_str(), old.drafts.len()), ("", 2));
+        let old = (old.person, old.unconfirmed);
+        assert_eq!((old.0.as_str(), old.1.drafts.len()), ("", 2));
+        assert_eq!((old.1.sent, old.1.unclear, old.1.known), (2, 0, None));
 
-        let mut resumed = Replica::resume(Uuid::from_u128(4), Document::default(), decoded.drafts);
+        let unconfirmed = decoded.unconfirmed;
+        let mut resumed = Replica::resume(Uuid::from_u128(4), Document::default(), unconfirmed);
+        resumed.update_view();
         let names = |r: &Replica| format!("{:?}", r.nodes().nodes().collect::<Vec<_>>());
         assert_eq!(names(&resumed), names(&replica));
         // New aliases are different from the old ones

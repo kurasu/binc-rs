@@ -9,6 +9,9 @@ pub enum Event {
     Rejected {
         reason: String,
     },
+    /// There are changes of which nobody can tell whether the server has them. The user has to decide, see
+    /// `DocHandle::unclear`.
+    Unclear,
     /// Someone else opened or closed the document, or selected something else, see `DocHandle::people`
     People,
     /// The status of the server has changed, see `DocHandle::location`

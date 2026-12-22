@@ -672,6 +672,32 @@ impl DocHandle {
         }
     }
 
+    /// The number of changes that were sent to the server without an answer, and of which nobody can tell whether it has
+    /// them, because it has removed the history since then. They are shown as if it didn't. Nothing is sent before the
+    /// user has decided: `send_again` or `discard_unclear`. There is an `Event::Unclear` when this happens.
+    ///
+    /// Only possible if the connection was lost, and nobody changed the document for a long time after that.
+    pub fn unclear(&self) -> usize {
+        match &self.inner {
+            Inner::Local(_) => 0,
+            Inner::Remote(remote) => remote.read(|state| state.replica().unclear()),
+        }
+    }
+
+    /// Send the changes again that are unclear. If the server has them, they are in the document twice.
+    pub fn send_again(&self) {
+        if let Inner::Remote(remote) = &self.inner {
+            let _ = remote.edit(|client, id| client.send_again(id));
+        }
+    }
+
+    /// Give up the changes that are unclear. If the server doesn't have them, they are lost.
+    pub fn discard_unclear(&self) {
+        if let Inner::Remote(remote) = &self.inner {
+            let _ = remote.edit(|client, id| client.discard_unclear(id));
+        }
+    }
+
     /// Try at once to connect to the server, or to open the document again.
     /// This uses the token from when it was opened. After `Repo::set_token`, use `Repo::open`.
     pub fn retry(&self) {

@@ -8,6 +8,7 @@ use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
+use binc::replica::{Replica, Unconfirmed};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -52,6 +53,11 @@ impl Storage for Memory {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        *self.0.get_mut(path).unwrap() = data.to_vec();
         Ok(())
     }
 
@@ -1378,4 +1384,232 @@ fn old_positions_in_arrays() {
     setup.clients[0].0.undo(documents[0]);
     setup.deliver_all();
     assert_eq!(rows(&setup), [0, 10, 20, 22, 3]);
+}
+
+impl Setup {
+    /// The server removes everything that is older than 10 ms, 1 s after the last time
+    fn compact(&mut self, now: &mut u64) {
+        *now += 1000;
+        self.server.set_time(*now);
+        self.to_clients.extend(self.server.tick());
+        // Those that have the document open are told to connect again
+        for action in std::mem::take(&mut self.to_clients) {
+            match action {
+                Action::Send(to, message) => {
+                    let (client, _) = self.clients.iter_mut().find(|(_, c)| *c == to).unwrap();
+                    let result = client.receive(&message);
+                    assert!(
+                        matches!(result, Err(ConnectionError::Refused(e)) if e.code == ErrorCode::TryLater)
+                    );
+                }
+                Action::Close(id) => self.disconnect_client(id),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn disconnect_client(&mut self, id: ConnectionId) {
+        self.server.disconnect(id);
+        let (client, _) = self.clients.iter_mut().find(|(_, c)| *c == id).unwrap();
+        client.disconnected();
+    }
+
+    fn connect_client(&mut self, i: usize) {
+        self.clients[i].1 = self.server.connect();
+        self.clients[i].0.connected();
+        self.deliver_all();
+    }
+}
+
+/// The server removes old history while one client has the document open, and another one has been away. Nobody loses
+/// anything, not even edits with positions in arrays.
+#[test]
+fn old_history_is_removed() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.server.set_time(5);
+    setup.edit(0, documents[0], |tx| tx.set_name(ROOT, "no time"));
+    setup.deliver_all();
+    setup.server = setup.server.with_history(Some(10));
+    let mut now = 1_000_000;
+    setup.server.set_time(now);
+    let list = |values: &[u8]| Array::new(&[values.len()], values).unwrap();
+    setup.edit(0, documents[0], |tx| {
+        tx.set_attribute(ROOT, "list", list(&[1, 2, 3]))?;
+        tx.set_name(ROOT, "old")
+    });
+    setup.deliver_all();
+    now += 1000;
+    setup.server.set_time(now);
+    let name = |name: &'static str| move |tx: &mut Transaction| tx.set_name(ROOT, name);
+    setup.edit(1, documents[1], name("new"));
+    setup.deliver_all();
+    // The time comes from the server, because the clients didn't tell it. The first two are from before
+    // the server removed anything.
+    let times = |document: &Document| -> Vec<u64> {
+        let operations = document.journal.operations().iter();
+        let times = operations.filter_map(|o| match o {
+            Operation::Transaction { info, .. } => Some(info.time),
+            _ => None,
+        });
+        times.collect()
+    };
+    let stored = setup.stored();
+    assert_eq!(times(&stored), [0, 0, 1_000_000, 1_001_000]);
+
+    setup.disconnect_client(setup.clients[1].1);
+    let update = |tx: &mut Transaction| tx.update_array(ROOT, "list", &[2], &list(&[30]));
+    setup.edit(1, documents[1], update);
+    setup.edit(0, documents[0], |tx| tx.set_string(ROOT, "other", "a"));
+    setup.deliver_all();
+    now -= 999;
+    setup.compact(&mut now);
+    let new = setup.stored();
+    assert_eq!(new.id(), stored.id());
+    assert!(new.journal.beginning() > 0);
+    assert_eq!(times(&new), [1_000_000, 1_001_000, 1_001_000]);
+
+    // Both connect again. The view is there all the time.
+    assert_eq!(
+        setup.clients[0].0.status(documents[0]),
+        Some(Status::Offline)
+    );
+    let replica = setup.clients[0].0.replica(documents[0]).unwrap();
+    assert_eq!(replica.nodes().root().get_name(), Some("new"));
+    setup.connect_client(0);
+    setup.connect_client(1);
+    let events = setup.events(1);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Rejected { .. } | Event::Unclear(_)))
+    );
+    let nodes = setup.stored().nodes;
+    match nodes
+        .root()
+        .get_attribute(nodes.attribute_names.get_index("list").unwrap())
+    {
+        Some(AttributeValue::Array(a)) => assert_eq!(a.elements::<u8>().unwrap(), [1, 2, 30]),
+        other => panic!("{other:?}"),
+    }
+    for (i, document) in documents.iter().enumerate() {
+        let replica = setup.clients[i].0.replica(*document).unwrap();
+        assert_eq!(replica.hash(), setup.stored().hash());
+    }
+
+    // The first client can still undo what it did before, also with an array
+    setup.clients[0].0.undo(documents[0]);
+    setup.clients[0].0.undo(documents[0]);
+    setup.deliver_all();
+    let nodes = setup.stored().nodes;
+    let list = nodes.attribute_names.get_index("list").unwrap();
+    assert!(
+        nodes.root().get_attribute(list).is_some(),
+        "somebody has changed it since"
+    );
+    assert_eq!(nodes.root().get_name(), Some("new"));
+
+    // There is nothing more to remove yet
+    let before = setup.stored().hash();
+    assert!(setup.server.tick().is_empty());
+    assert_eq!(setup.stored().hash(), before);
+}
+
+/// A client sends a change, and the answer is lost. Then nobody changes the document for so long that all that this client
+/// knew is removed. Only the user can tell whether the change is there.
+#[test]
+fn unclear_changes() {
+    for (is_stored, sends_again) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut setup, documents) = Setup::new(2);
+        setup.server = setup.server.with_history(Some(10));
+        let mut now = 1_000_000;
+        setup.server.set_time(now);
+        let add = |name: &'static str| {
+            move |tx: &mut Transaction| {
+                let node = tx.add_node("item", ROOT)?;
+                tx.set_name(node, name)
+            }
+        };
+        setup.edit(0, documents[0], add("first"));
+        setup.deliver_all();
+        setup.edit(0, documents[0], add("sent"));
+        if is_stored {
+            setup.deliver_to_server();
+            setup.to_clients.clear();
+        } else {
+            while setup.clients[0].0.next_message().is_some() {}
+        }
+        setup.disconnect_client(setup.clients[0].1);
+        setup.edit(0, documents[0], add("not sent"));
+        setup.disconnect_client(setup.clients[1].1);
+
+        // It is removed when somebody opens the document
+        now += 1000;
+        setup.server.set_time(now);
+        setup.connect_client(1);
+        let document = setup.stored();
+        assert_eq!(document.journal.beginning(), document.num_operations());
+        setup.connect_client(0);
+        assert!(
+            setup
+                .events(0)
+                .iter()
+                .any(|e| matches!(e, Event::Unclear(_)))
+        );
+        let client = &mut setup.clients[0].0;
+        assert_eq!(client.replica(documents[0]).unwrap().unclear(), 1);
+        let before = setup.stored().hash();
+        assert_eq!(before, document.hash(), "nothing is sent before that");
+
+        let client = &mut setup.clients[0].0;
+        match sends_again {
+            true => client.send_again(documents[0]),
+            false => client.discard_unclear(documents[0]),
+        }
+        // A second time does nothing
+        client.send_again(documents[0]);
+        client.discard_unclear(documents[0]);
+        setup.deliver_all();
+        let mut expected = vec!["first"];
+        expected.extend(is_stored.then_some("sent"));
+        expected.extend(sends_again.then_some("sent"));
+        expected.push("not sent");
+        assert_eq!(names(&setup.stored()), expected);
+        let replica = setup.clients[0].0.replica(documents[0]).unwrap();
+        assert_eq!((replica.drafts().len(), replica.unclear()), (0, 0));
+    }
+}
+
+/// The history on the server isn't the one that the stored changes were made with, but it goes on with the stored
+/// document
+#[test]
+fn changes_from_a_later_revision() {
+    let (mut setup, _) = Setup::new(1);
+    let mut later = setup.stored();
+    let stored = setup.stored();
+    let list = |values: &[u8]| Array::new(&[values.len()], values).unwrap();
+    setup.disconnect_client(setup.clients[0].1);
+    later
+        .transact(|tx| tx.set_attribute(ROOT, "list", list(&[1, 2, 3])))
+        .unwrap();
+    let mut replica = Replica::resume(Uuid::from_u128(8), later, Unconfirmed::default());
+    replica
+        .transact(|tx| tx.update_array(ROOT, "list", &[1], &list(&[9])))
+        .unwrap();
+    replica.transact(|tx| tx.set_name(ROOT, "name")).unwrap();
+    let mut unconfirmed = replica.unconfirmed();
+    unconfirmed.sent = 0;
+    let replica = Replica::resume(Uuid::from_u128(9), stored, unconfirmed);
+    assert_eq!(replica.nodes().root().get_name(), Some("name"));
+
+    let mut client = Client::new("test", "secret", Uuid::from_u128(10));
+    let document = client.open_replica("doc.binc", replica);
+    setup.clients[0].0 = client;
+    setup.connect_client(0);
+    let reason = setup.events(0).into_iter().find_map(|e| match e {
+        Event::Rejected { reason, .. } => Some(reason),
+        _ => None,
+    });
+    assert!(reason.is_some());
+    assert_eq!(setup.stored().nodes.root().get_name(), Some("name"));
+    assert_eq!(setup.clients[0].0.status(document), Some(Status::Live));
 }

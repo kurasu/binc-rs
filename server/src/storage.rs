@@ -2,8 +2,8 @@
 
 use binc_protocol::message::Entry;
 use binc_protocol::server::Storage;
-use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,8 @@ pub struct FileStorage {
     sizes: HashMap<String, u64>,
     /// The files that were changed since the last `sync`
     changed: HashMap<String, Changed>,
+    /// The directories in which files were replaced since then
+    directories: HashSet<PathBuf>,
 }
 
 /// It stays locked until it is synced
@@ -64,6 +66,7 @@ impl FileStorage {
             _lock: file,
             sizes: HashMap::new(),
             changed: HashMap::new(),
+            directories: HashSet::new(),
         })
     }
 
@@ -76,6 +79,45 @@ impl FileStorage {
             return Err(ErrorKind::NotFound.into());
         }
         Ok(full)
+    }
+
+    /// Write a file completely before it gets its name. Whether the name survives a crash is up to `sync_directory`.
+    fn write_new(
+        &self,
+        full: &Path,
+        data: &[u8],
+        permissions: Option<Permissions>,
+    ) -> io::Result<()> {
+        let temporary = self.root.join(TEMPORARY_FILE);
+        let result = File::create(&temporary).and_then(|mut file| {
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            file.write_all(data)?;
+            file.sync_all()?;
+            fs::rename(&temporary, full)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// A file that is about to be changed, and its size. It is locked until the next `sync`.
+    fn changed(&mut self, path: &str) -> io::Result<(&mut File, u64)> {
+        if !self.changed.contains_key(path) {
+            let file = OpenOptions::new().append(true).open(self.existing(path)?)?;
+            lock(&file, "another program uses the file")?;
+            let synced = file.metadata()?.len();
+            let changed = Changed { file, synced };
+            self.changed.insert(path.to_string(), changed);
+        }
+        let file = &mut self.changed.get_mut(path).expect("just added").file;
+        let size = file.metadata()?.len();
+        if self.sizes.get(path) != Some(&size) {
+            return Err(io::Error::other("another program has changed the file"));
+        }
+        Ok((file, size))
     }
 
     fn make_directories(&self, path: &str) -> io::Result<PathBuf> {
@@ -134,16 +176,7 @@ impl Storage for FileStorage {
             return Err(ErrorKind::AlreadyExists.into());
         }
 
-        let temporary = self.root.join(TEMPORARY_FILE);
-        let result = File::create(&temporary).and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()?;
-            fs::rename(&temporary, &full)
-        });
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result?;
+        self.write_new(&full, data, None)?;
         sync_directory(&directory)?;
         self.sizes.insert(path.to_string(), data.len() as u64);
         Ok(())
@@ -160,25 +193,31 @@ impl Storage for FileStorage {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        if !self.changed.contains_key(path) {
-            let file = OpenOptions::new().append(true).open(self.existing(path)?)?;
-            lock(&file, "another program uses the file")?;
-            let synced = file.metadata()?.len();
-            let changed = Changed { file, synced };
-            self.changed.insert(path.to_string(), changed);
-        }
-        let file = &mut self.changed.get_mut(path).expect("just added").file;
-        let size = file.metadata()?.len();
-        if self.sizes.get(path) != Some(&size) {
-            return Err(io::Error::other("another program has changed the file"));
-        }
+        let (file, size) = self.changed(path)?;
         file.write_all(data)?;
         self.sizes
             .insert(path.to_string(), size + data.len() as u64);
         Ok(())
     }
 
+    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let full = self.existing(path)?;
+        let permissions = self.changed(path)?.0.metadata()?.permissions();
+        self.write_new(&full, data, Some(permissions))?;
+        // What was added to the old file is also in the new one, which is on the disk already, but not its name
+        self.changed.remove(path);
+        let directory = full.parent().expect("it is in the root").to_path_buf();
+        self.directories.insert(directory);
+        self.sizes.insert(path.to_string(), data.len() as u64);
+        Ok(())
+    }
+
     fn sync(&mut self) -> io::Result<()> {
+        // They stay in the list if this fails, because the old files could come back after a crash
+        for directory in &self.directories {
+            sync_directory(directory)?;
+        }
+        self.directories.clear();
         let changed: Vec<Changed> = self.changed.drain().map(|(_, c)| c).collect();
         let sync = |part: &[Changed]| {
             let results = part.iter().map(|c| c.file.sync_data());
@@ -280,6 +319,31 @@ mod tests {
         let file = File::open(folder.0.join("a/b/c")).unwrap();
         file.lock().unwrap();
         assert_eq!(kind(storage.append("a/b/c", b"8")), ErrorKind::ResourceBusy);
+    }
+
+    #[test]
+    fn replace() {
+        let folder = Folder::new("replace");
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.create("a/b", b"12").unwrap();
+        storage.append("a/b", b"3").unwrap();
+        storage.replace("a/b", b"new").unwrap();
+        storage.append("a/b", b"4").unwrap();
+        storage.sync().unwrap();
+        assert!(storage.directories.is_empty() && storage.changed.is_empty());
+        assert_eq!(fs::read(folder.0.join("a/b")).unwrap(), b"new4");
+        assert_eq!(kind(storage.replace("a/c", b"")), ErrorKind::NotFound);
+
+        // Not if somebody else has changed it, or is about to
+        fs::write(folder.0.join("a/b"), b"other contents").unwrap();
+        assert!(storage.replace("a/b", b"").is_err());
+        storage.read("a/b").unwrap();
+        storage.sync().unwrap();
+        let file = File::open(folder.0.join("a/b")).unwrap();
+        file.lock().unwrap();
+        assert_eq!(kind(storage.replace("a/b", b"")), ErrorKind::ResourceBusy);
+        assert_eq!(storage.read("a/b").unwrap(), b"other contents");
+        assert!(!folder.0.join(TEMPORARY_FILE).exists());
     }
 
     #[test]

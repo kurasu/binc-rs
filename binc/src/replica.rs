@@ -1,9 +1,9 @@
 //! A copy of a document that is on a server, together with the changes that the server doesn't have yet.
 
-use crate::alias::{AliasMap, Aliases, IdKind, defined_name};
+use crate::alias::{AliasMap, Aliases, IdKind, Origin, defined_name};
 use crate::document::Document;
 use crate::error::Error;
-use crate::hash::RunningHash;
+use crate::hash::{RunningHash, is_checkpoint};
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
@@ -13,6 +13,7 @@ use crate::reverse::{Step, forget_positions, merge};
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -155,6 +156,67 @@ impl Draft {
     }
 }
 
+/// The last thing that a client knew of a document. With this it finds out what is new after it had to receive the
+/// document again from the start, even if the server has removed old history (SP11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownPoint {
+    pub revision: usize,
+    pub hash: Hash,
+    /// The transaction or snapshot at the end, if it has an id
+    pub last: Option<Uuid>,
+    /// The id of the document
+    pub document: Option<Uuid>,
+}
+
+impl KnownPoint {
+    /// The revision of this in a journal, which may start at another point
+    fn find(&self, journal: &Journal) -> Option<usize> {
+        let is_same = self.revision <= journal.len()
+            && journal.is_boundary(self.revision)
+            && journal.hash_at(self.revision) == self.hash;
+        if is_same {
+            return Some(self.revision);
+        }
+        let last = self.last?;
+        let has_id = |range: &Range<usize>| transaction_id(journal, range.start) == Some(last);
+        journal.transactions().find(has_id).map(|range| range.end)
+    }
+}
+
+fn transaction_id(journal: &Journal, start: usize) -> Option<Uuid> {
+    match &journal.operations()[start] {
+        Operation::Transaction { info, .. } | Operation::Snapshot { info } => info.id,
+        _ => None,
+    }
+}
+
+/// What the server has not confirmed. Store this next to the confirmed document, to continue later.
+#[derive(Debug, Clone, Default)]
+pub struct Unconfirmed {
+    pub drafts: Vec<Draft>,
+    /// How many of them, from the first, may have been sent
+    pub sent: usize,
+    /// See `Replica::unclear`
+    pub unclear: usize,
+    /// `None` if it was not stored
+    pub known: Option<KnownPoint>,
+}
+
+impl From<Vec<Draft>> for Unconfirmed {
+    /// If nothing else is known about them
+    fn from(drafts: Vec<Draft>) -> Unconfirmed {
+        Unconfirmed {
+            sent: drafts.len(),
+            unclear: 0,
+            known: None,
+            drafts,
+        }
+    }
+}
+
+/// `Draft::known` for something that the document doesn't have yet
+const LATER: usize = usize::MAX - 1;
+
 /// The confirmed document, a queue of drafts, and the result of both.
 ///
 /// Edits are visible at once. The server decides the order of all changes, so the drafts are applied again
@@ -174,6 +236,11 @@ pub struct Replica {
     moved: Moved,
     /// The number of drafts that may have been sent, so they can't be changed any more
     sent: usize,
+    /// The number of those of which nobody can tell whether the server has them, see `unclear`
+    unclear: usize,
+    /// While the document is received again from the start: what was known before, or `None` if that was lost. Until
+    /// everything is here, `Draft::known` is 0 for what was right then.
+    again: Option<Option<KnownPoint>>,
     /// Whether the next edit may be merged into the last draft
     can_merge: bool,
     /// The real ids of confirmed aliases
@@ -198,6 +265,8 @@ impl Replica {
             view_revision: 0,
             moved: Moved::default(),
             sent: 0,
+            unclear: 0,
+            again: None,
             can_merge: false,
             aliases: AliasMap::default(),
             session,
@@ -209,9 +278,15 @@ impl Replica {
         replica
     }
 
-    /// Continue with a document and drafts that were stored. The session has to be a new one, or transactions
-    /// would get the same ids as earlier ones.
-    pub fn resume(session: Uuid, confirmed: Document, drafts: Vec<Draft>) -> Replica {
+    /// Continue with what was stored. The session has to be a new one, or transactions would get the same ids as earlier
+    /// ones. The document can be older than the rest, or empty if it was lost.
+    pub fn resume(session: Uuid, confirmed: Document, unconfirmed: Unconfirmed) -> Replica {
+        let Unconfirmed {
+            mut drafts,
+            sent,
+            unclear,
+            known,
+        } = unconfirmed;
         let mut replica = Replica::new(session);
         replica.hash = confirmed.journal.running_hash(confirmed.journal.len());
         replica.confirmed = confirmed;
@@ -225,10 +300,123 @@ impl Replica {
             });
         }
         Arc::make_mut(&mut replica.nodes).aliases = Some(aliases);
-        replica.sent = drafts.len();
+        replica.sent = sent.min(drafts.len());
+        replica.unclear = unclear.min(replica.sent);
+        let is_lost = replica.revision() == 0 && !drafts.is_empty();
+        if is_lost {
+            // There is nothing to show, and the drafts can't be compared before everything is here
+            drafts.iter_mut().for_each(forget_revision);
+            replica.again = Some(known);
+            replica.is_stale = true;
+        } else if let Some(known) = known {
+            let journal = &replica.confirmed.journal;
+            let is_other =
+                known.revision <= journal.len() && known.find(journal) != Some(known.revision);
+            let revision = match is_other {
+                // The document is from before the history was changed, so the revisions can't be compared
+                true => LATER,
+                false => known.revision,
+            };
+            // It is 0 if they were stored while the document was received again
+            for draft in &mut drafts {
+                draft.known = draft.known.map(|known| known.max(revision));
+            }
+        }
         replica.drafts = drafts.into();
-        replica.update_view();
+        if !is_lost {
+            replica.update_view();
+        }
         replica
+    }
+
+    /// What has to be stored next to the confirmed document
+    pub fn unconfirmed(&self) -> Unconfirmed {
+        Unconfirmed {
+            drafts: self.drafts.iter().cloned().collect(),
+            sent: self.sent,
+            unclear: self.unclear,
+            known: match &self.again {
+                Some(known) => known.clone(),
+                None => Some(self.known_point()),
+            },
+        }
+    }
+
+    /// Give up the drafts that are unclear
+    pub fn discard_unclear(&mut self) {
+        while self.unclear > 0 {
+            self.reject_first();
+        }
+        // Otherwise the view would show a document that is only partly here
+        if !self.is_stale {
+            self.update_view();
+        }
+    }
+
+    fn known_point(&self) -> KnownPoint {
+        let journal = &self.confirmed.journal;
+        let mut end = journal.len();
+        while end > 0 && is_checkpoint(&journal.operations()[end - 1]) {
+            end -= 1;
+        }
+        let last = (end > 0).then(|| journal.previous_boundary(end));
+        KnownPoint {
+            revision: self.revision(),
+            hash: self.hash(),
+            last: last.and_then(|start| transaction_id(journal, start)),
+            document: self.confirmed.id(),
+        }
+    }
+
+    /// Whether the document is received again from the start, so that there is only a part of it. The drafts must not be
+    /// stored next to that, because it may already have some of them.
+    pub fn is_received_again(&self) -> bool {
+        self.again.is_some()
+    }
+
+    /// Whether anything of the document has ever been here. Every document on a server has at least an id. While it is
+    /// received again, the user can go on with what was here before.
+    pub fn is_received(&self) -> bool {
+        match self.again {
+            Some(_) => self.nodes.attribute_names.iter().next().is_some(),
+            None => self.revision() > 0,
+        }
+    }
+
+    /// The id of the document, also while it is received again
+    pub fn document_id(&self) -> Option<Uuid> {
+        match &self.again {
+            Some(Some(known)) => known.document,
+            _ => self.confirmed.id(),
+        }
+    }
+
+    /// The number of drafts, from the first, that were sent without an answer, and of which nobody can tell whether the
+    /// server has them. This happens if it has removed the history since then (SP11). The user has to decide whether
+    /// they are sent again, see `send_again`, or not, see `discard_unclear`.
+    pub fn unclear(&self) -> usize {
+        self.unclear
+    }
+
+    /// Send the drafts again that are unclear. If the server has them, they are in the document twice. They get new ids,
+    /// because an id must tell which transaction it is, also to clients that look for the last one that they know.
+    pub fn send_again(&mut self) {
+        if self.unclear == 0 {
+            // Others may have been sent since
+            return;
+        }
+        for i in 0..self.unclear {
+            let new = self.next_transaction_id();
+            let old = self.drafts[i].info.id.replace(new);
+            for (id, _) in &mut self.undo {
+                if Some(*id) == old {
+                    *id = new;
+                }
+            }
+        }
+        self.unclear = 0;
+        self.sent = 0;
+        self.can_merge = false;
     }
 
     /// The confirmed document with all drafts that are possible, for storing it elsewhere. New things get
@@ -245,7 +433,7 @@ impl Replica {
             let _ = document.accept(
                 &journal,
                 range,
-                None,
+                Origin::default(),
                 &mut aliases,
                 &mut places,
                 &mut Moved::default(),
@@ -387,6 +575,15 @@ impl Replica {
         }
     }
 
+    fn next_transaction_id(&mut self) -> Uuid {
+        let hash = Sha256::new()
+            .chain_update(self.session)
+            .chain_update(self.counter.to_be_bytes())
+            .finalize();
+        self.counter += 1;
+        Uuid::from_slice(&hash[..16]).expect("16 bytes")
+    }
+
     /// Returns its id, and how to reverse it if that is possible
     fn add_draft(
         &mut self,
@@ -395,12 +592,7 @@ impl Replica {
         places: Vec<Place>,
         reverse: Option<Vec<Step>>,
     ) -> (Uuid, Option<Vec<Step>>) {
-        let hash = Sha256::new()
-            .chain_update(self.session)
-            .chain_update(self.counter.to_be_bytes())
-            .finalize();
-        self.counter += 1;
-        let id = Uuid::from_slice(&hash[..16]).expect("16 bytes");
+        let id = self.next_transaction_id();
         let info = TransactionInfo {
             id: Some(id),
             ..info
@@ -414,7 +606,10 @@ impl Replica {
             info,
             operations,
             places,
-            known: is_right.then_some(self.view_revision.max(self.revision())),
+            known: is_right.then_some(match self.again {
+                Some(_) => 0,
+                None => self.view_revision.max(self.revision()),
+            }),
             is_snapshot: false,
         };
         if !is_right {
@@ -436,14 +631,37 @@ impl Replica {
     }
 
     /// Add operations from the server, which must be complete transactions. Returns how many of the drafts
-    /// they confirm. Call `update_view` afterwards.
+    /// they confirm. Call `update_view` afterwards. While the document is received again, that has to be when
+    /// everything is here, and it is always 0.
     pub fn receive(&mut self, operations: &[u8]) -> Result<usize, Error> {
         let start = self.revision();
         self.is_stale = true;
         self.confirmed.append_operations(operations)?;
         let journal = &self.confirmed.journal;
         self.hash.add(journal, start..journal.len());
+        match self.again {
+            Some(_) => Ok(0),
+            None => Ok(self.confirm(start)),
+        }
+    }
 
+    /// Everything has been received again. Find out what is new.
+    fn finish_receiving(&mut self, known: Option<KnownPoint>) {
+        let start = known.and_then(|known| known.find(&self.confirmed.journal));
+        let count = self.confirm(start.unwrap_or(0));
+        // The server handles them in order. So if it has one, or what was there before, then those that it doesn't have
+        // now were never stored. Otherwise they may be in the part of the history that is gone.
+        self.unclear = match (start, count) {
+            (_, 1..) => 0,
+            (None, 0) => self.sent,
+            // The user may still have to decide about some from before
+            (Some(_), 0) => self.unclear,
+        };
+    }
+
+    /// Compare the operations from a revision on with the drafts. Returns how many are confirmed.
+    fn confirm(&mut self, start: usize) -> usize {
+        let journal = &self.confirmed.journal;
         let mut count = 0;
         let mut moved = Moved::default();
         // Also those that a later transaction from here has set again
@@ -478,6 +696,7 @@ impl Replica {
         }
         if count > 0 {
             self.sent = self.sent.saturating_sub(count);
+            self.unclear = self.unclear.saturating_sub(count);
             for draft in &mut self.drafts {
                 for operation in &mut draft.operations {
                     self.aliases.resolve_all(operation);
@@ -504,7 +723,7 @@ impl Replica {
             }
         }
         self.forget_steps(&given_up);
-        Ok(count)
+        count
     }
 
     /// Drop the first draft, because the server has rejected it. None of the drafts after it can have been
@@ -512,6 +731,7 @@ impl Replica {
     pub fn reject_first(&mut self) -> Option<Draft> {
         let draft = self.drafts.pop_front()?;
         self.sent = self.sent.saturating_sub(1);
+        self.unclear = self.unclear.saturating_sub(1);
         self.undo.retain(|(id, _)| !draft.is(Some(*id)));
 
         // The later ones have positions as if this one had been accepted, unless it was given up before
@@ -581,26 +801,43 @@ impl Replica {
     }
 
     /// Forget the confirmed document, to get it again from the start. The drafts are kept, and so is the
-    /// view until it is updated.
+    /// view until it is updated, which must not be before everything is here.
     ///
-    /// The history is another one if the server doesn't know the last revision. Then nobody can tell whether
-    /// positions in arrays are still right, so changes with those are rejected.
-    pub fn restart(&mut self, is_other_history: bool) {
-        if is_other_history {
-            self.view_revision = 0;
-            for draft in &mut self.drafts {
-                draft.known = draft.known.and(Some(0));
-            }
+    /// The history can be another one, because the server has removed old history (SP11), or because somebody has
+    /// restored an older version. What was known before is searched in it, by its hash or the id of the last transaction.
+    /// If it isn't there, nobody can tell whether positions in arrays are still right, so changes with those are
+    /// rejected.
+    pub fn restart(&mut self) {
+        // If this happens twice, then it is about what was known before the first time
+        if self.again.is_none() {
+            self.again = Some(Some(self.known_point()));
         }
+        self.view_revision = 0;
+        self.drafts.iter_mut().for_each(forget_revision);
         self.confirmed = Document::default();
         self.hash = RunningHash::new();
         // `moved` stays, because the user goes on with the old view
         self.is_stale = true;
     }
 
+    /// Tell how many operations the server has, when it goes on with the document that is here. If the drafts were made with
+    /// a later revision than that, then its history is another one now, although the part that is here is the same.
+    pub fn check_revision(&mut self, current: usize) {
+        let is_later = |draft: &Draft| draft.known.is_some_and(|known| known > current);
+        if self.again.is_none() && self.drafts.iter().any(is_later) {
+            self.again = Some(None);
+            self.view_revision = 0;
+            self.drafts.iter_mut().for_each(forget_revision);
+            self.is_stale = true;
+        }
+    }
+
     /// Compute what the user sees. The time this takes depends on the size of the document, so when a lot
     /// is received at once, it is enough to call this at the end.
     pub fn update_view(&mut self) {
+        if let Some(known) = self.again.take() {
+            self.finish_receiving(known);
+        }
         self.is_stale = false;
         self.view_revision = self.revision();
         self.moved = Moved::default();
@@ -612,6 +849,7 @@ impl Replica {
             next,
         });
         let mut names = vec![];
+        let mut unknown = Moved::nothing_known();
         for i in 0..self.drafts.len() {
             let draft = &self.drafts[i];
             if draft.is_snapshot {
@@ -619,11 +857,28 @@ impl Replica {
             }
             let mut operations = std::mem::take(&mut names);
             operations.extend(draft.operations.iter().cloned());
+            // Only after `resume` with an older document. Nobody knows where the elements of arrays were when it was
+            // made, so it can't be shown yet, and other edits of these arrays can't rely on what is shown now.
+            let is_ahead = draft
+                .known
+                .is_some_and(|known| known > self.confirmed.num_operations());
+            let mut now = unknown.clone();
+            let is_right = !is_ahead
+                || operations.iter().all(|operation| {
+                    let mut operation = operation.clone();
+                    nodes.resolve_operation(&mut operation);
+                    now.check(&operation, 0)
+                });
             if draft.known.is_some() {
-                if apply_draft(&operations, &draft.places, &mut nodes) {
+                if is_right && apply_draft(&operations, &draft.places, &mut nodes) {
+                    unknown = now;
                     continue;
                 }
-                if draft.moves_elements() {
+                if is_ahead {
+                    for moved in [&mut self.moved, &mut unknown] {
+                        draft.note(moved, &nodes, &self.aliases, &nodes);
+                    }
+                } else if draft.moves_elements() {
                     // From now on, the user makes edits without it, so it must not become possible again
                     let draft = draft.clone();
                     self.drafts[i].known = None;
@@ -642,6 +897,8 @@ impl Replica {
             });
         }
         self.nodes = Arc::new(nodes);
+        // Something is missing in the view, and it is known to exist
+        self.is_stale = !self.moved.is_empty();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -697,6 +954,11 @@ impl Replica {
         let info = TransactionInfo::default();
         Some(self.add_draft(info, operations, places, reverse))
     }
+}
+
+/// The revisions are those of another history now
+fn forget_revision(draft: &mut Draft) {
+    draft.known = draft.known.and(Some(0));
 }
 
 /// The names that a draft defines and that later drafts use. Those should not be rejected only because this
@@ -799,7 +1061,11 @@ mod tests {
             })
         };
         transact(&mut confirmed, 0).unwrap();
-        let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+        let mut replica = Replica::resume(
+            Uuid::from_u128(1),
+            confirmed.clone(),
+            Unconfirmed::default(),
+        );
         for i in 1..=COUNT {
             replica
                 .transact(|tx| {
@@ -842,9 +1108,13 @@ mod tests {
             journal.write_operations(range, &mut bytes).unwrap();
             bytes
         };
-        for is_other_history in [false, true] {
+        for removes_history in [false, true] {
             let mut confirmed = Document::default();
-            let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+            let mut replica = Replica::resume(
+                Uuid::from_u128(1),
+                confirmed.clone(),
+                Unconfirmed::default(),
+            );
             replica.transact(set).unwrap();
             confirmed.transact(set).unwrap();
             replica.receive(&bytes(&confirmed, 0)).unwrap();
@@ -857,7 +1127,7 @@ mod tests {
             replica.receive(&bytes(&confirmed, start)).unwrap();
             let known = |r: &Replica| r.drafts().map(|d| d.known.is_some()).collect::<Vec<_>>();
             assert_eq!(known(&replica), [true, false]);
-            replica.restart(is_other_history);
+            replica.restart();
             let update = |tx: &mut Transaction| tx.update_array(root, "rows", &[5], &rows(1));
             replica.transact(update).unwrap();
 
@@ -867,8 +1137,18 @@ mod tests {
             let (mut aliases, mut moved) = (AliasMap::default(), Moved::default());
             let mut places = std::iter::empty();
             confirmed
-                .accept(&first, range, None, &mut aliases, &mut places, &mut moved)
+                .accept(
+                    &first,
+                    range,
+                    Origin::default(),
+                    &mut aliases,
+                    &mut places,
+                    &mut moved,
+                )
                 .unwrap();
+            if removes_history {
+                confirmed = confirmed.compact(start).unwrap().unwrap();
+            }
             replica.receive(&bytes(&confirmed, 0)).unwrap();
             replica.update_view();
             assert_eq!(known(&replica), [false, false]);
@@ -888,7 +1168,11 @@ mod tests {
         let mut confirmed = Document::default();
         let add = |tx: &mut Transaction| tx.add_node("", root).map(|_| ());
         confirmed.transact(add).unwrap();
-        let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+        let mut replica = Replica::resume(
+            Uuid::from_u128(1),
+            confirmed.clone(),
+            Unconfirmed::default(),
+        );
         let mut others = |replica: &mut Replica, edit: &dyn Fn(&mut Transaction) -> _| {
             let start = confirmed.num_operations();
             confirmed.transact(edit).unwrap();

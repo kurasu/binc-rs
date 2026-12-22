@@ -33,5 +33,5 @@ Drafts to decide on, in the order in which they are planned:
 
 | What | Proposal | New ids |
 |---|---|---|
-| **Binary data and arrays.** Something whole, such as the picture of a person, is stored as it is. Something that is worked on, such as the pixels in an image editor, is an array with any number of dimensions, and is edited by updating ranges. Both are inside the file. | [SP10](sp10-binary-and-arrays.md) | 80–83 |
+| **Images, binary data and arrays.** Something whole, such as the picture of a person, is stored as it is. Something that is worked on, such as the pixels in an image editor, is an array with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. All of it is inside the file. | [SP10](sp10-binary-and-arrays.md) | 80–84 |
 | **Compaction,** later. Removes the history before some point, and keeps the rest. | [SP11](sp11-compaction.md) | None |

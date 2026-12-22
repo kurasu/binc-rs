@@ -198,10 +198,7 @@ impl Folder {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let [left, right] = match area.width {
-            0..70 => [area, Rect::ZERO],
-            _ => Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(area),
-        };
+        let [left, right] = style::two_panels(area).unwrap_or([area, Rect::ZERO]);
         self.draw_list(frame, left);
         if !right.is_empty() {
             self.draw_preview(frame, right);

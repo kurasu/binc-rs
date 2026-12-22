@@ -22,8 +22,6 @@ const SMALL: usize = 200;
 const NAME: usize = 300;
 /// How much of a long text is shown in the details
 const TEXT: usize = 4000;
-/// Narrower windows show either the tree or the details
-const WIDE: u16 = 76;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -224,6 +222,7 @@ pub struct Tree {
     /// The node that the others know as selected
     told: Option<NodeId>,
     message: Option<String>,
+    /// Instead of the tree, if there is only space for one of them
     show_details: bool,
     details_top: u16,
     picture: Option<Picture>,
@@ -513,10 +512,10 @@ impl Tree {
         self.tell_others();
         self.glowing
             .retain(|_, since| since.elapsed() < style::GLOW);
-        let [left, right] = match (area.width >= WIDE, self.show_details) {
-            (true, _) => Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(area),
-            (false, false) => [area, Rect::ZERO],
-            (false, true) => [Rect::ZERO, area],
+        let [left, right] = match (style::two_panels(area), self.show_details) {
+            (Some(panels), _) => panels,
+            (None, false) => [area, Rect::ZERO],
+            (None, true) => [Rect::ZERO, area],
         };
         let view = self.doc.view();
         if !left.is_empty() {

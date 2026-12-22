@@ -422,8 +422,8 @@ impl App {
             let text = Line::styled(format!(" {}", short(&message, 500)), Color::Red);
             return frame.render_widget(text, area);
         }
-        let keys: &[(&str, &str)] = match (&self.document, &self.folder) {
-            (Some(_), _) => &[
+        let mut keys = match (&self.document, &self.folder) {
+            (Some(_), _) => vec![
                 ("↑↓", "move"),
                 ("←→", "close, open"),
                 ("E", "open all"),
@@ -431,7 +431,7 @@ impl App {
                 ("?", "help"),
                 ("q", "quit"),
             ],
-            (None, Some(_)) => &[
+            (None, Some(_)) => vec![
                 ("↵", "open"),
                 ("←", "up"),
                 ("space", "preview"),
@@ -439,8 +439,18 @@ impl App {
                 ("?", "help"),
                 ("q", "quit"),
             ],
-            (None, None) => &[("q", "quit")],
+            (None, None) => vec![("q", "quit")],
         };
+        // Help and quit always stay, and help has the others
+        let width = |keys: &[(&str, &str)]| -> usize {
+            let widths = keys.iter();
+            widths
+                .map(|(k, t)| Span::raw(*k).width() + t.len() + 4)
+                .sum()
+        };
+        while keys.len() > 2 && width(&keys) > area.width.into() {
+            keys.remove(keys.len() - 3);
+        }
         let mut spans = vec![];
         for (key, text) in keys {
             spans.push(Span::styled(format!(" {key} "), accent()));
@@ -460,7 +470,7 @@ impl App {
             ("space", "Look inside, without opening"),
             ("r", "Read the folder again"),
             ("E  C", "Open and close all nodes"),
-            ("J K, Tab", "Scroll the details, or show them if narrow"),
+            ("J K, Tab", "Scroll the details, or show them if small"),
             ("q", "Quit"),
         ];
         let mut lines: Vec<Line> = vec![];

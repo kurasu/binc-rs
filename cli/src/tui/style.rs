@@ -54,6 +54,17 @@ pub fn panel(title: &str) -> Block<'static> {
         .title(title)
 }
 
+/// Space for a list and for what belongs to the selected row: next to each other, or one below the other if the window
+/// is narrow. `None` if there is only space for one of them.
+pub fn two_panels(area: Rect) -> Option<[Rect; 2]> {
+    let parts = [Constraint::Fill(3), Constraint::Fill(2)];
+    match (area.width, area.height) {
+        (76.., _) => Some(Layout::horizontal(parts).areas(area)),
+        (_, 18..) => Some(Layout::vertical(parts).areas(area)),
+        _ => None,
+    }
+}
+
 pub fn spinner(since: Duration) -> &'static str {
     SPINNER[(since.as_millis() / 80) as usize % SPINNER.len()]
 }

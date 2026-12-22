@@ -67,7 +67,13 @@ fn moving_and_details() {
     tree.go(isize::MIN);
     assert_eq!(tree.selected, 0);
 
-    // A narrow window shows one of them
+    // A narrow window has the details below, and a small one shows one of them
+    tree.go(2);
+    let text = draw(&mut tree, &mut self::terminal(40, 30));
+    assert!(
+        text.contains("Soups") && text.contains("type  recipe"),
+        "{text}"
+    );
     let mut narrow = self::terminal(40, 12);
     assert!(draw(&mut tree, &mut narrow).contains("Soups"));
     tree.toggle_details();

@@ -129,6 +129,16 @@ fn starting_with_a_document() {
         .start(Place::parse(&format!("{}/nothing", s.top)).unwrap());
     s.wait_for("there is nothing with this name");
 
+    // The most important keys are always there
+    for width in [100, 62, 50, 20] {
+        s.app.error = None;
+        s.terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        let text = s.screen();
+        assert!(text.contains("? help") && text.contains("q quit"), "{text}");
+        assert!(text.contains("Press space"), "{text}");
+    }
+    s.terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+
     // Local folders have sizes, and small documents are shown at once
     let local = s.folder.join("server/recipes");
     s.app.start(Place::parse(local.to_str().unwrap()).unwrap());

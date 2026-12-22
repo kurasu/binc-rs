@@ -161,11 +161,12 @@ impl Document {
     /// check the result. If it is invalid, nothing changes.
     ///
     /// `aliases` has those from earlier in the same submission, and `places` one place for each node that is
-    /// added or moved, as far as they are known.
+    /// added or moved, as far as they are known. `author` replaces the one in the transaction.
     pub fn accept(
         &mut self,
         journal: &Journal,
         transaction: Range<usize>,
+        author: Option<&str>,
         aliases: &mut AliasMap,
         places: &mut impl Iterator<Item = Place>,
     ) -> Result<(), Error> {
@@ -181,6 +182,9 @@ impl Document {
                 return Err(InvalidOperation::NotAnEdit);
             }
             let mut operation = original.clone();
+            if let (Operation::Transaction { info, .. }, Some(author)) = (&mut operation, author) {
+                info.author = author.to_string();
+            }
             new_aliases.assign(&mut operation, &self.nodes)?;
             let place = has_place(&operation).then(|| places.next()).flatten();
             let place = place.map(|p| new_aliases.resolve_place(p));

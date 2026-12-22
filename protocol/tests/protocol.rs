@@ -8,9 +8,10 @@ use binc::place::Place;
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
+    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
+    ServerMessage,
 };
-use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use binc_protocol::server::{Action, ConnectionId, Person, Server, Storage};
 use std::collections::BTreeMap;
 use std::io;
 use uuid::Uuid;
@@ -100,8 +101,19 @@ impl Setup {
         self.deliver_to_server();
         while !self.to_clients.is_empty() {
             for action in std::mem::take(&mut self.to_clients) {
-                let Action::Send(to, message) = action else {
-                    panic!("closed");
+                let (to, message) = match action {
+                    Action::Send(to, message) => (to, message),
+                    Action::Check(connection, token) => {
+                        let name = match token.as_str() {
+                            "b" => "ä".repeat(200),
+                            _ => format!("Name of {token}"),
+                        };
+                        let person = Person { id: token, name };
+                        let actions = self.server.checked(connection, Ok(person));
+                        self.to_clients.extend(actions);
+                        continue;
+                    }
+                    Action::Close(_) => panic!("closed"),
                 };
                 let client = self.clients.iter_mut().find(|(_, c)| *c == to);
                 client.unwrap().0.receive(&message).unwrap();
@@ -318,10 +330,7 @@ fn refused_connections() {
 
     let mut client = Client::new("test", "guess", Uuid::nil());
     client.connected();
-    let error = RemoteError {
-        code: ErrorCode::Token,
-        text: "wrong token".to_string(),
-    };
+    let error = RemoteError::new(ErrorCode::Token, "wrong token".to_string());
     let result = client.receive(&ServerMessage::Error(error.clone()).encode(1));
     assert_eq!(result, Err(ConnectionError::Refused(error)));
 }
@@ -762,17 +771,20 @@ fn messages_can_be_read_again() {
             count: 0,
             rejected: Some(text()),
         },
-        ServerMessage::Error(RemoteError {
-            code: ErrorCode::Version {
+        ServerMessage::Error(RemoteError::new(
+            ErrorCode::Version {
                 lowest: 2,
                 highest: 4,
             },
-            text: text(),
-        }),
+            text(),
+        )),
         ServerMessage::Error(RemoteError {
-            code: ErrorCode::Other(1000),
+            code: ErrorCode::Token,
             text: text(),
+            login: Some(login()),
         }),
+        ServerMessage::Error(RemoteError::new(ErrorCode::NotAllowed, text())),
+        ServerMessage::Error(RemoteError::new(ErrorCode::Other(1000), text())),
         ServerMessage::Person {
             channel: 1,
             person: 300,
@@ -863,10 +875,7 @@ fn server_from_before_presence() {
     let document = client.open("a");
     client.set_presence(document, Presence::default());
     client.connected();
-    let error = RemoteError {
-        code: ErrorCode::Unsupported,
-        text: String::new(),
-    };
+    let error = RemoteError::new(ErrorCode::Unsupported, String::new());
     let replies = [
         ServerMessage::Connected {
             version: 1,
@@ -964,4 +973,138 @@ fn undo_of_a_new_attribute_keeps_what_others_do() {
         assert_eq!(node.children.len(), 1);
         assert!(node.attributes.is_empty());
     }
+}
+
+fn login() -> LoginInfo {
+    LoginInfo {
+        issuer: "https://auth.example.com".to_string(),
+        client_id: "binc".to_string(),
+        scopes: "openid profile".to_string(),
+        audience: "https://binc.example.com".to_string(),
+    }
+}
+
+/// The only message, which says why the connection is closed
+fn refusal(actions: &[Action]) -> RemoteError {
+    let [Action::Send(_, message), Action::Close(_)] = actions else {
+        panic!("{actions:?}");
+    };
+    match ServerMessage::decode(message).unwrap() {
+        (_, Some(ServerMessage::Error(e))) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn logins() {
+    let person = |id: &str| Person {
+        id: id.to_string(),
+        name: format!("Name of {id}"),
+    };
+    let new = |token| Server::new(Memory::default(), "test", token, 10_000).with_login(login());
+    let mut server = new("");
+    // An empty token is what everyone has who doesn't know where to log in
+    let connection = server.connect();
+    let e = refusal(&server.receive(connection, &connect(1, "").encode(1)));
+    assert_eq!((e.code, e.login), (ErrorCode::Token, Some(login())));
+
+    // The shared token works next to the login
+    let mut shared = new("secret");
+    let connection = shared.connect();
+    let actions = shared.receive(connection, &connect(1, "secret").encode(1));
+    assert!(matches!(&actions[..], [Action::Send(..)]));
+
+    let start = |server: &mut Server<Memory>, token: &str| {
+        let connection = server.connect();
+        let actions = server.receive(connection, &connect(1, token).encode(1));
+        assert_eq!(actions, [Action::Check(connection, token.to_string())]);
+        connection
+    };
+    // Nothing else is accepted in the meantime, not even another try
+    let connection = start(&mut server, "a");
+    let e = refusal(&server.receive(connection, &connect(1, "b").encode(2)));
+    assert_eq!(e.code, ErrorCode::Malformed);
+    assert_eq!(server.checked(connection, Ok(person("a"))), []);
+
+    for code in [ErrorCode::Token, ErrorCode::NotAllowed, ErrorCode::TryLater] {
+        let connection = start(&mut server, "a");
+        let result = Err(RemoteError::new(code, "no"));
+        let e = refusal(&server.checked(connection, result));
+        assert_eq!(
+            (e.code, e.login.is_some()),
+            (code, code == ErrorCode::Token)
+        );
+    }
+
+    let first = start(&mut server, "a");
+    assert_eq!(server.checked(first, Ok(person("a"))).len(), 1);
+    // Somebody else has the same session
+    let other = start(&mut server, "b");
+    let e = refusal(&server.checked(other, Ok(person("b"))));
+    assert_eq!(e.code, ErrorCode::TryLater);
+    let e = refusal(&server.expire(first));
+    assert_eq!((e.code, e.login), (ErrorCode::Token, Some(login())));
+    assert_eq!(server.expire(first), []);
+    let other = start(&mut server, "b");
+    assert_eq!(server.checked(other, Ok(person("b"))).len(), 1);
+}
+
+#[test]
+fn the_server_knows_the_names() {
+    let mut setup = Setup {
+        server: Server::new(Memory::default(), "test", "secret", 10_000).with_login(login()),
+        clients: vec![],
+        to_clients: vec![],
+    };
+    for (i, token) in ["secret", "a", "b"].into_iter().enumerate() {
+        let mut client = Client::new("test", token, Uuid::from_u128(i as u128 + 1));
+        client.connected();
+        let connection = setup.server.connect();
+        setup.clients.push((client, connection));
+    }
+    setup.deliver_all();
+    assert!(
+        setup.clients[0]
+            .0
+            .create("doc.binc", &mut Document::default())
+            .unwrap()
+    );
+    setup.deliver_all();
+    let documents: Vec<_> = setup
+        .clients
+        .iter_mut()
+        .map(|(c, _)| c.open("doc.binc"))
+        .collect();
+    setup.deliver_all();
+    for (i, document) in documents.iter().enumerate() {
+        let info = TransactionInfo {
+            author: "claimed".to_string(),
+            message: "text".to_string(),
+            ..TransactionInfo::default()
+        };
+        let client = &mut setup.clients[i].0;
+        client
+            .transact(*document, info, |tx| tx.add_node("", ROOT))
+            .unwrap();
+        let presence = Presence {
+            name: "claimed".to_string(),
+            nodes: vec![],
+        };
+        client.set_presence(*document, presence);
+        setup.deliver_all();
+    }
+    let stored = setup.stored();
+    let authors = stored.journal.operations().iter().filter_map(|o| match o {
+        Operation::Transaction { info, .. } if !info.message.is_empty() => {
+            Some((info.author.as_str(), info.message.as_str()))
+        }
+        _ => None,
+    });
+    // One name is longer than a presence can have
+    let long = "ä".repeat(200);
+    let expected = [("claimed", "text"), ("Name of a", "text"), (&long, "text")];
+    assert_eq!(authors.collect::<Vec<_>>(), expected);
+    let people = setup.clients[0].0.people(documents[0]).unwrap();
+    let names: Vec<_> = people.values().map(|p| p.name.clone()).collect();
+    assert_eq!(names, ["Name of a".to_string(), "ä".repeat(128)]);
 }

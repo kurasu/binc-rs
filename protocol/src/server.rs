@@ -1,8 +1,8 @@
 //! The server's side of the protocol
 
 use crate::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
-    choose_version,
+    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
+    ServerMessage, choose_version,
 };
 use binc::alias::AliasMap;
 use binc::document::Document;
@@ -41,12 +41,34 @@ pub enum Action {
     Send(ConnectionId, Vec<u8>),
     /// Close the connection after sending what came before. It has already been removed from the server.
     Close(ConnectionId),
+    /// Find out who has this token, and call `Server::checked`. Only for a server with a login.
+    Check(ConnectionId, String),
+}
+
+/// Someone who has logged in
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    /// Never changes, and nobody else has it
+    pub id: String,
+    /// What others see
+    pub name: String,
+}
+
+/// A connection that waits for its token to be checked
+struct Waiting {
+    request: u64,
+    version: u64,
+    session: Uuid,
+    number: u64,
 }
 
 #[derive(Default)]
 struct Connection {
     /// The session, and the number of the connection in it
     session: Option<(Uuid, u64)>,
+    waiting: Option<Waiting>,
+    /// `None` for those with the shared token, and on servers without a login
+    person: Option<Person>,
     channels: BTreeMap<u64, String>,
     last_channel: u64,
 }
@@ -105,6 +127,7 @@ pub struct Server<S> {
     storage: S,
     name: String,
     token: String,
+    login: Option<LoginInfo>,
     max_size: usize,
     connections: BTreeMap<ConnectionId, Connection>,
     last_connection: ConnectionId,
@@ -114,8 +137,7 @@ pub struct Server<S> {
 }
 
 fn error(code: ErrorCode, text: impl ToString) -> RemoteError {
-    let text = text.to_string();
-    RemoteError { code, text }
+    RemoteError::new(code, text)
 }
 
 fn storage_error(e: io::Error) -> RemoteError {
@@ -150,12 +172,21 @@ impl<S: Storage> Server<S> {
             storage,
             name: name.to_string(),
             token: token.to_string(),
+            login: None,
             max_size,
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
             actions: vec![],
         }
+    }
+
+    /// Let people in who have logged in. An empty token doesn't let everyone in any more, but one that is set
+    /// can still be used.
+    #[must_use]
+    pub fn with_login(self, login: LoginInfo) -> Server<S> {
+        let login = Some(login);
+        Server { login, ..self }
     }
 
     pub fn storage(&self) -> &S {
@@ -211,6 +242,11 @@ impl<S: Storage> Server<S> {
     /// Handle a message, and return what to do. A message from a connection that is closed is ignored.
     pub fn receive(&mut self, connection: ConnectionId, bytes: &[u8]) -> Vec<Action> {
         if let Some(state) = self.connections.get(&connection) {
+            if state.waiting.is_some() {
+                let e = error(ErrorCode::Malformed, "the token has not been checked yet");
+                self.refuse(connection, 0, e);
+                return std::mem::take(&mut self.actions);
+            }
             let is_connected = state.session.is_some();
             match self.decode(bytes, is_connected) {
                 Ok((request, message)) => self.handle(connection, request, message),
@@ -267,20 +303,25 @@ impl<S: Storage> Server<S> {
                     let e = error(code, "the server and the client have no version in common");
                     return self.refuse(connection, request, e);
                 };
-                if !is_same(&token, &self.token) {
-                    let e = error(ErrorCode::Token, "wrong token");
-                    return self.refuse(connection, request, e);
-                }
-                if !self.replace_older(connection, session, number) {
-                    let e = error(ErrorCode::Replaced, "there is a newer connection");
-                    return self.refuse(connection, request, e);
-                }
-                Ok(ServerMessage::Connected {
+                let waiting = Waiting {
+                    request,
                     version,
-                    server: self.name.clone(),
-                    max_size: self.max_size as u64,
-                    operations: Operation::known_ids().collect(),
-                })
+                    session,
+                    number,
+                };
+                let has_shared_token = !self.token.is_empty() || self.login.is_none();
+                if has_shared_token && is_same(&token, &self.token) {
+                    return self.let_in(connection, waiting, None);
+                }
+                if self.login.is_none() || token.is_empty() {
+                    let e = self.token_error("wrong token");
+                    return self.refuse(connection, request, e);
+                }
+                if let Some(state) = self.connections.get_mut(&connection) {
+                    state.waiting = Some(waiting);
+                    self.actions.push(Action::Check(connection, token));
+                }
+                return;
             }
             Some(ClientMessage::List { path }) => self.list(&path),
             Some(ClientMessage::Create { path, operations }) => self.create(&path, &operations),
@@ -311,6 +352,75 @@ impl<S: Storage> Server<S> {
         };
         let reply = result.unwrap_or_else(ServerMessage::Error);
         self.send(connection, request, reply);
+    }
+
+    fn token_error(&self, text: &str) -> RemoteError {
+        RemoteError {
+            login: self.login.clone(),
+            ..error(ErrorCode::Token, text)
+        }
+    }
+
+    /// The answer to `Action::Check`. It is ignored if the connection is closed by now.
+    pub fn checked(
+        &mut self,
+        connection: ConnectionId,
+        result: Result<Person, RemoteError>,
+    ) -> Vec<Action> {
+        let state = self.connections.get_mut(&connection);
+        if let Some(waiting) = state.and_then(|s| s.waiting.take()) {
+            match result {
+                Ok(person) => self.let_in(connection, waiting, Some(person)),
+                Err(e) if e.code == ErrorCode::Token => {
+                    let e = self.token_error(&e.text);
+                    self.refuse(connection, waiting.request, e);
+                }
+                Err(e) => self.refuse(connection, waiting.request, e),
+            }
+        }
+        std::mem::take(&mut self.actions)
+    }
+
+    /// Close a connection whose token is not valid any more. The client can connect again with a new one.
+    pub fn expire(&mut self, connection: ConnectionId) -> Vec<Action> {
+        if self.connections.contains_key(&connection) {
+            let e = self.token_error("the login has expired");
+            self.refuse(connection, 0, e);
+        }
+        std::mem::take(&mut self.actions)
+    }
+
+    fn let_in(&mut self, connection: ConnectionId, waiting: Waiting, person: Option<Person>) {
+        let Waiting {
+            request,
+            version,
+            session,
+            number,
+        } = waiting;
+        // Nobody may end the connection of somebody else. But the same client can also log in as another
+        // person, while messages from before are on the way. If both were let in, those could be stored twice.
+        let id = |person: &Option<Person>| person.as_ref().map(|p| p.id.clone());
+        let is_other = |c: &Connection| {
+            c.session.is_some_and(|(s, _)| s == session) && id(&c.person) != id(&person)
+        };
+        if self.connections.values().any(is_other) {
+            let e = error(ErrorCode::TryLater, "somebody else is still connected");
+            return self.refuse(connection, request, e);
+        }
+        if !self.replace_older(connection, session, number) {
+            let e = error(ErrorCode::Replaced, "there is a newer connection");
+            return self.refuse(connection, request, e);
+        }
+        if let Some(state) = self.connections.get_mut(&connection) {
+            state.person = person;
+        }
+        let connected = ServerMessage::Connected {
+            version,
+            server: self.name.clone(),
+            max_size: self.max_size as u64,
+            operations: Operation::known_ids().collect(),
+        };
+        self.send(connection, request, connected);
     }
 
     /// Older connections of the same client may still have messages on the way. The client doesn't know
@@ -457,13 +567,17 @@ impl<S: Storage> Server<S> {
         &mut self,
         connection: ConnectionId,
         channel: u64,
-        presence: Presence,
+        mut presence: Presence,
     ) -> Result<(), RemoteError> {
         let malformed = |text| Err(error(ErrorCode::Malformed, text));
         if presence.name.len() > Presence::MAX_NAME || presence.nodes.len() > Presence::MAX_NODES {
             return malformed("the presence is too large");
         }
         let state = self.connections.get(&connection);
+        if let Some(person) = state.and_then(|s| s.person.as_ref()) {
+            let end = person.name.floor_char_boundary(Presence::MAX_NAME);
+            presence.name = person.name[..end].to_string();
+        }
         let path = state.and_then(|s| s.channels.get(&channel));
         let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
             return malformed("unknown channel");
@@ -497,6 +611,7 @@ impl<S: Storage> Server<S> {
         places: Vec<Place>,
     ) {
         let state = self.connections.get(&connection);
+        let author = state.and_then(|s| s.person.as_ref().map(|p| p.name.clone()));
         let path = state.and_then(|s| s.channels.get(&channel)).cloned();
         let Some((path, open)) = path.and_then(|p| Some((p.clone(), self.documents.get_mut(&p)?)))
         else {
@@ -521,7 +636,8 @@ impl<S: Storage> Server<S> {
         let mut rejected = None;
         for transaction in submitted.transactions() {
             let document = &mut open.document;
-            match document.accept(&submitted, transaction, &mut aliases, &mut places) {
+            let author = author.as_deref();
+            match document.accept(&submitted, transaction, author, &mut aliases, &mut places) {
                 Ok(()) => count += 1,
                 Err(reason) => {
                     rejected = Some(reason.to_string());

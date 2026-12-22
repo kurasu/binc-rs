@@ -150,7 +150,7 @@ impl Replica {
             let journal = journal.expect("a draft is a transaction");
             let mut places = draft.places.iter().copied();
             // One that is not possible is not shown to the user either
-            let _ = document.accept(&journal, 0..journal.len(), &mut aliases, &mut places);
+            let _ = document.accept(&journal, 0..journal.len(), None, &mut aliases, &mut places);
         }
         document
     }

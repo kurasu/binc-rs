@@ -16,9 +16,10 @@ use binc::operation::{Operation, TransactionInfo};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, ServerMessage,
+    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
+    ServerMessage,
 };
-use binc_protocol::server::{Action, ConnectionId, Server, Storage};
+use binc_protocol::server::{Action, ConnectionId, Person, Server, Storage};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -122,6 +123,9 @@ enum What {
     ServerNotices(usize),
     DiskFailure,
     Crash,
+    /// The answer about the token of a client
+    Checked(usize, String),
+    Expire(usize),
 }
 
 /// A connection. Messages in one direction stay in order.
@@ -169,6 +173,8 @@ struct Simulation {
     server: Server<Disk>,
     failure: Rc<Cell<Option<usize>>>,
     max_size: usize,
+    /// Whether clients have their own tokens, which are checked and can expire
+    has_login: bool,
     links: Vec<Link>,
     peers: Vec<Peer>,
     faults: usize,
@@ -303,13 +309,27 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
     }
 }
 
+fn start_server(disk: Disk, max_size: usize, has_login: bool) -> Server<Disk> {
+    let server = Server::new(disk, "simulation", "secret", max_size);
+    match has_login {
+        true => server.with_login(LoginInfo {
+            issuer: "issuer".to_string(),
+            client_id: "client".to_string(),
+            scopes: String::new(),
+            audience: "audience".to_string(),
+        }),
+        false => server,
+    }
+}
+
 impl Simulation {
     fn new(seed: u64) -> Simulation {
         let mut random = Random(seed);
         let max_size = random.pick(&[300, 1000, 1 << 20]);
         let disk = Disk::default();
         let failure = disk.failure.clone();
-        let mut server = Server::new(disk, "simulation", "secret", max_size);
+        let has_login = random.chance(50);
+        let mut server = start_server(disk, max_size, has_login);
 
         let connection = server.connect();
         let session = random.uuid();
@@ -337,7 +357,11 @@ impl Simulation {
 
         let latency = random.pick(&[20, 200, 2000]);
         let peers = (0..CLIENTS).map(|i| {
-            let mut client = Client::new(&i.to_string(), "secret", random.uuid());
+            let token = match has_login {
+                true => i.to_string(),
+                false => "secret".to_string(),
+            };
+            let mut client = Client::new(&i.to_string(), &token, random.uuid());
             let documents: Vec<_> = paths.iter().map(|p| client.open(p)).collect();
             Peer {
                 client,
@@ -359,6 +383,7 @@ impl Simulation {
             server,
             failure,
             max_size,
+            has_login,
             links: vec![],
             peers,
             faults,
@@ -430,6 +455,10 @@ impl Simulation {
                     let time = self.random.time(END / 2);
                     self.after(time, What::Break(link));
                 }
+                if self.has_login && self.random.chance(30) {
+                    let time = self.random.time(END / 2);
+                    self.after(time, What::Expire(link));
+                }
             }
             What::ToServer(link, bytes) => {
                 let state = &mut self.links[link];
@@ -441,6 +470,33 @@ impl Simulation {
                         .connection
                         .get_or_insert_with(|| self.server.connect());
                     let actions = self.server.receive(connection, &bytes);
+                    self.perform(actions);
+                }
+            }
+            What::Checked(link, token) => {
+                let state = &self.links[link];
+                if state.server_is_open
+                    && let Some(connection) = state.connection
+                {
+                    let is_possible = self.now >= END || self.random.chance(90);
+                    let result = match is_possible {
+                        true => Ok(Person {
+                            id: token.clone(),
+                            name: token,
+                        }),
+                        false => Err(RemoteError::new(ErrorCode::TryLater, "try again")),
+                    };
+                    let actions = self.server.checked(connection, result);
+                    self.perform(actions);
+                }
+            }
+            What::Expire(link) => {
+                let state = &self.links[link];
+                if self.now < END
+                    && state.server_is_open
+                    && let Some(connection) = state.connection
+                {
+                    let actions = self.server.expire(connection);
                     self.perform(actions);
                 }
             }
@@ -473,7 +529,7 @@ impl Simulation {
             What::Crash => {
                 if self.now < END {
                     let disk = self.server.storage().clone();
-                    self.server = Server::new(disk, "simulation", "secret", self.max_size);
+                    self.server = start_server(disk, self.max_size, self.has_login);
                     for link in 0..self.links.len() {
                         self.links[link].server_is_open = false;
                         if !self.links[link].is_broken {
@@ -529,7 +585,9 @@ impl Simulation {
     /// Do what the server wants
     fn perform(&mut self, actions: Vec<Action>) {
         for action in actions {
-            let (Action::Send(connection, _) | Action::Close(connection)) = action;
+            let (Action::Send(connection, _)
+            | Action::Close(connection)
+            | Action::Check(connection, _)) = action;
             let link = self
                 .links
                 .iter()
@@ -538,6 +596,12 @@ impl Simulation {
             let latency = self
                 .random
                 .time(self.peers[self.links[link].client].latency);
+            if let Action::Check(_, token) = action {
+                // The provider can be slower than everything else
+                let delay = self.random.time(5000);
+                self.after(delay, What::Checked(link, token));
+                continue;
+            }
             let state = &mut self.links[link];
             state.last_to_client = state.last_to_client.max(self.now + latency);
             let delay = state.last_to_client - self.now;
@@ -551,6 +615,7 @@ impl Simulation {
                     state.server_is_open = false;
                     self.after(delay, What::ClientNotices(link));
                 }
+                Action::Check(..) => {}
             }
         }
     }
@@ -614,7 +679,12 @@ impl Simulation {
                     self.edit(i);
                 }
             }
-            Err(ConnectionError::Refused(e)) if e.code == ErrorCode::Storage => {
+            Err(ConnectionError::Refused(e))
+                if matches!(
+                    e.code,
+                    ErrorCode::Storage | ErrorCode::Token | ErrorCode::TryLater
+                ) =>
+            {
                 self.close_client(link);
             }
             Err(e) => panic!("client {i} at {}: {e}", self.now),
@@ -751,9 +821,11 @@ impl Simulation {
             let tree = view(&stored.nodes);
             statistics.operations += stored.num_operations() as u64;
             let mut ids = vec![];
+            let mut authors = BTreeMap::new();
             for operation in stored.journal.operations() {
                 if let Operation::Transaction { info, .. } = operation {
                     ids.extend(info.id);
+                    authors.extend(info.id.map(|id| (id, info.author.clone())));
                 }
             }
 
@@ -772,6 +844,11 @@ impl Simulation {
                 let own: Vec<_> = ids.iter().filter(|id| made.contains(id)).collect();
                 let expected = made.iter().filter(|id| !peer.rejected.contains(id));
                 assert_eq!(own, expected.collect::<Vec<_>>(), "client {i}");
+                let author = match self.has_login {
+                    true => i.to_string(),
+                    false => String::new(),
+                };
+                assert!(own.iter().all(|id| authors[id] == author));
                 statistics.made += made.len() as u64;
                 let rejected = made.iter().filter(|id| peer.rejected.contains(id));
                 statistics.rejected += rejected.count() as u64;

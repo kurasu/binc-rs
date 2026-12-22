@@ -184,10 +184,7 @@ const ROOM_FOR_FIELDS: usize = 64;
 type Outcome = Result<(), ConnectionError>;
 
 fn local_error(text: impl ToString) -> RemoteError {
-    RemoteError {
-        code: ErrorCode::Local,
-        text: text.to_string(),
-    }
+    RemoteError::new(ErrorCode::Local, text)
 }
 
 fn protocol_error<T>(text: impl ToString) -> Result<T, ConnectionError> {

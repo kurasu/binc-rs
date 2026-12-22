@@ -134,6 +134,7 @@ pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
             steps.push(match action {
                 Action::Send(id, message) => Step::Receive(number(id), message),
                 Action::Close(id) => Step::Closed(number(id)),
+                Action::Check(..) => unreachable!("this server has no login"),
             });
         }
     }

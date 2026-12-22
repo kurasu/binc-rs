@@ -20,7 +20,7 @@ pub enum ErrorCode {
         lowest: u64,
         highest: u64,
     },
-    /// The token is wrong. The connection is closed.
+    /// The token is missing, wrong or expired. The connection is closed. See `RemoteError::login`.
     Token,
     /// The message can't be decoded, or is not allowed now. The connection is closed.
     Malformed,
@@ -35,10 +35,14 @@ pub enum ErrorCode {
     Storage,
     /// The contents for a new document are not valid
     InvalidDocument,
+    /// The token is valid, but this person may not use the server. The connection is closed.
+    NotAllowed,
+    /// The server can't let anyone in at the moment, such as when it can't check tokens. The connection is closed.
+    TryLater,
     Other(u64),
 }
 
-const ERROR_CODES: [(ErrorCode, u64); 10] = [
+const ERROR_CODES: [(ErrorCode, u64); 12] = [
     (ErrorCode::Local, 0),
     (ErrorCode::Token, 2),
     (ErrorCode::Malformed, 3),
@@ -49,6 +53,8 @@ const ERROR_CODES: [(ErrorCode, u64); 10] = [
     (ErrorCode::InvalidPath, 8),
     (ErrorCode::Storage, 9),
     (ErrorCode::InvalidDocument, 10),
+    (ErrorCode::NotAllowed, 11),
+    (ErrorCode::TryLater, 12),
 ];
 
 const VERSION_ERROR: u64 = 1;
@@ -71,10 +77,35 @@ impl ErrorCode {
     }
 }
 
+/// Where to get a token, with OpenID Connect
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginInfo {
+    /// The address of the provider, where its other addresses are found
+    pub issuer: String,
+    /// What the applications are called at the provider
+    pub client_id: String,
+    /// Separated by spaces
+    pub scopes: String,
+    /// What the token has to be for
+    pub audience: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteError {
     pub code: ErrorCode,
     pub text: String,
+    /// Only with `ErrorCode::Token`, if the server has a login
+    pub login: Option<LoginInfo>,
+}
+
+impl RemoteError {
+    pub fn new(code: ErrorCode, text: impl ToString) -> RemoteError {
+        RemoteError {
+            code,
+            text: text.to_string(),
+            login: None,
+        }
+    }
 }
 
 impl Display for RemoteError {
@@ -452,6 +483,13 @@ impl ServerMessage {
                     w.write_varint(lowest)?;
                     w.write_varint(highest)?;
                 }
+                if let (ErrorCode::Token, Some(login)) = (error.code, &error.login) {
+                    w.write_bool(true)?;
+                    w.write_str(&login.issuer)?;
+                    w.write_str(&login.client_id)?;
+                    w.write_str(&login.scopes)?;
+                    w.write_str(&login.audience)?;
+                }
                 Ok(())
             }),
             ServerMessage::Person {
@@ -522,7 +560,17 @@ impl ServerMessage {
                     },
                     code => ErrorCode::from_number(code),
                 };
-                ServerMessage::Error(RemoteError { code, text })
+                let has_login = code == ErrorCode::Token && !r.is_empty() && r.read_bool()?;
+                let login = match has_login {
+                    true => Some(LoginInfo {
+                        issuer: r.read_string()?,
+                        client_id: r.read_string()?,
+                        scopes: r.read_string()?,
+                        audience: r.read_string()?,
+                    }),
+                    false => None,
+                };
+                ServerMessage::Error(RemoteError { code, text, login })
             }
             PERSON => {
                 let channel = r.read_varint()?;

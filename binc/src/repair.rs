@@ -6,6 +6,7 @@ use crate::journal::Journal;
 use crate::name_dictionary::NameDictionary;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
+use crate::readwrite::ReadExt;
 use std::io::Read;
 
 pub struct Repaired {
@@ -19,7 +20,7 @@ pub struct Repaired {
 ///   that were set to it.
 /// - A move within a parent to one past the last position. It becomes a move to the end.
 /// - A name that another id already has. It gets a number at the end.
-/// - Snapshots, which become labels.
+/// - A snapshot with the old id 16.
 ///
 /// Fails if the file has any other problem, except for an incomplete last change.
 pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
@@ -77,16 +78,15 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
                     change = Some(format!("moved node {id} to the end"));
                 }
             }
-            Operation::Snapshot { author, message } => {
-                // Only outside of a transaction, since the label is a transaction too
-                if journal.is_boundary(index) && journal.is_boundary(index + 1) {
-                    let info = TransactionInfo {
-                        author: author.clone(),
-                        message: message.clone(),
-                        ..Default::default()
-                    };
-                    fixed = Operation::Transaction { count: 0, info };
-                    change = Some("replaced a snapshot with a label".to_string());
+            // Only outside of a transaction, where a snapshot can be
+            Operation::UnknownOperation { operation, data }
+                if *operation == OLD_SNAPSHOT
+                    && journal.is_boundary(index)
+                    && journal.is_boundary(index + 1) =>
+            {
+                if let Some(info) = read_old_snapshot(data) {
+                    fixed = Operation::Snapshot { info };
+                    change = Some("converted an old snapshot".to_string());
                 }
             }
             Operation::Checkpoint { hash } if is_changed => *hash = journal.hash_at(index),
@@ -110,6 +110,17 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
     Ok(Repaired {
         document: Document::new(journal)?,
         changes,
+    })
+}
+
+/// The id of snapshots in earlier versions of binc-rs, with only an author and a message
+const OLD_SNAPSHOT: u64 = 16;
+
+fn read_old_snapshot(mut data: &[u8]) -> Option<TransactionInfo> {
+    Some(TransactionInfo {
+        author: data.read_string().ok()?,
+        message: data.read_string().ok()?,
+        ..Default::default()
     })
 }
 

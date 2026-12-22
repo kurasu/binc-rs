@@ -17,7 +17,8 @@ program can do, and not an operation: the result is an ordinary file that any re
 
 It is a revision between two transactions. Usually it is given as an age, such as "keep one year". The new beginning is then
 right before the first transaction that is younger than that. Transactions without a time count as being as old as the one
-before them. "Keep nothing" is possible as well.
+before them. A snapshot (SP13) is another good choice, such as "keep everything since version 2". The new beginning is then right after
+it. "Keep nothing" is possible as well.
 
 ### Writing the file
 
@@ -45,7 +46,7 @@ The new file replaces the old one in one step, by renaming it. A crash leaves th
 
 ### What is lost
 
-Who changed what and when before the new beginning, labels from that time, going back to it, and the old checkpoints. The
+Who changed what and when before the new beginning, the snapshots from that time, going back to it, and the old checkpoints. The
 program should say so before it does it, and an application should never do it by itself unless somebody has set it up.
 
 It also deletes: what was removed from the document before the new beginning is really gone from the file. Backups and

@@ -150,7 +150,7 @@ fn operation() -> impl Strategy<Value = Operation> {
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
-        (text(), text()).prop_map(|(author, message)| Operation::Snapshot { author, message }),
+        info().prop_map(|info| Operation::Snapshot { info }),
         any::<[u8; 32]>().prop_map(|hash| Operation::Checkpoint { hash }),
         (number(), info()).prop_map(|(count, info)| Operation::Transaction { count, info }),
         (node_id(), text(), text(), number()).prop_map(|(node, comment, author, response_to)| {
@@ -245,6 +245,7 @@ enum Edit {
         fail: bool,
     },
     Checkpoint,
+    Snapshot(TransactionInfo),
     Undo,
     Redo,
 }
@@ -255,6 +256,7 @@ fn edit() -> impl Strategy<Value = Edit> {
         3 => (vec(likely_operation(), 0..5), info(), any::<bool>())
             .prop_map(|(operations, info, fail)| Edit::Transact { operations, info, fail }),
         1 => Just(Edit::Checkpoint),
+        1 => info().prop_map(Edit::Snapshot),
         2 => Just(Edit::Undo),
         1 => Just(Edit::Redo),
     ]
@@ -284,6 +286,7 @@ fn apply_edit(doc: &mut Document, edit: Edit) -> bool {
             doc.add_checkpoint();
             true
         }
+        Edit::Snapshot(info) => doc.add_snapshot(info).is_ok(),
         Edit::Undo => {
             doc.undo();
             true
@@ -305,9 +308,14 @@ fn save(doc: &Document) -> Vec<u8> {
 fn dump(doc: &Document) -> String {
     fn dump_node(doc: &Document, id: NodeId, depth: usize, out: &mut String) {
         let n = doc.nodes.get(id).unwrap();
+        // Undo adds them again at the end, but their order means nothing
+        let mut attributes: Vec<_> = n.attributes.iter().collect();
+        attributes.sort_by_key(|a| a.key);
+        let mut tags = n.tags.clone();
+        tags.sort();
         out.push_str(&format!(
             "{:depth$}{} {:?} {:?} {:?} {:?} {:?}\n",
-            "", n.id, n.type_id, n.name, n.attributes, n.tags, n.comments
+            "", n.id, n.type_id, n.name, attributes, tags, n.comments
         ));
         for child in &n.children {
             assert_eq!(doc.nodes.get(*child).unwrap().parent, Some(id));
@@ -436,6 +444,64 @@ proptest! {
         prop_assert_eq!(dump(&reloaded), dump(&doc));
         prop_assert_eq!(reloaded.hash(), doc.hash());
         prop_assert_eq!(save(&reloaded), bytes);
+    }
+
+    /// A snapshot and everything before it stays in the file, and undo and redo still go through the same states as
+    /// without snapshots
+    #[test]
+    fn snapshots_stay(edits in vec(edit(), 0..60)) {
+        let state = |doc: &Document| dump(doc).split_once('\n').unwrap().1.to_string();
+        // Skip what has no visible effect
+        let step = |doc: &mut Document, is_undo: bool| {
+            let before = state(doc);
+            while state(doc) == before && if is_undo { doc.can_undo() } else { doc.can_redo() } {
+                if is_undo { doc.undo() } else { doc.redo() }
+            }
+        };
+        // Names stay defined, which makes a difference for the later ones
+        let is_name = |o: &Operation| matches!(o, Operation::DefineTypeName { .. }
+            | Operation::DefineAttributeName { .. } | Operation::DefineTagName { .. });
+        let mut doc = Document::default();
+        let mut other = Document::default();
+        let mut kept = vec![];
+        for edit in edits {
+            match edit {
+                Edit::Apply(o) if is_name(&o) => {}
+                Edit::Transact { operations, .. } if operations.iter().any(is_name) => {}
+                Edit::Undo | Edit::Redo => {
+                    let is_undo = matches!(edit, Edit::Undo);
+                    step(&mut doc, is_undo);
+                    step(&mut other, is_undo);
+                }
+                Edit::Snapshot(info) => {
+                    let before = (state(&doc), doc.can_undo(), doc.can_redo());
+                    doc.add_snapshot(info).unwrap();
+                    prop_assert_eq!(before, (state(&doc), doc.can_undo(), doc.can_redo()));
+                    prop_assert!(!doc.has_changed_since_snapshot());
+                    kept = save(&doc);
+                }
+                mut edit => {
+                    // With a message, so that they are not merged, which depends on what is before them
+                    let info = TransactionInfo { message: "a".to_string(), ..Default::default() };
+                    edit = match edit {
+                        Edit::Apply(o) => Edit::Transact { operations: vec![o], info, fail: false },
+                        Edit::Transact { operations, fail, .. } => Edit::Transact { operations, info, fail },
+                        edit => edit,
+                    };
+                    apply_edit(&mut doc, edit.clone());
+                    apply_edit(&mut other, edit);
+                }
+            }
+            prop_assert_eq!(state(&doc), state(&other));
+            prop_assert!(save(&doc).starts_with(&kept));
+        }
+        while doc.can_undo() {
+            doc.undo();
+        }
+        prop_assert_eq!(state(&doc), state(&Document::default()));
+        prop_assert!(save(&doc).starts_with(&kept));
+        let bytes = save(&doc);
+        prop_assert_eq!(dump(&Document::read(&mut bytes.as_slice()).unwrap()), dump(&doc));
     }
 
     /// Whatever is edited, undone and redone in a shared document, another copy that gets the new operations

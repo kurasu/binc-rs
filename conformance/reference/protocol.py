@@ -9,7 +9,7 @@ It decodes every message of the server as the protocol describes it, follows eac
 
 import sys
 
-from binc import CHECKPOINT, HEADER, TRANSACTION, File, Reader
+from binc import CHECKPOINT, SNAPSHOT, HEADER, TRANSACTION, File, Reader
 from blake3 import blake3
 
 
@@ -114,6 +114,8 @@ def transactions(operations):
         if number == TRANSACTION:
             content.varint()
             current = result.setdefault(data(content), [])
+        elif number == SNAPSHOT:
+            result.setdefault(data(content), []).append(number)
         elif number != CHECKPOINT:
             current.append(number)
     return result

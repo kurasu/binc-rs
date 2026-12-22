@@ -2,6 +2,6 @@
 
 62 69 6e 63 00 00 00 01  # file header
 fe 04 01 00 00 00  # add node 1 to node 0 at index 0
-5d 04 de ad be ef  # unknown operation 162
+41 04 de ad be ef  # unknown operation 190
 40 00  # unknown operation 191
 f9 03 01 01 61  # name node 1 "a"

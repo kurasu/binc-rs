@@ -107,12 +107,14 @@ pub(crate) fn save_as(app: &mut Application, ctx: &egui::Context) {
         let _ = ctx;
         let dialog = rfd::FileDialog::new().add_filter("BINC files", &["binc"]);
         if let Some(path) = dialog.save_file() {
+            app.add_snapshot_to_save();
             let result = app.doc().save_as(path);
             app.report(result, "The document can't be saved");
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
+        app.add_snapshot_to_save();
         let Some(bytes) = app.report(app.doc().to_bytes(), "The document can't be saved") else {
             return;
         };

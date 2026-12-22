@@ -1,7 +1,7 @@
 use crate::events::{Event, Subscribers};
 use crate::file::{OpenFile, canonical, read};
 use crate::remote::{self, Remote, ServerStatus};
-use crate::timeline::{LogEntry, Timeline, log};
+use crate::timeline::{LogEntry, Timeline, log, snapshots};
 use crate::tokens::{Access, Tokens};
 use crate::view::Source;
 use crate::{Error, Notice, View};
@@ -303,8 +303,7 @@ impl DocHandle {
         self.transact_with(TransactionInfo::default(), edit)
     }
 
-    /// Like `transact`, and stores who made the change, when, and why. Without any edits, this labels the
-    /// current state.
+    /// Like `transact`, and stores who made the change, when, and why
     pub fn transact_with<R>(
         &self,
         info: TransactionInfo,
@@ -332,6 +331,36 @@ impl DocHandle {
                 }
                 Ok(result)
             }
+        }
+    }
+
+    /// Mark the document as it is now as a version that somebody may want to come back to. The message is its name, or
+    /// empty if there is nothing special about it.
+    ///
+    /// An application that wants to keep every saved version calls this before it saves, if
+    /// `has_changed_since_snapshot`. On a server, where nobody saves, it is something that a person does.
+    ///
+    /// Undo never removes a snapshot. The edits before it stay in the file, and undo adds others that reverse them.
+    pub fn add_snapshot(&self, info: TransactionInfo) -> Result<(), Error> {
+        match &self.inner {
+            Inner::Local(state) => {
+                let mut state = lock(state);
+                state.change(|document| document.add_snapshot(info))?;
+                state.changed();
+            }
+            Inner::Remote(remote) => {
+                remote.edit(|client, id| client.add_snapshot(id, info))??;
+                remote.subscribe(|s| s.send(&Event::Changed));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether something has changed since the last snapshot. If there is none, whether there is anything at all.
+    pub fn has_changed_since_snapshot(&self) -> bool {
+        match &self.inner {
+            Inner::Local(state) => lock(state).document.has_changed_since_snapshot(),
+            Inner::Remote(remote) => remote.read(|s| s.replica().has_changed_since_snapshot()),
         }
     }
 
@@ -387,11 +416,9 @@ impl DocHandle {
         match &self.inner {
             Inner::Local(state) => {
                 let document = &lock(state).document;
-                let operations = document.journal.operations();
-                let (done, undone) = operations.split_at(document.revision());
                 History {
-                    done: last(done, limit),
-                    undone: undone[..undone.len().min(limit)].to_vec(),
+                    done: last(document.journal.operations(), limit),
+                    undone: document.undone().take(limit).cloned().collect(),
                 }
             }
             Inner::Remote(remote) => remote.read(|state| {
@@ -416,11 +443,22 @@ impl DocHandle {
             Inner::Remote(remote) => remote.read(|state| {
                 let replica = state.replica();
                 let mut entries = log(replica.confirmed(), replica.revision(), limit);
-                entries.extend(replica.drafts().map(|draft| LogEntry {
-                    info: draft.info.clone(),
-                    ..LogEntry::new(None, &draft.operations)
-                }));
+                entries.extend(replica.drafts().map(LogEntry::of_draft));
                 entries.split_off(entries.len().saturating_sub(limit))
+            }),
+        }
+    }
+
+    /// All snapshots. The last one is the newest.
+    pub fn snapshots(&self) -> Vec<LogEntry> {
+        match &self.inner {
+            Inner::Local(state) => snapshots(&lock(state).document),
+            Inner::Remote(remote) => remote.read(|state| {
+                let replica = state.replica();
+                let mut entries = snapshots(replica.confirmed());
+                let drafts = replica.drafts().filter(|draft| draft.is_snapshot);
+                entries.extend(drafts.map(LogEntry::of_draft));
+                entries
             }),
         }
     }

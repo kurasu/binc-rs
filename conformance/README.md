@@ -20,8 +20,8 @@ Each case in `vectors/` has up to four files:
 |---|---|---|
 | `v1` | Valid files with the operations of the current specification | SP6 (index of Move Node) |
 | `invalid` | Operations that are not valid | SP5, SP6 |
-| `transactions` | Transactions, labels and incomplete files | SP1 |
-| `extensions` | Fields and operations from later versions, checkpoints, the document id, removing attributes, tags, and numbers and UUIDs as attributes | SP2, SP3, SP4, SP8, SP9, SP12 |
+| `transactions` | Transactions, also without operations, and incomplete files | SP1 |
+| `extensions` | Fields and operations from later versions, checkpoints, snapshots, the document id, removing attributes, tags, and numbers and UUIDs as attributes | SP2, SP3, SP4, SP8, SP9, SP12, SP13 |
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does

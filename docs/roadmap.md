@@ -77,7 +77,7 @@ The table also gives the order in which they block the work.
 
 | # | Proposal | Why | Blocks |
 |---|---|---|---|
-| SP1 | **Transactions.** An informational header operation before the grouped ops, with count, transaction id, time, author and message. An op outside a transaction is its own transaction. **Revision = number of ops from the start of the file.** Replaces `Snapshot`. | Atomic transactions on disk, in replay and in the protocol, readable by v1 readers. Gives history and undo their unit. | Phase 2 |
+| SP1 | **Transactions.** An informational header operation before the grouped ops, with count, transaction id, time, author and message. An op outside a transaction is its own transaction. **Revision = number of ops from the start of the file.** | Atomic transactions on disk, in replay and in the protocol, readable by v1 readers. Gives history and undo their unit. | Phase 2 |
 | SP2 | **Missing ops so every op can be inverted.** `RemoveAttribute`; clearing a type; tags as a set (adding an existing tag is a no-op); comments with ids, plus `RemoveComment`. | Undo and rebasing need inverses, and today several ops have none (review C1). | Phase 7 (undo) |
 | SP3 | **Operation size.** Readers parse a known op inside its declared size and skip trailing bytes; lengths inside an op may not exceed it. | Forward compatibility and safe decoding. A clarification, already implemented. | Phase 0 |
 | SP4, SP12 | **Identity and hash.** A UUID in the root attribute `binc.id`, and a hash of the ops, which starts again at each `Checkpoint`. | Detects a path reused for a different document, and silent drift. Makes `validate` meaningful. | Phase 2 |
@@ -85,6 +85,7 @@ The table also gives the order in which they block the work.
 | SP6 | **Apply semantics.** Defines the `Move Node` index (decided: after removal) and which ops are invalid. | Every implementation computes the same tree from the same file (review C6). | Phase 2 |
 | SP7 | **Document type declaration (optional schema).** A standard root attribute naming the document type (a URI). Schema format deferred. | Lets generic tools (explorer, validator, server) know what kind of document they hold. | Phase 7 |
 | SP8 | **Operation ids.** Ranges that tell a reader whether an unknown op is safe to ignore, and one for experiments. | Old and new readers of one document (review C8). | Phase 2 |
+| SP13 | **Snapshots.** An operation that marks a version of the document, such as when it was saved, with a name. Undo never removes one. | People think in versions, not in transactions. SP1 had wrongly replaced it with empty transactions. | Done 2026-12-22 |
 | PA | **Live sync protocol appendix** (section 5), versioned separately from the format. | Lets any implementation talk to any server. | Phase 4 |
 
 Deliberately **not** proposed for the format: unconfirmed (offline) edits are kept in a **sidecar
@@ -312,7 +313,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 | S3 coalescing | Fixed for `MoveNode` (2cc9a92); remaining merges are single-field overwrites only, guarded by a property test |
 | S4 large documents on open | Chunked `Opened`, checkpoint plus tail |
 | S5 waterfall phases | Section 8: vertical slice with exit criteria |
-| Minor findings | Seeded simulator (phase 4); sorted output; history checkpoints (§9); compaction (D8); egui spike items (D11); URL scheme (§5); `Snapshot` naming (SP1); paste remapping (id aliases, D3) |
+| Minor findings | Seeded simulator (phase 4); sorted output; history checkpoints (§9); compaction (D8); egui spike items (D11); URL scheme (§5); `Snapshot` naming (SP13); paste remapping (id aliases, D3) |
 
 ## 11. Open questions for the spec owner
 

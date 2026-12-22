@@ -589,6 +589,62 @@ fn the_server_writes_checkpoints() {
 }
 
 #[test]
+fn snapshots_on_a_server() {
+    let (mut setup, documents) = Setup::new(2);
+    let add = |setup: &mut Setup, i: usize, message: &str| {
+        let info = TransactionInfo {
+            message: message.to_string(),
+            ..Default::default()
+        };
+        let (client, _) = &mut setup.clients[i];
+        client.add_snapshot(documents[i], info).unwrap();
+        let replica = client.replica(documents[i]).unwrap();
+        assert!(!replica.has_changed_since_snapshot());
+    };
+    setup.edit(0, documents[0], |tx| tx.set_name(ROOT, "a"));
+    add(&mut setup, 0, "first");
+    setup.edit(1, documents[1], |tx| tx.set_type(ROOT, "t"));
+    setup.deliver_all();
+    add(&mut setup, 1, "second");
+    setup.deliver_all();
+
+    let undo = |setup: &mut Setup, i: usize| setup.clients[i].0.undo(documents[i]);
+    undo(&mut setup, 0);
+    setup.deliver_all();
+    let stored = setup.stored();
+    assert_eq!(stored.nodes.root().get_name(), None);
+    assert_eq!(stored.type_name(stored.nodes.root().type_id), "t");
+    let snapshots = stored.journal.snapshots().iter();
+    let messages = snapshots.map(|index| match &stored.journal.operations()[*index] {
+        Operation::Snapshot { info } if info.id.is_some() => info.message.clone(),
+        other => panic!("{other}"),
+    });
+    assert_eq!(messages.collect::<Vec<_>>(), ["first", "second"]);
+    for (i, document) in documents.iter().enumerate() {
+        let replica = setup.clients[i].0.replica(*document).unwrap();
+        assert_eq!(replica.hash(), stored.hash());
+        assert_eq!(replica.drafts().len(), 0);
+        assert!(replica.has_changed_since_snapshot());
+    }
+
+    // The client could not recognise it without an id
+    let snapshot = Operation::Snapshot {
+        info: TransactionInfo::default(),
+    };
+    let connection = setup.clients[0].1;
+    let submit = ClientMessage::Submit {
+        channel: 1,
+        transactions: encode(&snapshot),
+        places: vec![],
+        revision: None,
+    };
+    let actions = setup.server.receive(connection, &submit.encode(90));
+    let is_close = |a: &Action| matches!(a, Action::Close(c) if *c == connection);
+    assert!(actions.iter().any(is_close), "{actions:?}");
+    assert_eq!(setup.stored().hash(), stored.hash());
+}
+
+#[test]
 fn damaged_uploads_are_refused() {
     let (mut setup, _) = Setup::new(1);
     let mut document = Document::default();
@@ -724,6 +780,10 @@ fn server_that_does_not_know_an_operation() {
     assert_eq!(result, (false, true));
     // Without an alias, it can store the operation as it is
     assert_eq!(edit(&|tx| tx.apply(set_tag(ROOT))), (true, false));
+
+    let info = TransactionInfo::default();
+    client.add_snapshot(document, info).unwrap();
+    assert!(client.next_message().is_none());
 }
 
 fn hex(bytes: &[u8]) -> String {

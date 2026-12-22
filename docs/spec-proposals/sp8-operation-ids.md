@@ -31,13 +31,13 @@ passes them on.
 
 All ids up to 204 take one byte.
 
-Assigned so far: 160 is a transaction (SP1), 161 a checkpoint (SP12).
+Assigned so far: 160 is a transaction (SP1), 161 a checkpoint (SP12), 162 a snapshot (SP13).
 
 ## Effect on binc-rs
 
 binc-rs has been using ids from 0x10 to 0x6F for its experiments (tags, comments, snapshot, checksum,
 more attribute types). Most of them change the document, and fall in the right range already. `Snapshot`
-(0x10) and `Checksum` (0x11) are informational. They are replaced by 160 and 161, see SP1 and SP12.
+(0x10) and `Checksum` (0x11) are informational. They are replaced by 162 and 161, see SP13 and SP12.
 
 ## Ids 8192–8395
 

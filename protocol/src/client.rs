@@ -412,6 +412,16 @@ impl Client {
         result
     }
 
+    /// Mark the document as it is now as a version that somebody may want to come back to (SP13)
+    pub fn add_snapshot(&mut self, id: DocumentId, info: TransactionInfo) -> Result<(), Error> {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return Err(std::io::Error::other("the document is closed").into());
+        };
+        let result = open.replica.add_snapshot(info);
+        self.submit(id);
+        result
+    }
+
     pub fn undo(&mut self, id: DocumentId) {
         if let Some(open) = self.documents.get_mut(&id) {
             open.replica.undo();
@@ -507,7 +517,7 @@ impl Client {
         let size = |draft: &Draft| draft.encode().len() + 9 * draft.places.len();
         // An alias may get its id before it is a draft's turn
         let known = &self.known_operations;
-        let is_unsafe = |draft: &Draft| draft.has_unknown_alias(|id| known.contains(&id));
+        let is_unsafe = |draft: &Draft| draft.is_too_new(|id| known.contains(&id));
         let problem = |replica: &Replica| {
             let first = replica.drafts().next()?;
             if size(first) > max_size {

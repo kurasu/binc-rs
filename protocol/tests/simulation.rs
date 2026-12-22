@@ -203,6 +203,7 @@ struct Statistics {
     connections: u64,
     operations: u64,
     checkpoints: u64,
+    snapshots: u64,
 }
 
 struct Simulation {
@@ -787,9 +788,11 @@ impl Simulation {
             let is_own = |t: std::ops::Range<usize>| match &journal.operations()[t.start] {
                 // The server can still accept one that was given up, after a change by somebody else that made
                 // it possible again. Then the user sees it again.
-                Operation::Transaction { info, .. } => info.id.is_some_and(|id| {
-                    self.peers[i].made[d].contains(&id) && !given_up.contains(&id)
-                }),
+                Operation::Transaction { info, .. } | Operation::Snapshot { info } => {
+                    info.id.is_some_and(|id| {
+                        self.peers[i].made[d].contains(&id) && !given_up.contains(&id)
+                    })
+                }
                 Operation::Checkpoint { .. } => true,
                 _ => false,
             };
@@ -852,7 +855,15 @@ impl Simulation {
             let name = format!("{i}");
             client.set_presence(document, Presence { name, nodes });
         }
-        match random.below(20) {
+        match random.below(21) {
+            20 => {
+                let before = view(client.replica(document).unwrap().nodes());
+                let info = TransactionInfo::default();
+                client.add_snapshot(document, info).unwrap();
+                let replica = client.replica(document).unwrap();
+                assert_eq!(before, view(replica.nodes()));
+                assert!(!replica.has_changed_since_snapshot());
+            }
             0..=1 => {
                 let before = client.replica(document).unwrap().snapshot();
                 client.undo(document);
@@ -953,10 +964,15 @@ impl Simulation {
             let is_checkpoint = |o: &&Operation| matches!(o, Operation::Checkpoint { .. });
             let operations = stored.journal.operations().iter();
             statistics.checkpoints += operations.filter(is_checkpoint).count() as u64;
+            let is_snapshot = |o: &&Operation| matches!(o, Operation::Snapshot { .. });
+            let operations = stored.journal.operations().iter();
+            statistics.snapshots += operations.filter(is_snapshot).count() as u64;
             let mut ids = vec![];
             let mut authors = BTreeMap::new();
             for operation in stored.journal.operations() {
-                if let Operation::Transaction { info, .. } = operation {
+                if let Operation::Transaction { info, .. } | Operation::Snapshot { info } =
+                    operation
+                {
                     ids.extend(info.id);
                     authors.extend(info.id.map(|id| (id, info.author.clone())));
                 }
@@ -1020,6 +1036,7 @@ fn clients_converge() {
                             total.connections += s.connections;
                             total.operations += s.operations;
                             total.checkpoints += s.checkpoints;
+                            total.snapshots += s.snapshots;
                         }
                         Err(_) => failed.lock().unwrap().push(seed),
                     }
@@ -1029,8 +1046,13 @@ fn clients_converge() {
     });
     let total = total.into_inner().unwrap();
     println!(
-        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints",
-        total.made, total.rejected, total.connections, total.operations, total.checkpoints
+        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints, {} snapshots",
+        total.made,
+        total.rejected,
+        total.connections,
+        total.operations,
+        total.checkpoints,
+        total.snapshots
     );
     let mut failed = failed.into_inner().unwrap();
     failed.sort();

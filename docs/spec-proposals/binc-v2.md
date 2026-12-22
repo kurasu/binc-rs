@@ -19,6 +19,7 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Fields added to an operation later | [SP3](sp3-operation-size.md) | |
 | Document id | [SP4](sp4-identity-and-hash.md) | |
 | Checkpoints, and the hash of the document | [SP12](sp12-checkpoints.md) | 161 |
+| Snapshots, which mark versions of a document | [SP13](sp13-snapshots.md) | 162 |
 | How ids are given out | [SP5](sp5-id-allocation.md) | |
 | What each operation does, and when it is invalid | [SP6](sp6-apply-semantics.md) | |
 | Document type | [SP7](sp7-document-type.md) | |
@@ -32,7 +33,7 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
-- **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 and 161 are settled.
+- **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160, 161 and 162 are settled.
 - **Comments** with ids, as outlined in SP2.
 - **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
   Still open: what a reference looks like. It should have a hash of the contents.

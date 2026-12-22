@@ -5,11 +5,12 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::node_store::NodeStore;
 use binc::operation::{Operation, TransactionInfo};
+use binc::replica::Draft;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// A transaction in the history of a document
+/// A transaction or a snapshot in the history of a document
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     /// Its operations, including the one that starts the transaction, as revisions. `None` if the server has not
@@ -17,7 +18,10 @@ pub struct LogEntry {
     pub range: Option<Range<usize>>,
     /// Who made it, when, and why, as far as that was stored
     pub info: TransactionInfo,
-    /// The number of edits. None at all means that it only labels the document.
+    /// Whether this is a snapshot: somebody has marked the document as it was then, with the message as its name, if
+    /// there is one. It has no edits.
+    pub is_snapshot: bool,
+    /// The number of edits
     pub count: usize,
     /// The first edit
     pub first: Option<Operation>,
@@ -25,15 +29,27 @@ pub struct LogEntry {
 
 impl LogEntry {
     pub(crate) fn new(range: Option<Range<usize>>, operations: &[Operation]) -> LogEntry {
-        let (info, edits) = match operations {
-            [Operation::Transaction { info, .. }, edits @ ..] => (info.clone(), edits),
-            edits => (TransactionInfo::default(), edits),
+        let (info, edits, is_snapshot) = match operations {
+            [Operation::Transaction { info, .. }, edits @ ..] => (info.clone(), edits, false),
+            [Operation::Snapshot { info }, edits @ ..] => (info.clone(), edits, true),
+            edits => (TransactionInfo::default(), edits, false),
         };
         LogEntry {
             range,
             info,
+            is_snapshot,
             count: edits.len(),
             first: edits.first().cloned(),
+        }
+    }
+}
+
+impl LogEntry {
+    pub(crate) fn of_draft(draft: &Draft) -> LogEntry {
+        LogEntry {
+            info: draft.info.clone(),
+            is_snapshot: draft.is_snapshot,
+            ..LogEntry::new(None, &draft.operations)
         }
     }
 }
@@ -56,6 +72,14 @@ pub(crate) fn log(document: &Document, revision: usize, limit: usize) -> Vec<Log
     let mut entries: Vec<_> = done.take(limit).map(entry).collect();
     entries.reverse();
     entries
+}
+
+/// All snapshots of a journal
+pub(crate) fn snapshots(document: &Document) -> Vec<LogEntry> {
+    let journal = &document.journal;
+    let ranges = journal.snapshots().iter().map(|index| *index..index + 1);
+    let entry = |r: Range<usize>| LogEntry::new(Some(r.clone()), &journal.operations()[r]);
+    ranges.map(entry).collect()
 }
 
 /// All earlier states of a document, as it was when this was made. See `DocHandle::timeline`.
@@ -87,6 +111,11 @@ impl Timeline {
 
     pub fn log(&self) -> Vec<LogEntry> {
         log(&self.document, self.revision, usize::MAX)
+    }
+
+    /// All snapshots. The last one is the newest.
+    pub fn snapshots(&self) -> Vec<LogEntry> {
+        snapshots(&self.document)
     }
 
     /// The edits of a transaction, see `LogEntry::range`

@@ -25,6 +25,8 @@ pub enum InvalidOperation {
     NestedTransaction,
     /// A checkpoint can only be between transactions (SP12)
     CheckpointInTransaction,
+    /// A snapshot can only be between transactions (SP13)
+    SnapshotInTransaction,
     /// This kind of operation can't be added by an application
     NotAnEdit,
     /// Old files may have this operation, but new ones are not written (SP9)
@@ -57,6 +59,7 @@ impl Display for InvalidOperation {
             DuplicateName { name, id } => write!(f, "the name '{name}' is already used by id {id}"),
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
             CheckpointInTransaction => write!(f, "a transaction can't contain a checkpoint"),
+            SnapshotInTransaction => write!(f, "a transaction can't contain a snapshot"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),

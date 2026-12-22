@@ -24,7 +24,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
   SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), SetArray, UpdateArray, SpliceArray (SP10), Transaction, Checkpoint (SP12), Snapshot
-  (only read, from old files) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
+  (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
   the original bytes of ops it would encode differently, because the hash depends on them.
@@ -34,7 +34,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   the server after a transaction, once the piece has 1 MB. A checkpoint isn't a change: undo and the history skip it.
 - `document.rs` — `Document` = journal + `NodeStore` at the current revision. Its journal is always valid.
   **All edits go through `transact`** (or `apply` for one op), which changes nothing if it fails. A single edit
-  that supersedes the previous single edit replaces it. Undo steps by transaction and replays the journal.
+  that supersedes the previous single edit replaces it. Undo steps by transaction, removes it from the journal and replays the rest.
+  `add_snapshot` marks a version. Undo never removes a snapshot or what is before it, but adds edits that reverse those. `same` tells where the next undo goes on then.
   `load` reads as much of a damaged file as possible and returns the `Problem`; `read` fails instead.
   After `mark_synced`, which clients call when they open or send a document, it is *shared*: synced ops are
   never replaced, and undo and redo add ops that reverse only what was done here (`reverse.rs`), and only
@@ -100,8 +101,8 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 
 `handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
-this and `binc`'s types for nodes and operations, never `Document`. `timeline.rs` has the history: `log` lists
-transactions, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
+this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `timeline.rs` has the history: `log` lists
+transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent

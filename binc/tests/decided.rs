@@ -12,7 +12,7 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 
 /// Ids that are read from old files, but are not part of the format
-const ONLY_READ: [u64; 3] = [16, 49, 69];
+const ONLY_READ: [u64; 2] = [49, 69];
 
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
@@ -40,8 +40,12 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
         author: "ann".to_string(),
         message: "first".to_string(),
     };
+    let snapshot = Operation::Snapshot { info: info.clone() };
+    let saved = Operation::Snapshot {
+        info: TransactionInfo::default(),
+    };
     let transaction = Operation::Transaction { count: 2, info };
-    let label = Operation::Transaction {
+    let empty = Operation::Transaction {
         count: 0,
         info: TransactionInfo::default(),
     };
@@ -157,7 +161,14 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
         ),
         (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
         (74, set(I24([0xff, 0xff, 0xfe])), "b5 05 01 02 ff ff fe"),
-        (160, label, "5f 05 00 00 00 00 00"),
+        (160, empty, "5f 05 00 00 00 00 00"),
+        (162, saved, "5d 04 00 00 00 00"),
+        (
+            162,
+            snapshot,
+            "5d 24 10 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ff 00 00 01 9b 76 da a8 00 \
+             03 61 6e 6e 05 66 69 72 73 74",
+        ),
         (
             160,
             transaction,

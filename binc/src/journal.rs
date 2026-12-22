@@ -24,6 +24,8 @@ pub struct Journal {
     starts: Vec<usize>,
     /// The indexes of all checkpoints
     checkpoints: Vec<usize>,
+    /// The indexes of all snapshots
+    snapshots: Vec<usize>,
 }
 
 /// What could be read from a sequence of operations
@@ -98,6 +100,9 @@ fn parse(bytes: &[u8]) -> Parsed {
             Ok((Operation::Checkpoint { .. }, _)) if missing > 0 => {
                 Err(InvalidOperation::CheckpointInTransaction)
             }
+            Ok((Operation::Snapshot { .. }, _)) if missing > 0 => {
+                Err(InvalidOperation::SnapshotInTransaction)
+            }
             decoded => decoded,
         };
         let (operation, is_same) = match decoded {
@@ -120,6 +125,9 @@ fn parse(bytes: &[u8]) -> Parsed {
         }
         if is_checkpoint(&operation) {
             journal.checkpoints.push(journal.len());
+        }
+        if matches!(operation, Operation::Snapshot { .. }) {
+            journal.snapshots.push(journal.len());
         }
         if !is_same {
             journal.raw.insert(journal.len(), frame.to_vec());
@@ -303,6 +311,16 @@ impl Journal {
         self.checkpoints[..count].last().copied()
     }
 
+    /// The indexes of all snapshots (SP13)
+    pub fn snapshots(&self) -> &[usize] {
+        &self.snapshots
+    }
+
+    /// The revision right after the last snapshot (SP13), or 0
+    pub(crate) fn snapshot_end(&self) -> usize {
+        self.snapshots.last().map_or(0, |index| index + 1)
+    }
+
     /// The hash at a revision, which stands for everything before it (SP12)
     pub fn hash_at(&self, revision: usize) -> Hash {
         self.running_hash(revision).value()
@@ -346,6 +364,41 @@ impl Journal {
         self.starts.truncate(count);
         let count = self.checkpoints.partition_point(|index| *index < revision);
         self.checkpoints.truncate(count);
+        let count = self.snapshots.partition_point(|index| *index < revision);
+        self.snapshots.truncate(count);
+    }
+
+    /// A copy of whole transactions
+    pub(crate) fn part(&self, range: Range<usize>) -> Journal {
+        debug_assert!(self.is_boundary(range.start) && self.is_boundary(range.end));
+        let within = |indexes: &[usize]| {
+            let first = indexes.partition_point(|index| *index < range.start);
+            let last = indexes.partition_point(|index| *index < range.end);
+            let indexes = indexes[first..last].iter();
+            indexes.map(|index| index - range.start).collect()
+        };
+        let raw = self.raw.range(range.clone());
+        Journal {
+            operations: self.operations[range.clone()].to_vec(),
+            raw: raw.map(|(i, b)| (i - range.start, b.clone())).collect(),
+            starts: within(&self.starts),
+            checkpoints: within(&self.checkpoints),
+            snapshots: within(&self.snapshots),
+        }
+    }
+
+    /// Without the checkpoints, for putting the operations somewhere else
+    pub(crate) fn without_checkpoints(self) -> Journal {
+        if self.checkpoints.is_empty() {
+            return self;
+        }
+        let mut result = Journal::new();
+        for transaction in self.transactions() {
+            if !is_checkpoint(&self.operations[transaction.start]) {
+                result.append(self.part(transaction));
+            }
+        }
+        result
     }
 
     pub(crate) fn append(&mut self, other: Journal) {
@@ -354,16 +407,24 @@ impl Journal {
         self.starts.extend(other.starts.iter().map(|i| i + offset));
         let checkpoints = other.checkpoints.iter();
         self.checkpoints.extend(checkpoints.map(|i| i + offset));
+        let snapshots = other.snapshots.iter();
+        self.snapshots.extend(snapshots.map(|i| i + offset));
         self.raw
             .extend(other.raw.into_iter().map(|(i, bytes)| (i + offset, bytes)));
     }
 
-    /// Replace an operation with another edit, or a transaction with one of the same length
+    /// Replace an operation with another edit, a transaction with one of the same length, or an operation between
+    /// transactions with a snapshot
     pub(crate) fn replace(&mut self, index: usize, operation: Operation) {
         debug_assert_eq!(
             is_checkpoint(&self.operations[index]),
             is_checkpoint(&operation)
         );
+        if matches!(operation, Operation::Snapshot { .. })
+            && let Err(i) = self.snapshots.binary_search(&index)
+        {
+            self.snapshots.insert(i, index);
+        }
         self.raw.remove(&index);
         self.operations[index] = operation;
     }

@@ -32,9 +32,6 @@ impl OperationIds {
     // work in progress
     pub const DEFINE_TAG_NAME: u64 = 0x14;
 
-    /// Written by earlier versions. Replaced by a transaction without operations.
-    pub const SNAPSHOT: u64 = 0x10;
-
     pub const ADD_TAG: u64 = 0x18;
     pub const REMOVE_TAG: u64 = 0x19;
 
@@ -86,6 +83,7 @@ impl OperationIds {
     // Informational (SP8)
     pub const TRANSACTION: u64 = 160;
     pub const CHECKPOINT: u64 = 161;
+    pub const SNAPSHOT: u64 = 162;
 }
 
 /// A reader may ignore an unknown operation with one of these ids: it doesn't change the document (SP8)
@@ -105,6 +103,43 @@ pub struct TransactionInfo {
     pub time: u64,
     pub author: String,
     pub message: String,
+}
+
+impl TransactionInfo {
+    fn read<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
+        let id = match r.read_bytes()?.as_slice() {
+            [] => None,
+            bytes => Some(Uuid::from_slice(bytes).map_err(|_| {
+                let message = format!("Expected 0 or 16 bytes, got {}", bytes.len());
+                io::Error::new(io::ErrorKind::InvalidData, message)
+            })?),
+        };
+        Ok(TransactionInfo {
+            id,
+            time: r.read_varint()?,
+            author: r.read_string()?,
+            message: r.read_string()?,
+        })
+    }
+
+    fn write<W: Write>(&self, w: &mut W) -> io::Result<()> {
+        w.write_bytes(self.id.as_ref().map_or(&[], |id| id.as_bytes()))?;
+        w.write_varint(self.time)?;
+        w.write_string(&self.author)?;
+        w.write_string(&self.message)
+    }
+}
+
+/// The author and the message, as far as there are any
+impl Display for TransactionInfo {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match (self.author.as_str(), self.message.as_str()) {
+            ("", "") => Ok(()),
+            ("", message) => write!(f, "'{message}'"),
+            (author, "") => write!(f, "by '{author}'"),
+            (author, message) => write!(f, "by '{author}': '{message}'"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -159,16 +194,16 @@ pub enum Operation {
     /// Remove a tag from a node
     RemoveTag { node: NodeId, tag: usize },
 
-    /// The start of a transaction, which consists of the next `count` operations (SP1). Without
-    /// operations, it labels the current state.
+    /// The start of a transaction, which consists of the next `count` operations (SP1).
     Transaction { count: usize, info: TransactionInfo },
 
     /// The hash of the operations since the last checkpoint, which includes that one (SP12). It is only allowed
     /// between transactions.
     Checkpoint { hash: [u8; 32] },
 
-    /// A label written by earlier versions. New documents use `Transaction` instead.
-    Snapshot { author: String, message: String },
+    /// A version of the document that somebody may want to come back to, such as when it was saved (SP13). It is
+    /// only allowed between transactions.
+    Snapshot { info: TransactionInfo },
 
     /// Add a comment to a node. Only read, until comments have ids (SP2, SP9).
     AddComment {
@@ -549,6 +584,14 @@ impl Operation {
         )
     }
 
+    /// Whether this may change the document. That includes an operation that this version doesn't know.
+    pub(crate) fn is_change(&self) -> bool {
+        match self {
+            Operation::UnknownOperation { operation, .. } => !is_informational(*operation),
+            operation => operation.is_edit(),
+        }
+    }
+
     /// Whether this is an edit that is not frozen (SP9). It is read from old files, but applications can't make it.
     pub(crate) fn is_only_read(&self) -> bool {
         use AttributeValue::U24;
@@ -640,35 +683,13 @@ impl Operation {
                     index_in_new_parent,
                 })
             }
-            OperationIds::SNAPSHOT => {
-                let author = r.read_string()?;
-                let message = r.read_string()?;
-                Ok(Operation::Snapshot { author, message })
-            }
-            OperationIds::TRANSACTION => {
-                let count = r.read_length()?;
-                let id = match r.read_bytes()?.as_slice() {
-                    [] => None,
-                    bytes => Some(Uuid::from_slice(bytes).map_err(|_| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("Expected 0 or 16 bytes, got {}", bytes.len()),
-                        )
-                    })?),
-                };
-                let time = r.read_varint()?;
-                let author = r.read_string()?;
-                let message = r.read_string()?;
-                Ok(Operation::Transaction {
-                    count,
-                    info: TransactionInfo {
-                        id,
-                        time,
-                        author,
-                        message,
-                    },
-                })
-            }
+            OperationIds::SNAPSHOT => Ok(Operation::Snapshot {
+                info: TransactionInfo::read(r)?,
+            }),
+            OperationIds::TRANSACTION => Ok(Operation::Transaction {
+                count: r.read_length()?,
+                info: TransactionInfo::read(r)?,
+            }),
             OperationIds::CHECKPOINT => {
                 let mut hash = [0; 32];
                 r.read_exact(&mut hash)?;
@@ -1036,16 +1057,10 @@ impl Operation {
                 w.write_length(*index_in_new_parent)
             }
             Operation::RemoveNode { id } => w.write_id(id),
-            Operation::Snapshot { author, message } => {
-                w.write_string(author)?;
-                w.write_string(message)
-            }
+            Operation::Snapshot { info } => info.write(w),
             Operation::Transaction { count, info } => {
                 w.write_length(*count)?;
-                w.write_bytes(info.id.as_ref().map_or(&[], |id| id.as_bytes()))?;
-                w.write_varint(info.time)?;
-                w.write_string(&info.author)?;
-                w.write_string(&info.message)
+                info.write(w)
             }
             Operation::Checkpoint { hash } => w.write_all(hash),
             Operation::SetName { node, name: label } => {
@@ -1140,10 +1155,7 @@ impl Operation {
                 index_in_new_parent: _,
             } => OperationIds::MOVE_NODE,
             Operation::RemoveNode { id: _ } => OperationIds::REMOVE_NODE,
-            Operation::Snapshot {
-                author: _,
-                message: _,
-            } => OperationIds::SNAPSHOT,
+            Operation::Snapshot { .. } => OperationIds::SNAPSHOT,
             Operation::Transaction { .. } => OperationIds::TRANSACTION,
             Operation::Checkpoint { .. } => OperationIds::CHECKPOINT,
             Operation::SetName { node: _, name: _ } => OperationIds::SET_NAME,
@@ -1282,18 +1294,13 @@ impl Display for Operation {
                 id, new_parent, index_in_new_parent
             ),
             Operation::RemoveNode { id } => write!(f, "RemoveNode({})", id),
-            Operation::Snapshot { author, message } => {
-                write!(f, "Snapshot by '{}': '{}'", author, message)
-            }
+            Operation::Snapshot { info } => write!(f, "Snapshot({info})"),
             Operation::Transaction { count, info } => {
-                write!(f, "Transaction({} operations", count)?;
-                if !info.author.is_empty() {
-                    write!(f, " by '{}'", info.author)?;
-                }
-                if !info.message.is_empty() {
-                    write!(f, ": '{}'", info.message)?;
-                }
-                write!(f, ")")
+                let space = match info.to_string().is_empty() {
+                    true => "",
+                    false => " ",
+                };
+                write!(f, "Transaction({count} operations{space}{info})")
             }
             Operation::Checkpoint { hash } => {
                 write!(f, "Checkpoint({:02x}{:02x}…)", hash[0], hash[1])

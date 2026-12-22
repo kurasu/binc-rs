@@ -19,7 +19,7 @@ from blake3 import blake3
 
 HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
-TRANSACTION, CHECKPOINT = 160, 161
+TRANSACTION, CHECKPOINT, SNAPSHOT = 160, 161, 162
 UUID = 66
 # Operation: name, size in bytes, and whether it is signed (SP9, and SP10 for 74). 69 is not part of the format.
 INTEGERS = {
@@ -353,10 +353,14 @@ class Document:
 def read_transaction(r):
     """Read the header (SP1), and return the number of operations"""
     count = r.varint()
-    if len(r.bytes(r.varint())) not in (0, 16):
-        raise Invalid("the transaction id has the wrong size")
-    r.varint(), r.string(), r.string()  # time, author, message
+    read_info(r)
     return count
+
+
+def read_info(r):
+    if len(r.bytes(r.varint())) not in (0, 16):
+        raise Invalid("the id has the wrong size")
+    r.varint(), r.string(), r.string()  # time, author, message
 
 
 class File:
@@ -395,6 +399,10 @@ class File:
                     if content.bytes(32) != blake3(data[piece:position]) and wrong_checkpoint is None:
                         wrong_checkpoint = (position, revision)
                     piece = position
+                elif operation == SNAPSHOT:
+                    if missing:
+                        raise Invalid("a snapshot in a transaction")
+                    read_info(content)
                 else:
                     document.apply(operation, content)
             except (Invalid, Torn, UnicodeDecodeError):

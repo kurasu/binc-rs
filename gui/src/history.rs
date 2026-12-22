@@ -3,10 +3,11 @@ use binc::diff::Difference;
 use binc::node_id::NodeId;
 use binc::operation::Operation;
 use binc_repo::{LogEntry, View};
-use eframe::egui::{Color32, ScrollArea, Slider, TextStyle, Ui};
+use eframe::egui::{Color32, RichText, ScrollArea, Slider, TextStyle, Ui};
 
 pub struct History {
     pub show_history: bool,
+    only_snapshots: bool,
 }
 
 impl Default for History {
@@ -129,7 +130,12 @@ fn describe_entry(view: &View, entry: &LogEntry) -> String {
     if !entry.info.author.is_empty() {
         text += &format!("{}:  ", entry.info.author);
     }
-    if !entry.info.message.is_empty() {
+    if entry.is_snapshot {
+        text += "Snapshot";
+        if !entry.info.message.is_empty() {
+            text += &format!(" “{}”", entry.info.message);
+        }
+    } else if !entry.info.message.is_empty() {
         text += &entry.info.message;
     } else if let Some(first) = &entry.first {
         text += &describe_operation(view, first);
@@ -196,12 +202,13 @@ impl History {
     pub fn new() -> Self {
         Self {
             show_history: false,
+            only_snapshots: false,
         }
     }
 
     /// The transactions, and what one of them changed. Clicking one shows the document as it was after it.
     pub fn create_history(
-        &self,
+        &mut self,
         ui: &mut Ui,
         app: &mut Application,
         on_action: &mut impl FnMut(GuiAction),
@@ -211,7 +218,13 @@ impl History {
             Self::create_past(ui, app, on_action);
             ui.separator();
         }
-        let log = app.past().map_or(app.log(), |past| &past.log);
+        ui.checkbox(&mut self.only_snapshots, "Only snapshots");
+        let log = match (app.past(), self.only_snapshots) {
+            (Some(past), false) => &past.log,
+            (Some(past), true) => &past.snapshots,
+            (None, false) => app.log(),
+            (None, true) => app.snapshots(),
+        };
         let revision = app.past().map(|past| past.revision);
         ui.columns(if revision.is_some() { 2 } else { 1 }, |columns| {
             ScrollArea::vertical()
@@ -221,7 +234,10 @@ impl History {
                     for entry in log.iter().rev().skip(rows.start).take(rows.len()) {
                         let end = entry.range.as_ref().map(|range| range.end);
                         let is_shown = end.is_some() && end == revision;
-                        let text = describe_entry(app.view(), entry);
+                        let mut text = RichText::new(describe_entry(app.view(), entry));
+                        if entry.is_snapshot {
+                            text = text.strong();
+                        }
                         if ui.selectable_label(is_shown, text).clicked()
                             && let Some(revision) = end
                         {
@@ -244,7 +260,7 @@ impl History {
                         for (id, difference) in &past.differences[rows] {
                             let (text, color) = describe_difference(old, new, *id, difference);
                             let text = text.replace(['\n', '\r'], " ");
-                            let text = eframe::egui::RichText::new(text).color(color);
+                            let text = RichText::new(text).color(color);
                             if ui.selectable_label(false, text).clicked() {
                                 on_action(GuiAction::SelectNode { node: *id });
                             }
@@ -265,6 +281,10 @@ impl History {
             .log
             .partition_point(|e| e.range.as_ref().is_some_and(|range| range.end <= revision));
         let count = past.log.len();
+        let changes = match past.is_snapshot() {
+            true => "Changes since the snapshot before it",
+            false => "Changes in this transaction",
+        };
         ui.horizontal(|ui| {
             if ui.button("Back to now").clicked() {
                 on_action(GuiAction::ShowNow);
@@ -284,7 +304,7 @@ impl History {
                 let revision = range.map_or(0, |range| range.end);
                 on_action(GuiAction::ShowRevision { revision });
             }
-            ui.radio_value(&mut compare_with_now, false, "Changes in this transaction");
+            ui.radio_value(&mut compare_with_now, false, changes);
             ui.radio_value(&mut compare_with_now, true, "Changes since then");
         });
         if app

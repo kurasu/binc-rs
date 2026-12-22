@@ -1,6 +1,6 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
-use binc::operation::Operation;
+use binc::operation::{Operation, TransactionInfo};
 use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -102,6 +102,53 @@ fn undo_after_saving_is_saved() {
     drop(doc);
     assert_eq!(names(&Repo::new().open(&path).unwrap()), ["a", "c"]);
     assert_eq!(folder.names(), ["a.binc"]);
+}
+
+#[test]
+fn saved_versions_stay_available() {
+    let folder = Folder::new();
+    let path = folder.file("a.binc");
+    let doc = Repo::new().create();
+    let save = |message: &str| {
+        if doc.has_changed_since_snapshot() {
+            let info = TransactionInfo {
+                message: message.to_string(),
+                ..Default::default()
+            };
+            doc.add_snapshot(info).unwrap();
+        }
+        doc.save_as(&path).unwrap();
+        fs::read(&path).unwrap()
+    };
+    add(&doc, "a");
+    let first = save("first");
+    assert_eq!(save("nothing has changed"), first);
+    assert!(!doc.has_unsaved_changes());
+    add(&doc, "b");
+    let second = save("second");
+    assert!(second.starts_with(&first));
+    doc.undo();
+    assert_eq!(names(&doc), ["a"]);
+    let third = save("third");
+    assert!(third.starts_with(&second));
+    doc.redo();
+    assert_eq!(names(&doc), ["a", "b"]);
+    assert!(!doc.can_redo());
+    assert!(save("fourth").starts_with(&third));
+
+    let doc = Repo::new().open(&path).unwrap();
+    let versions = doc.snapshots();
+    let messages: Vec<_> = versions.iter().map(|e| e.info.message.as_str()).collect();
+    assert_eq!(messages, ["first", "second", "third", "fourth"]);
+    assert_eq!(doc.log(usize::MAX).len(), 8);
+    let mut timeline = doc.timeline();
+    assert_eq!(timeline.snapshots().len(), 4);
+    let counts = versions.iter().map(|entry| {
+        assert!(entry.is_snapshot && entry.count == 0);
+        let view = timeline.view_at(entry.range.clone().unwrap().end);
+        view.root().children.len()
+    });
+    assert_eq!(counts.collect::<Vec<_>>(), [1, 2, 1, 2]);
 }
 
 #[test]

@@ -32,8 +32,8 @@ Operation ID: 160.
 - If a file ends before all operations of a transaction, the transaction was not completely written.
   A reader ignores all of it, and a writer removes it before appending.
 - A transaction is valid only if all its operations are (SP6).
-- A count of 0 is allowed. It labels the current state, like a commit message or a tag in version
-  control. This replaces the experimental `Snapshot` operation in binc-rs.
+- A count of 0 is allowed, and changes nothing. Until 2026-12-22, it was meant to label the current state. That is
+  now an operation of its own, `Snapshot` ([SP13](sp13-snapshots.md)).
 
 The transaction id lets a client recognise its own change after a lost connection, and never submit it
 twice. More fields can be added at the end later (SP3).
@@ -69,4 +69,4 @@ Node 1, named "A", added by "ann" with the message "first" at 2026-01-01T00:00:0
 
 This is revision 3. If the last operation is cut off, the document is empty (revision 0).
 
-A label "v1" by "ann" on the current state: `5f 0a 00 00 00 03 616e6e 02 7631`.
+A transaction without operations, by "ann" with the message "v1": `5f 0a 00 00 00 03 616e6e 02 7631`.

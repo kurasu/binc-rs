@@ -158,7 +158,7 @@ impl NodeStore {
 }
 
 impl Document {
-    /// Add a transaction from a client, as a server does: replace the aliases, correct the indexes, and
+    /// Add a transaction or a snapshot from a client, as a server does: replace the aliases, correct the indexes, and
     /// check the result. If it is invalid, nothing changes.
     ///
     /// `aliases` has those from earlier in the same submission, and `places` one place for each node that is
@@ -178,14 +178,14 @@ impl Document {
         let mut backup = Backup::default();
         let result = transaction.clone().try_for_each(|index| {
             let original = &journal.operations()[index];
-            if matches!(
-                original,
-                Operation::Checkpoint { .. } | Operation::Snapshot { .. }
-            ) {
+            if matches!(original, Operation::Checkpoint { .. }) {
                 return Err(InvalidOperation::NotAnEdit);
             }
             let mut operation = original.clone();
-            if let (Operation::Transaction { info, .. }, Some(author)) = (&mut operation, author) {
+            if let Operation::Transaction { info, .. } | Operation::Snapshot { info } =
+                &mut operation
+                && let Some(author) = author
+            {
                 info.author = author.to_string();
             }
             new_aliases.assign(&mut operation, &self.nodes)?;

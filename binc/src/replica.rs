@@ -7,7 +7,7 @@ use crate::hash::RunningHash;
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
-use crate::operation::{Operation, TransactionInfo};
+use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
 use crate::reverse::{Step, forget_positions, merge};
 use crate::transaction::Transaction;
@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// A transaction that the server has not confirmed yet
+/// A transaction or a snapshot that the server has not confirmed yet
 #[derive(Debug, Clone)]
 pub struct Draft {
     /// Always has an id, by which the client recognises the transaction when it comes back
@@ -28,6 +28,8 @@ pub struct Draft {
     /// The revision up to which it is certain that the positions in arrays are right. `None` if the transaction
     /// was given up, because they are not. It is not shown any more, and is rejected when it is its turn.
     pub known: Option<usize>,
+    /// Whether this is a snapshot (SP13), which has no operations
+    pub is_snapshot: bool,
 }
 
 impl Draft {
@@ -101,8 +103,12 @@ impl Draft {
         id.is_some() && self.info.id == id
     }
 
-    /// Whether an operation that the server doesn't know has an alias, which the server would not replace
-    pub fn has_unknown_alias(&self, is_known: impl Fn(u64) -> bool) -> bool {
+    /// Whether the server is too old for this: an operation that it doesn't know has an alias, which it would not
+    /// replace, or this is a snapshot and it doesn't know those
+    pub fn is_too_new(&self, is_known: impl Fn(u64) -> bool) -> bool {
+        if self.is_snapshot {
+            return !is_known(OperationIds::SNAPSHOT);
+        }
         let has_alias = |operation: &Operation| {
             let mut found = false;
             let mut operation = operation.clone();
@@ -122,16 +128,16 @@ impl Draft {
         let journal = Journal::parse_operations(transaction)?;
         let is_one = journal.transactions().count() == 1;
         match journal.operations().split_first() {
-            Some((Operation::Transaction { info, .. }, operations))
-                if is_one && info.id.is_some() =>
-            {
-                Ok(Draft {
-                    info: info.clone(),
-                    operations: operations.to_vec(),
-                    places,
-                    known,
-                })
-            }
+            Some((
+                first @ (Operation::Transaction { info, .. } | Operation::Snapshot { info }),
+                operations,
+            )) if is_one && info.id.is_some() => Ok(Draft {
+                info: info.clone(),
+                operations: operations.to_vec(),
+                places,
+                known,
+                is_snapshot: matches!(first, Operation::Snapshot { .. }),
+            }),
             _ => Err(std::io::Error::other("not a transaction with an id").into()),
         }
     }
@@ -140,7 +146,10 @@ impl Draft {
     pub fn encode(&self) -> Vec<u8> {
         let info = self.info.clone();
         let count = self.operations.len();
-        let header = Operation::Transaction { count, info };
+        let header = match self.is_snapshot {
+            true => Operation::Snapshot { info },
+            false => Operation::Transaction { count, info },
+        };
         let operations = std::iter::once(&header).chain(&self.operations);
         operations.flat_map(Operation::encode).collect()
     }
@@ -333,6 +342,27 @@ impl Replica {
         result
     }
 
+    /// Mark the document as it is now as a version that somebody may want to come back to (SP13). The server decides
+    /// the order of all changes, so others may have changed something before it. The id in `info` is replaced.
+    pub fn add_snapshot(&mut self, info: TransactionInfo) -> Result<(), Error> {
+        if !self.nodes.is_complete() {
+            return Err(Error::ReadOnly);
+        }
+        self.add_draft(info, vec![], vec![], None);
+        self.drafts.back_mut().expect("just added").is_snapshot = true;
+        self.can_merge = false;
+        Ok(())
+    }
+
+    /// Whether something has changed since the last snapshot. If there is none, whether there is anything at all.
+    pub fn has_changed_since_snapshot(&self) -> bool {
+        let mut drafts = self.drafts.iter().rev();
+        match drafts.find(|d| d.is_snapshot || !d.operations.is_empty()) {
+            Some(draft) => !draft.is_snapshot,
+            None => self.confirmed.has_changed_since_snapshot(),
+        }
+    }
+
     /// While a lot is being received, the view doesn't know yet which aliases have been confirmed
     fn resolve_confirmed(
         &self,
@@ -385,6 +415,7 @@ impl Replica {
             operations,
             places,
             known: is_right.then_some(self.view_revision.max(self.revision())),
+            is_snapshot: false,
         };
         if !is_right {
             // It is given up already, but until the view is updated, the user makes edits that rely on it
@@ -421,7 +452,8 @@ impl Replica {
             let first = range.start;
             let operations = &journal.operations()[range];
             let mut is_expected = false;
-            if let Some(Operation::Transaction { info, .. }) = operations.first()
+            if let Some(Operation::Transaction { info, .. } | Operation::Snapshot { info }) =
+                operations.first()
                 && self.drafts.front().is_some_and(|d| d.is(info.id))
                 && let Some(draft) = self.drafts.pop_front()
             {
@@ -499,7 +531,7 @@ impl Replica {
         }
 
         let names = shared_names(&draft.operations, self.drafts.iter());
-        if let Some(next) = self.drafts.front_mut() {
+        if let Some(next) = self.drafts.iter_mut().find(|d| !d.is_snapshot) {
             next.operations.splice(0..0, names);
         }
         // The first operation may be one of those now, so it can't be compared
@@ -582,6 +614,9 @@ impl Replica {
         let mut names = vec![];
         for i in 0..self.drafts.len() {
             let draft = &self.drafts[i];
+            if draft.is_snapshot {
+                continue;
+            }
             let mut operations = std::mem::take(&mut names);
             operations.extend(draft.operations.iter().cloned());
             if draft.known.is_some() {

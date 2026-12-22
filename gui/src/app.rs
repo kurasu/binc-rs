@@ -46,7 +46,7 @@ pub enum GuiAction {
     },
     ToggleSelectedNodeExpanded,
     /// Commit pending changes
-    Commit {
+    AddSnapshot {
         message: String,
     },
     SelectPreviousInTree,
@@ -104,8 +104,10 @@ impl Default for UiState {
 pub struct Past {
     timeline: Timeline,
     pub log: Vec<LogEntry>,
+    pub snapshots: Vec<LogEntry>,
     pub revision: usize,
-    /// Show what has changed since then, instead of what the last transaction before it changed
+    /// Show what has changed since then, instead of what the last transaction before it changed.
+    /// For a snapshot, that is everything since the snapshot before it.
     pub compare_with_now: bool,
     pub differences: Vec<(NodeId, Difference)>,
     /// The state that `differences` belong to, besides the one that is shown
@@ -115,8 +117,13 @@ pub struct Past {
 impl Past {
     fn show(&mut self, revision: usize, compare_with_now: bool) -> View {
         let mut ranges = self.log.iter().filter_map(|e| e.range.as_ref());
-        let start = ranges.rfind(|r| r.end <= revision).map_or(0, |r| r.start);
+        let mut start = ranges.rfind(|r| r.end <= revision).map_or(0, |r| r.start);
         self.revision = revision;
+        if self.is_snapshot() {
+            let ends = self.snapshots.iter().filter_map(|e| e.range.as_ref());
+            let mut ends = ends.map(|range| range.end);
+            start = ends.rfind(|end| *end < revision).unwrap_or(0);
+        }
         self.compare_with_now = compare_with_now;
         let (old, new, other) = match compare_with_now {
             true => (revision, self.timeline.revision(), self.timeline.revision()),
@@ -125,6 +132,12 @@ impl Past {
         self.differences = self.timeline.compare(old, new);
         self.other = self.timeline.view_at(other);
         self.timeline.view_at(revision)
+    }
+
+    /// Whether the state that is shown is that of a snapshot
+    pub fn is_snapshot(&self) -> bool {
+        let mut ranges = self.snapshots.iter().filter_map(|e| e.range.as_ref());
+        ranges.any(|range| range.end == self.revision)
     }
 
     pub fn last_revision(&self) -> usize {
@@ -143,6 +156,7 @@ pub struct Application {
     view: View,
     past: Option<Past>,
     log: Vec<LogEntry>,
+    snapshots: Vec<LogEntry>,
     /// The others who have the document open
     people: Vec<Presence>,
     /// What they have been told about this user
@@ -178,6 +192,11 @@ impl Application {
     /// The last transactions
     pub fn log(&self) -> &[LogEntry] {
         &self.log
+    }
+
+    /// The versions that somebody has marked, or that were saved
+    pub fn snapshots(&self) -> &[LogEntry] {
+        &self.snapshots
     }
 
     pub fn people(&self) -> &[Presence] {
@@ -246,6 +265,7 @@ impl Application {
             self.check_type();
         }
         self.log = self.doc.log(LOG_LENGTH);
+        self.snapshots = self.doc.snapshots();
     }
 
     /// Tell the user about an error, if there is one
@@ -266,6 +286,7 @@ impl Application {
             let timeline = self.doc.timeline();
             Past {
                 log: timeline.log(),
+                snapshots: timeline.snapshots(),
                 timeline,
                 revision: 0,
                 compare_with_now: false,
@@ -340,7 +361,7 @@ impl Application {
                 index_in_new_parent,
             } => self.move_node(&node, &new_parent, index_in_new_parent),
             GuiAction::RemoveNode { node } => self.remove_node(&node),
-            GuiAction::Commit { message } => self.commit(&message),
+            GuiAction::AddSnapshot { message } => self.add_snapshot(&message),
             GuiAction::WrappedChange { change } => self.edit(change),
             GuiAction::Undo => self.undo(),
             GuiAction::Redo => self.redo(),
@@ -390,6 +411,7 @@ impl Application {
             view: doc.view(),
             past: None,
             log: vec![],
+            snapshots: vec![],
             people: vec![],
             told: None,
             tasks: Tasks::default(),
@@ -465,6 +487,7 @@ impl Application {
         self.is_connected = false;
         self.view = doc.view();
         self.log = doc.log(LOG_LENGTH);
+        self.snapshots = doc.snapshots();
         self.people = doc.people();
         self.told = None;
         self.past = None;
@@ -524,6 +547,7 @@ impl Application {
     /// Save to the file that the document is from, or ask for one
     fn save(&mut self, ctx: &egui::Context) {
         if self.doc.can_save() {
+            self.add_snapshot_to_save();
             let result = self.doc.save();
             self.report(result, "The document can't be saved");
         } else {
@@ -638,8 +662,18 @@ impl Application {
         whoami::username()
     }
 
-    pub fn commit(&mut self, message: &str) {
-        if !message.is_empty() && self.past.is_none() {
+    /// Every version that is saved stays available
+    pub(crate) fn add_snapshot_to_save(&mut self) {
+        let is_on_server = matches!(self.doc.location(), Location::Server { .. });
+        let is_editable = self.view.nodes().is_complete();
+        if !is_on_server && is_editable && self.doc.has_changed_since_snapshot() {
+            self.add_snapshot("");
+        }
+    }
+
+    /// Mark the document as it is now as a version to come back to
+    pub fn add_snapshot(&mut self, message: &str) {
+        if self.past.is_none() {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let info = TransactionInfo {
                 author: self.ui.user_name.clone(),
@@ -647,8 +681,8 @@ impl Application {
                 time: now.map_or(0, |t| t.as_millis() as u64),
                 id: None,
             };
-            let result = self.edit_document(|doc| doc.transact_with(info, |_| Ok(())));
-            self.report(result, "The label can't be added");
+            let result = self.edit_document(|doc| doc.add_snapshot(info));
+            self.report(result, "The snapshot can't be added");
         }
     }
 
@@ -845,16 +879,16 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
 
         ui.separator();
 
-        ui.menu_button("Label", |ui| {
-            ui.label("A label for the document as it is now, which the history shows");
-            let id = ui.id().with("label");
+        ui.menu_button("Snapshot", |ui| {
+            ui.label("Mark the document as it is now, to find this version in the history");
+            let id = ui.id().with("snapshot");
             let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
             ui.text_edit_singleline(&mut text);
             if ui
                 .button_with_enable("Add", is_now && !text.is_empty())
                 .clicked()
             {
-                app.commit(&text);
+                app.add_snapshot(&text);
                 text.clear();
                 ui.close_menu();
             }
@@ -1159,12 +1193,12 @@ mod tests {
             });
         };
         rename(&mut app, "before");
-        app.commit("a label");
+        app.add_snapshot("a version");
         rename(&mut app, "after");
         app.remove_node(&NodeId::new(2));
         let text = draw(&mut app);
         assert!(
-            text.contains("a label") && text.contains("Removed node 2"),
+            text.contains("Snapshot “a version”") && text.contains("Removed node 2"),
             "{text}"
         );
         assert!(!text.contains("Back to now"), "{text}");
@@ -1177,6 +1211,16 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("name: nothing ➡ before"), "{text}");
+        assert!(text.contains("Changes in this transaction"), "{text}");
+        assert!(!text.contains("+ node 2"), "{text}");
+        // For a snapshot, everything since the one before it
+        let revision = app.snapshots()[0].range.clone().unwrap().end;
+        app.process_action(GuiAction::ShowRevision { revision });
+        let text = draw(&mut app);
+        assert!(
+            text.contains("+ node 2") && text.contains("Changes since the snapshot before it"),
+            "{text}"
+        );
         app.compare_with_now(true);
         let text = draw(&mut app);
         assert!(text.contains("name: before ➡ after"), "{text}");
@@ -1191,7 +1235,7 @@ mod tests {
         app.add_child(&NodeId::ROOT_NODE, 0);
         app.move_node(&NodeId::new(1), &NodeId::ROOT_NODE, 2);
         app.remove_node(&NodeId::new(1));
-        app.commit("never");
+        app.add_snapshot("never");
         assert_eq!(app.doc.history(usize::MAX).done.len(), count);
         // Others can go on, and that is not shown yet
         let doc = app.doc.clone();
@@ -1208,6 +1252,26 @@ mod tests {
             text.contains("0: later") && !text.contains("Back to now"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn saving_adds_a_snapshot_if_something_has_changed() {
+        let mut app = setup_app();
+        let folder = std::env::temp_dir().join(format!("binc-gui-save-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        app.doc.save_as(folder.join("a.binc")).unwrap();
+        let ctx = egui::Context::default();
+        app.save(&ctx);
+        app.save(&ctx);
+        app.refresh();
+        assert_eq!(app.snapshots().len(), 1);
+        app.undo();
+        app.save(&ctx);
+        app.refresh();
+        assert_eq!(app.snapshots().len(), 2);
+        assert!(app.doc.can_redo() && !app.doc.has_unsaved_changes());
+        assert!(app.ui.messages.is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

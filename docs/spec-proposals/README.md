@@ -48,6 +48,9 @@ Draft, to be decided by the spec owner: [SP11](sp11-compaction.md), compaction, 
 **Accepted by the spec owner on 2026-12-22,** from phase 9, which measured the [throughput](../throughput.md): [SP12](sp12-checkpoints.md), checkpoints in
 the file, where the document hash starts again, instead of the chain of SP4. The live sync protocol has version 2 since then.
 
+[SP13](sp13-snapshots.md), snapshots, which mark versions of a document, such as when it was saved. SP1 had replaced them with transactions without
+edits, which was corrected.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

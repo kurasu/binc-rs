@@ -4,4 +4,4 @@
 fe 04 01 00 00 00  # add node 1 to node 0 at index 0
 5f 05 03 00 00 00 00  # transaction of 3 operations
 fd 01 09  # remove node 9, which does not exist
-5f 05 00 00 00 00 00  # label
+5f 05 00 00 00 00 00  # transaction of 0 operations

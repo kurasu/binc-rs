@@ -64,6 +64,16 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    /// How to reverse operations that are valid from the state `nodes` on. `None` if there is nothing to reverse,
+    /// or if that is not possible.
+    pub(crate) fn reverse(nodes: &mut NodeStore, operations: &[Operation]) -> Option<Vec<Step>> {
+        let mut transaction = Transaction::new(nodes, true);
+        for operation in operations.iter().filter(|o| o.is_edit()) {
+            transaction.apply_edit(operation.clone()).ok()?;
+        }
+        transaction.into_parts().1
+    }
+
     /// The places of nodes that were added or moved
     pub(crate) fn take_places(&mut self) -> Vec<Place> {
         std::mem::take(&mut self.places)

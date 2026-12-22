@@ -205,6 +205,9 @@ user that its unsent changes don't belong there, instead of sending them.
 If writing fails, the server closes the connections of all clients that have the document open, and reads the file
 again when it is opened. It cuts off a last transaction that was not completely written.
 
+A `Snapshot` ([SP13](sp13-snapshots.md)) can be submitted like a transaction. It needs an id as well, and counts as one in `Accepted`. In the text here, "transaction"
+includes it.
+
 A transaction without an id, `Checkpoint`, and an alias that is not defined in the same `Submit` are not allowed.
 
 Only the server adds checkpoints (SP12): after a transaction, once there is about 1 MB since the last one. It sends them in `Appended` like

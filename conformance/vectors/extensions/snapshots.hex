@@ -1,0 +1,8 @@
+# Snapshots mark versions, and change nothing
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f9 03 01 01 61  # name node 1 "a"
+5d 21 10 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ff 00 00 01 9b 76 da a8 00 03 61 6e 6e 02 76 31  # snapshot "v1" by "ann", with an id and a time
+f9 03 01 01 62  # name node 1 "b"
+5d 04 00 00 00 00  # snapshot without any information

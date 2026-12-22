@@ -676,8 +676,10 @@ impl<S: Storage> Server<S> {
             let e = error(ErrorCode::Malformed, "unknown channel");
             return self.refuse(connection, request, e);
         };
-        let has_id =
-            |o: &Operation| matches!(o, Operation::Transaction { info, .. } if info.id.is_some());
+        let has_id = |o: &Operation| match o {
+            Operation::Transaction { info, .. } | Operation::Snapshot { info } => info.id.is_some(),
+            _ => false,
+        };
         let submitted = match Journal::parse_operations(bytes) {
             Ok(j) if j.transactions().all(|t| has_id(&j.operations()[t.start])) => j,
             Ok(_) => {

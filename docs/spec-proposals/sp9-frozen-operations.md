@@ -33,6 +33,7 @@ For both:
 | 10 | `Remove Attribute` | SP2 |
 | 160 | `Transaction` | SP1 |
 | 161 | `Checkpoint`. It was `Checksum` (SP4) at first, which no program had written. | [SP12](sp12-checkpoints.md) |
+| 162 | `Snapshot`, added on 2026-12-22 | [SP13](sp13-snapshots.md) |
 
 With them:
 
@@ -40,7 +41,7 @@ With them:
 - What is valid, and what each operation does (SP6), and how extra fields are treated (SP3).
 - The attributes `binc.id` (SP4) and `binc.type` (SP7) of the root. Other names that start with `binc.` are reserved.
 
-**This doesn't claim the id ranges of SP8.** It fixes 160 and 161 as two single ids that a reader may skip. Whether everything
+**This doesn't claim the id ranges of SP8.** It fixes 160, 161 and 162 as single ids that a reader may skip. Whether everything
 from 160 to 191 is like that can be decided later.
 
 ## B. Tags: the real gap
@@ -96,12 +97,12 @@ so it isn't read any more.
 
 | Id | What | Why |
 |---|---|---|
-| 16 | `Snapshot` | Replaced by `Transaction`. Only read, from old files. |
+| 16 | The old `Snapshot` | It has the id 162 now ([SP13](sp13-snapshots.md)). Not read any more. |
 | 49 | `Add Comment` | SP2 decided on another layout, with a new id. No application may write it until then. |
 | 69 | Unsigned 24-bit integers | See above |
 | 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
 
-These ids should not be used for anything else, since files with 16, 49 and 69 may exist.
+These ids should not be used for anything else, since files with 49 and 69 may exist.
 
 ## Not part of this
 

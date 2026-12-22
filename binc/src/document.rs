@@ -1,5 +1,4 @@
 use crate::error::{Error, InvalidOperation, Problem};
-use crate::hash::is_checkpoint;
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_id::NodeId;
@@ -7,7 +6,9 @@ use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
 use crate::reverse::{Step, forget_positions, merge};
 use crate::transaction::Transaction;
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use uuid::Uuid;
 
 /// A journal together with the tree of nodes that it builds.
@@ -15,12 +16,15 @@ use uuid::Uuid;
 /// The journal of a document only has valid operations. All edits go through `transact`.
 #[derive(Default, Clone)]
 pub struct Document {
-    /// All operations, including those that have been undone
+    /// All operations, without those that have been undone
     pub journal: Journal,
-    /// The nodes at the current revision
+    /// The nodes after all operations
     pub nodes: NodeStore,
-    /// The current revision, if something has been undone
-    undo_revision: Option<usize>,
+    /// What can be redone, with the next one at the end. A shared document has its own list.
+    undone: Vec<Undone>,
+    /// Revisions where the document is the same as at an earlier one, because everything since then was undone by
+    /// new edits. The next undo goes on from there.
+    same: BTreeMap<usize, usize>,
     /// Set if the document is shared, see `mark_synced`
     shared: Option<Shared>,
 }
@@ -32,6 +36,14 @@ struct Shared {
     /// How to undo each transaction that was made here, or `None` if it can't be undone
     undo: Vec<Option<Vec<Step>>>,
     redo: Vec<Vec<Step>>,
+}
+
+/// A transaction that was undone
+#[derive(Clone)]
+struct Undone {
+    operations: Journal,
+    /// The revision where the edits start that have undone it. `None` if it was removed from the journal instead.
+    reversed_at: Option<usize>,
 }
 
 /// The result of reading a file that may have problems
@@ -152,7 +164,8 @@ impl Document {
             document: Document {
                 journal,
                 nodes,
-                undo_revision: None,
+                undone: vec![],
+                same: BTreeMap::new(),
                 shared: None,
             },
             problem,
@@ -177,9 +190,9 @@ impl Document {
         self.nodes = compute_nodes(&self.journal, self.revision());
     }
 
-    /// Write the document at the current revision, without what has been undone
+    /// Write the document, without what has been undone
     pub fn write<T: Write>(&self, w: &mut T) -> io::Result<()> {
-        self.journal.write_until(self.revision(), w)
+        self.journal.write(w)
     }
 
     /// Make some edits as one transaction. If the function returns an error, nothing is changed.
@@ -240,17 +253,20 @@ impl Document {
         if operations.is_empty() && !has_info {
             return Ok(());
         }
-        self.discard_undone();
+        self.undone.clear();
 
+        let length = self.journal.len();
         if operations.len() != 1 || has_info {
             let count = operations.len();
             operations.insert(0, Operation::Transaction { count, info });
-        } else if self.journal.len() > self.shared.as_ref().map_or(0, |s| s.fixed)
+        } else if length > self.shared.as_ref().map_or(0, |s| s.fixed)
+            // Edits that undo something are not replaced either
+            && !self.same.contains_key(&length)
             && let Some(last) = self.journal.last_single_operation()
             && operations[0].can_replace(last)
         {
             // Typing a name is one edit per key. Only keep the last one.
-            self.journal.truncate(self.journal.len() - 1);
+            self.journal.truncate(length - 1);
         }
         self.journal.append(Journal::from_operations(operations)?);
         Ok(())
@@ -270,11 +286,8 @@ impl Document {
         self.shared.get_or_insert_default().fixed = self.journal.len();
     }
 
-    /// Go to the end of the journal. A shared document is always there.
     fn redo_all(&mut self) {
-        while self.undo_revision.is_some() {
-            self.go_to(self.journal.next_boundary(self.revision()));
-        }
+        while self.redo_local() {}
     }
 
     /// Whether `mark_synced` has been called
@@ -282,37 +295,50 @@ impl Document {
         self.shared.is_some()
     }
 
-    fn discard_undone(&mut self) {
-        if let Some(revision) = self.undo_revision.take() {
-            self.journal.truncate(revision);
+    /// Mark the document as it is now as a version that somebody may want to come back to, such as when it is saved,
+    /// or with a message for what is special about it (SP13).
+    ///
+    /// Undo never removes a snapshot, nor what is before it. It adds edits that reverse those instead.
+    pub fn add_snapshot(&mut self, info: TransactionInfo) -> Result<(), Error> {
+        if !self.nodes.is_complete() {
+            return Err(Error::ReadOnly);
         }
+        self.add_single(Operation::Snapshot { info });
+        Ok(())
     }
 
-    /// Label the current state of the document
-    pub fn add_label(&mut self, info: TransactionInfo) -> Result<(), Error> {
-        self.transact_with(info, |_| Ok(()))
+    /// Whether something has changed since the last snapshot. If there is none, whether there is anything at all.
+    pub fn has_changed_since_snapshot(&self) -> bool {
+        let new = &self.journal.operations()[self.journal.snapshot_end()..];
+        new.iter().any(Operation::is_change)
+    }
+
+    /// Add an operation that is not a change, so that everything that was undone can still be redone
+    fn add_single(&mut self, operation: Operation) {
+        for undone in &mut self.undone {
+            // The hashes will be others
+            undone.operations = std::mem::take(&mut undone.operations).without_checkpoints();
+        }
+        let journal = Journal::from_operations(vec![operation]);
+        self.journal.append(journal.expect("it is complete"));
     }
 
     /// Add a checkpoint (SP12), so that damage to the file before it is found, and that the hash of what follows
     /// doesn't depend on the size of the document.
     pub fn add_checkpoint(&mut self) {
-        self.discard_undone();
         self.add_checkpoint_with(self.hash());
     }
 
     /// Like `add_checkpoint`, if the hash is known already
     pub fn add_checkpoint_with(&mut self, hash: Hash) {
         debug_assert_eq!(hash, self.hash());
-        let checkpoint = Journal::from_operations(vec![Operation::Checkpoint { hash }]);
-        self.journal.append(checkpoint.expect("it is complete"));
+        self.add_single(Operation::Checkpoint { hash });
     }
 
-    /// Whether whoever writes the file should add a checkpoint now. Not if something was undone, because then it could
-    /// not be redone any more.
+    /// Whether whoever writes the file should add a checkpoint now
     pub fn needs_checkpoint(&self) -> bool {
-        let is_at_end = self.undo_revision.is_none();
-        let length = || self.journal.running_hash(self.journal.len()).piece_length();
-        is_at_end && length() >= Journal::CHECKPOINT_DISTANCE
+        let hash = self.journal.running_hash(self.journal.len());
+        hash.piece_length() >= Journal::CHECKPOINT_DISTANCE
     }
 
     /// Add operations that were made elsewhere, encoded as in a file. If the document is not
@@ -373,12 +399,12 @@ impl Document {
         Ok(id)
     }
 
-    /// The current revision, which is the number of operations that are not undone
+    /// The current revision, which is the number of operations
     pub fn revision(&self) -> usize {
-        self.undo_revision.unwrap_or(self.journal.len())
+        self.journal.len()
     }
 
-    /// The hash of the document at the current revision (SP12)
+    /// The hash of the document (SP12)
     pub fn hash(&self) -> Hash {
         self.journal.hash_at(self.revision())
     }
@@ -397,7 +423,7 @@ impl Document {
         self.nodes.find_roots()
     }
 
-    /// The number of operations, including those that have been undone
+    /// The number of operations, without those that have been undone
     pub fn num_operations(&self) -> usize {
         self.journal.len()
     }
@@ -405,14 +431,16 @@ impl Document {
     pub fn can_undo(&self) -> bool {
         match &self.shared {
             Some(shared) => self.is_complete() && shared.undo.iter().any(Option::is_some),
-            None => self.revision() > 0,
+            None => self.next_to_undo().is_some_and(|range| {
+                range.start >= self.journal.snapshot_end() || self.can_reverse(range)
+            }),
         }
     }
 
     pub fn can_redo(&self) -> bool {
         match &self.shared {
             Some(shared) => self.is_complete() && !shared.redo.is_empty(),
-            None => self.undo_revision.is_some(),
+            None => !self.undone.is_empty(),
         }
     }
 
@@ -436,8 +464,8 @@ impl Document {
         if is_empty { None } else { reverse }
     }
 
-    /// Undo the last transaction. In a shared document, that is the last one that was made here and can
-    /// be undone.
+    /// Undo the last transaction. If there is a snapshot after it, this adds edits that reverse it. In a shared
+    /// document, it is the last one that was made here and can be undone.
     pub fn undo(&mut self) {
         if self.is_shared() {
             while self.can_undo()
@@ -450,12 +478,11 @@ impl Document {
                     break;
                 }
             }
-        } else if self.can_undo() {
-            let mut revision = self.journal.previous_boundary(self.revision());
-            while revision > 0 && self.is_checkpoint(revision) {
-                revision = self.journal.previous_boundary(revision);
-            }
-            self.go_to(revision);
+        } else {
+            while self.can_undo()
+                && let Some(range) = self.next_to_undo()
+                && !self.undo_local(range)
+            {}
         }
     }
 
@@ -471,24 +498,109 @@ impl Document {
                     break;
                 }
             }
-        } else if self.can_redo() {
-            let mut revision = self.journal.next_boundary(self.revision());
-            while self.is_checkpoint(revision) {
-                revision += 1;
-            }
-            self.go_to(revision);
+        } else {
+            self.redo_local();
         }
     }
 
-    /// Whether the operation after a revision is a checkpoint, which isn't a change that can be undone
-    fn is_checkpoint(&self, revision: usize) -> bool {
-        let next = self.journal.operations().get(revision);
-        next.is_some_and(is_checkpoint)
+    /// The operations that were undone, beginning with those that `redo` does next. Empty in a shared document.
+    pub fn undone(&self) -> impl Iterator<Item = &Operation> {
+        let undone = self.undone.iter().rev();
+        undone.flat_map(|undone| undone.operations.operations())
     }
 
-    fn go_to(&mut self, revision: usize) {
-        self.undo_revision = (revision < self.journal.len()).then_some(revision);
-        self.nodes = compute_nodes(&self.journal, revision);
+    /// The last transaction that is not undone, if the document isn't shared. Checkpoints, snapshots and transactions
+    /// without edits change nothing, so there is nothing to undo.
+    fn next_to_undo(&self) -> Option<Range<usize>> {
+        let mut end = self.journal.len();
+        while end > 0 {
+            if let Some(same) = self.same.get(&end) {
+                end = *same;
+                continue;
+            }
+            let start = self.journal.previous_boundary(end);
+            let mut operations = self.journal.operations()[start..end].iter();
+            if operations.any(Operation::is_change) {
+                return Some(start..end);
+            }
+            end = start;
+        }
+        None
+    }
+
+    /// Whether new edits can reverse a transaction. There are none that remove a comment.
+    fn can_reverse(&self, range: Range<usize>) -> bool {
+        let mut operations = self.journal.operations()[range].iter();
+        self.is_complete() && !operations.any(|o| matches!(o, Operation::AddComment { .. }))
+    }
+
+    /// Undo a transaction: remove it from the journal, or reverse it if there is a snapshot after it. Returns false if
+    /// there was nothing to reverse, such as when it only defined a name. Names stay defined.
+    fn undo_local(&mut self, range: Range<usize>) -> bool {
+        let end = self.journal.len();
+        if range.start >= self.journal.snapshot_end() {
+            let operations = self.journal.part(range.start..end);
+            self.remove_from(range.start);
+            self.undone.push(Undone {
+                operations,
+                reversed_at: None,
+            });
+            return true;
+        }
+
+        let mut nodes = self.nodes_at(range.start, None);
+        let steps = Transaction::reverse(&mut nodes, &self.journal.operations()[range.clone()]);
+        let mut transaction = Transaction::new(&mut self.nodes, false);
+        let mut steps = steps.into_iter().flatten();
+        let result = steps.try_for_each(|step| transaction.apply_step(step));
+        let (mut operations, _) = transaction.into_parts();
+        if result.is_err() {
+            self.recompute();
+            return true;
+        }
+        let is_changed = !operations.is_empty();
+        if is_changed {
+            if operations.len() > 1 {
+                let (count, info) = (operations.len(), TransactionInfo::default());
+                operations.insert(0, Operation::Transaction { count, info });
+            }
+            let journal = Journal::from_operations(operations);
+            self.journal.append(journal.expect("it is complete"));
+            self.undone.push(Undone {
+                operations: self.journal.part(range.clone()),
+                reversed_at: Some(end),
+            });
+        }
+        self.same.insert(self.journal.len(), range.start);
+        is_changed
+    }
+
+    /// Returns whether there was something to redo
+    fn redo_local(&mut self) -> bool {
+        let Some(undone) = self.undone.pop() else {
+            return false;
+        };
+        match undone.reversed_at {
+            // Nothing else has happened since, so it is enough to remove the edits that have undone it
+            Some(revision) if revision >= self.journal.snapshot_end() => {
+                self.remove_from(revision);
+            }
+            _ => {
+                let operations = undone.operations.operations();
+                match Operation::apply_all(operations, &mut self.nodes) {
+                    Ok(()) => self.journal.append(undone.operations),
+                    Err(_) => self.recompute(),
+                }
+            }
+        }
+        true
+    }
+
+    /// Remove operations from the end
+    fn remove_from(&mut self, revision: usize) {
+        self.journal.truncate(revision);
+        self.same.split_off(&(revision + 1));
+        self.recompute();
     }
 
     pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {

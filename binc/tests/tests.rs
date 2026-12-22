@@ -115,8 +115,9 @@ fn file_from_before_sp6_is_repaired() {
             .journal
             .operations()
             .iter()
-            .any(|o| o.to_string() == "Transaction(0 operations by 'ann': 'first')")
+            .any(|o| o.to_string() == "Snapshot(by 'ann': 'first')")
     );
+    assert_eq!(repaired.document.journal.snapshots().len(), 1);
 
     // Nothing is left to repair
     let file = save(&repaired.document);
@@ -180,15 +181,27 @@ fn sp1_vectors() {
     let (doc, problem) = load(&bytes[..bytes.len() - 5]);
     assert_eq!(problem, Some(Problem::Torn));
     assert_eq!((doc.revision(), doc.node_count()), (0, 1));
+}
 
+#[test]
+fn sp13_vectors() {
     let mut doc = Document::default();
-    doc.add_label(TransactionInfo {
+    doc.transact(|tx| tx.add_node("", ROOT)).unwrap();
+    let id = Some(uuid::Uuid::from_bytes(std::array::from_fn(|i| i as u8)));
+    let info = TransactionInfo {
+        id,
+        time: 1767225600000,
         author: "ann".to_string(),
         message: "v1".to_string(),
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(save(&doc), file("5f0a 00 00 00 03616e6e 027631"));
+    };
+    doc.add_snapshot(info).unwrap();
+    doc.add_snapshot(TransactionInfo::default()).unwrap();
+    let snapshot = "5d 21 10 000102030405060708090a0b0c0d0e0f ff0000019b76daa800 03 616e6e 02 7631";
+    let bytes = file(&format!("fe0401000000 {snapshot} 5d0400000000"));
+    assert_eq!(save(&doc), bytes);
+    assert_eq!(doc.journal.snapshots(), [1, 2]);
+    let doc = Document::read(&mut bytes.as_slice()).unwrap();
+    assert_eq!(doc.journal.snapshots(), [1, 2]);
 }
 
 #[test]
@@ -393,6 +406,123 @@ fn a_checkpoint_in_a_transaction() {
         reason,
     };
     assert!(matches!(result.err(), Some(Error::Damaged(p)) if p == problem));
+}
+
+fn names(doc: &Document) -> Vec<Option<&str>> {
+    let children = doc.find_roots().iter();
+    let names = children.map(|id| doc.nodes.get(*id).unwrap().get_name());
+    names.collect()
+}
+
+#[test]
+fn undo_keeps_snapshots() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let rename = |doc: &mut Document, name: &str| {
+        doc.transact(|tx| tx.set_name(ids[0], name)).unwrap();
+    };
+    assert!(doc.has_changed_since_snapshot());
+    rename(&mut doc, "a");
+    doc.add_snapshot(TransactionInfo::default()).unwrap();
+    assert!(!doc.has_changed_since_snapshot());
+    let saved = save(&doc);
+
+    // Something after the snapshot is removed
+    rename(&mut doc, "b");
+    doc.undo();
+    assert_eq!(save(&doc), saved);
+    assert!(!doc.has_changed_since_snapshot());
+
+    // What is before it is reversed
+    doc.undo();
+    assert_eq!(names(&doc), [None]);
+    assert!(save(&doc).starts_with(&saved));
+    assert!(doc.has_changed_since_snapshot());
+    doc.redo();
+    assert_eq!(save(&doc), saved);
+    doc.redo();
+    assert_eq!(names(&doc), [Some("b")]);
+    assert!(!doc.can_redo());
+
+    // Undo goes on from the earlier state, also after saving that, and redo is still possible
+    doc.undo();
+    doc.undo();
+    doc.add_snapshot(TransactionInfo::default()).unwrap();
+    doc.add_checkpoint();
+    let saved = save(&doc);
+    doc.undo();
+    assert_eq!(names(&doc), []);
+    assert!(!doc.can_undo() && doc.can_redo());
+    doc.redo();
+    assert_eq!(save(&doc), saved);
+    doc.redo();
+    assert_eq!(names(&doc), [Some("a")]);
+    doc.redo();
+    assert_eq!(names(&doc), [Some("b")]);
+    assert!(!doc.can_redo());
+    doc.undo();
+    doc.undo();
+    assert_eq!(save(&doc), saved);
+
+    // An edit after undo doesn't replace the one that undoes something
+    doc.undo();
+    doc.redo();
+    rename(&mut doc, "c");
+    assert!(!doc.can_redo());
+    doc.undo();
+    assert_eq!(names(&doc), [None]);
+    let loaded = load(&save(&doc));
+    assert_eq!((names(&loaded.0), loaded.1), (vec![None], None));
+}
+
+#[test]
+fn an_edit_does_not_replace_one_that_undoes() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let rename = |doc: &mut Document, name: &str| {
+        doc.transact(|tx| tx.set_name(ids[0], name)).unwrap();
+    };
+    rename(&mut doc, "a");
+    doc.add_checkpoint();
+    rename(&mut doc, "b");
+    doc.add_snapshot(TransactionInfo::default()).unwrap();
+    doc.undo();
+    assert_eq!(names(&doc), [Some("a")]);
+    rename(&mut doc, "c");
+    doc.undo();
+    assert_eq!(names(&doc), [Some("a")]);
+}
+
+#[test]
+fn a_snapshot_in_a_transaction() {
+    let info = TransactionInfo::default();
+    let snapshot = Operation::Snapshot { info: info.clone() };
+    let transaction = Operation::Transaction { count: 1, info };
+    let result = Journal::from_operations(vec![transaction, snapshot.clone()]);
+    let reason = InvalidOperation::SnapshotInTransaction;
+    let problem = Problem::Invalid {
+        revision: 2,
+        reason,
+    };
+    assert!(matches!(result.err(), Some(Error::Damaged(p)) if p == problem));
+    let result = Document::default().transact(|tx| tx.apply(snapshot));
+    assert!(matches!(
+        result,
+        Err(Error::Invalid(InvalidOperation::NotAnEdit))
+    ));
+}
+
+#[test]
+fn transactions_without_edits_are_not_undone() {
+    let (mut doc, ids) = document_with_root_children(1);
+    let info = TransactionInfo {
+        message: "nothing".to_string(),
+        ..Default::default()
+    };
+    doc.transact(|tx| tx.set_name(ids[0], "a")).unwrap();
+    doc.transact_with(info, |_| Ok(())).unwrap();
+    doc.undo();
+    assert_eq!(names(&doc), [None]);
+    doc.redo();
+    assert_eq!(names(&doc), [Some("a")]);
 }
 
 // ---- Editing

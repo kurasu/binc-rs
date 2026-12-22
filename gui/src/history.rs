@@ -278,6 +278,9 @@ impl History {
                         if entry.is_snapshot {
                             text = text.strong();
                         }
+                        if entry.is_beginning {
+                            text = text.weak();
+                        }
                         if ui.selectable_label(is_shown, text).clicked()
                             && let Some(revision) = end
                         {

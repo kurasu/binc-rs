@@ -1,5 +1,6 @@
 use crate::View;
 use crate::view::Source;
+use binc::compact::MESSAGE;
 use binc::diff::{Difference, compare};
 use binc::document::Document;
 use binc::node_id::NodeId;
@@ -21,6 +22,9 @@ pub struct LogEntry {
     /// Whether this is a snapshot: somebody has marked the document as it was then, with the message as its name, if
     /// there is one. It has no edits.
     pub is_snapshot: bool,
+    /// Whether the history starts here, because what was before it has been removed. The edits only make the document
+    /// as it was then.
+    pub is_beginning: bool,
     /// The number of edits
     pub count: usize,
     /// The first edit
@@ -38,6 +42,7 @@ impl LogEntry {
             range,
             info,
             is_snapshot,
+            is_beginning: false,
             count: edits.len(),
             first: edits.first().cloned(),
         }
@@ -58,7 +63,10 @@ impl LogEntry {
 pub(crate) fn log(document: &Document, revision: usize, limit: usize) -> Vec<LogEntry> {
     let journal = &document.journal;
     let transactions = journal.transactions().rev();
-    let done = transactions.skip_while(|range| range.end > revision);
+    let beginning = journal.beginning();
+    let done = transactions
+        .skip_while(|range| range.end > revision)
+        .take_while(|range| range.end > beginning);
     let entry =
         |range: Range<usize>| LogEntry::new(Some(range.clone()), &journal.operations()[range]);
     // A checkpoint is not a change
@@ -70,6 +78,13 @@ pub(crate) fn log(document: &Document, revision: usize, limit: usize) -> Vec<Log
     };
     let done = done.filter(|range| !is_checkpoint(range));
     let mut entries: Vec<_> = done.take(limit).map(entry).collect();
+    if (1..=revision).contains(&beginning) && entries.len() < limit {
+        // What was there before may take several transactions, but nobody made those
+        let mut first = LogEntry::new(Some(0..beginning), &journal.operations()[..beginning]);
+        first.info.message = MESSAGE.to_string();
+        first.is_beginning = true;
+        entries.push(first);
+    }
     entries.reverse();
     entries
 }

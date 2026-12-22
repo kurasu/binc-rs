@@ -424,6 +424,14 @@ fn compact() {
     assert_eq!(doc.compact(Keep::Since(1000)).unwrap(), None);
     let result = doc.compact(Keep::Since(2000)).unwrap().unwrap();
     assert_eq!((result.removed, result.kept), (2, 2));
+    let log = doc.log(10);
+    let is_beginning: Vec<bool> = log.iter().map(|entry| entry.is_beginning).collect();
+    assert_eq!(is_beginning, [true, false, false]);
+    assert_eq!(doc.log(2)[0].range, log[1].range);
+    let end = log[0].range.clone().unwrap().end;
+    let first_state = doc.timeline().view_at(end);
+    assert_eq!(first_state.root().children.len(), 1);
+    drop(first_state);
     // The file is as it was until it is saved
     assert_eq!(stored().journal.beginning(), 0);
     doc.save().unwrap();

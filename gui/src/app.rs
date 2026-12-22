@@ -993,10 +993,42 @@ pub fn create_toolbar(app: &mut Application, ui: &mut Ui, extra: impl FnOnce(&mu
         app.ui.messages.remove(i);
     }
 
+    let unclear = app.doc.unclear();
+    if unclear > 0 {
+        match ask_about_unclear(ui, unclear) {
+            Some(true) => app.edit_document(DocHandle::send_again),
+            Some(false) => app.edit_document(DocHandle::discard_unclear),
+            None => {}
+        }
+    }
+
     if app.ui.show_connect_dialog {
         connect_dialog(app, ui);
     }
     login_dialog(app, ui.ctx());
+}
+
+/// Returns whether to send the changes again, once the user has decided
+fn ask_about_unclear(ui: &mut Ui, count: usize) -> Option<bool> {
+    let what = match count {
+        1 => "a change was".to_string(),
+        _ => format!("{count} changes were"),
+    };
+    let text = format!(
+        "The connection was lost while {what} sent, and the server has removed old history since then. So it is not \
+         known whether it has what you did. If something is in the document twice now, discard yours."
+    );
+    let mut result = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(ui.visuals().warn_fg_color, text);
+        if ui.button("Send again").clicked() {
+            result = Some(true);
+        }
+        if ui.button("Discard").clicked() {
+            result = Some(false);
+        }
+    });
+    result
 }
 
 fn connect_dialog(app: &mut Application, ui: &mut Ui) {
@@ -1110,6 +1142,7 @@ fn document_status(app: &mut Application, ui: &mut Ui) {
 mod tests {
     use super::*;
     use binc::node_id::NodeId;
+    use binc_repo::Keep;
 
     /// 1 and 2 in the root, and 3 in 1
     fn setup_app() -> Application {
@@ -1253,6 +1286,64 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤💬↺↻•…“”×")));
+    }
+
+    #[test]
+    fn unclear_changes_are_asked_about() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0));
+        let frame = |events: Vec<egui::Event>| {
+            let mut answer = None;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| answer = ask_about_unclear(ui, 2));
+            });
+            (answer, output.shapes)
+        };
+        for (label, expected) in [("Send again", true), ("Discard", false)] {
+            let (answer, _) = frame(vec![]);
+            assert_eq!(answer, None);
+            let (_, shapes) = frame(vec![]);
+            let button = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            });
+            let button = button.unwrap();
+            assert!(screen.contains_rect(button), "{button:?}");
+            let click = |pressed| egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(button.center())]);
+            frame(vec![click(true)]);
+            assert_eq!(frame(vec![click(false)]).0, Some(expected));
+        }
+    }
+
+    #[test]
+    fn removed_history_is_one_entry() {
+        let mut app = setup_app();
+        let name = "kept".to_string();
+        let end = app.log().last().and_then(|entry| entry.range.clone());
+        app.edit(Operation::SetName {
+            node: NodeId::new(1),
+            name,
+        });
+        let keep = Keep::After(end.unwrap().end);
+        let result = app.edit_document(|doc| doc.compact(keep)).unwrap();
+        assert!(result.is_some());
+        let text = draw(&mut app);
+        assert!(text.contains("Earlier history was removed"), "{text}");
+        assert!(text.contains("Named node 1 “kept”"), "{text}");
+        assert_eq!(app.log().len(), 2);
     }
 
     #[test]

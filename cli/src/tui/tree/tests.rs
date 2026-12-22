@@ -119,6 +119,7 @@ fn changes_by_others() {
 #[test]
 fn pictures() {
     use ::image::{ImageFormat, Rgba, RgbaImage};
+    use binc::attributes::Image;
     let mut bytes = std::io::Cursor::new(vec![]);
     let red = RgbaImage::from_pixel(64, 48, Rgba([255, 0, 0, 255]));
     red.write_to(&mut bytes, ImageFormat::Png).unwrap();
@@ -147,6 +148,34 @@ fn pictures() {
         draw(&mut tree, &mut terminal);
         assert!(events.try_recv().is_err());
     }
+}
+
+#[test]
+fn arrays() {
+    use binc::array::Array;
+    let doc = Repo::new().create();
+    let numbers = Array::new(&[2, 10], &[-5i16; 20]).unwrap();
+    let blue = Array::new(&[2, 2, 3], &[0u8, 0, 255].repeat(4)).unwrap();
+    doc.transact(|tx| tx.set_attribute(ROOT, "numbers", numbers))
+        .unwrap();
+    let (mut tree, events) = show(&doc);
+    let mut terminal = terminal(140, 20);
+    let text = draw(&mut tree, &mut terminal);
+    assert!(text.contains(&("-5  ".repeat(8) + "…")), "{text}");
+    // It looks like a picture
+    doc.transact(|tx| tx.set_attribute(ROOT, "pixels", blue))
+        .unwrap();
+    draw(&mut tree, &mut terminal);
+    let Ok(Event::Picture(picture)) = events
+        .iter()
+        .find(|e| matches!(e, Event::Picture(_)))
+        .ok_or(())
+    else {
+        panic!("there should be a picture");
+    };
+    tree.set_picture(picture);
+    let text = draw(&mut tree, &mut terminal);
+    assert!(text.contains("2 by 2 pixels"), "{text}");
 }
 
 #[test]

@@ -3,10 +3,12 @@
 use super::Event;
 use super::picture::Picture;
 use super::style::{self, accent, dim, panel, scroll, short};
-use binc::attributes::{AttributeValue, Image};
+use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::{DocHandle, Location, Presence, ServerStatus, View};
+use binc_view::tree::{Row, title, visible_rows};
+use binc_view::values::{Table, is_picture, table};
 use ratatui::layout::Size;
 use ratatui::prelude::*;
 use ratatui::widgets::{Paragraph, Wrap};
@@ -23,34 +25,9 @@ const NAME: usize = 300;
 /// How much of a long text is shown in the details
 const TEXT: usize = 4000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Row {
-    pub id: NodeId,
-    pub depth: usize,
-}
-
-/// The nodes that are visible, in order
-fn visible_rows(view: &View, is_expanded: impl Fn(Row) -> bool, limit: usize) -> Vec<Row> {
-    let mut rows = vec![];
-    // Not recursive, since the tree can be deeper than the stack
-    let mut next = vec![Row { id: ROOT, depth: 0 }];
-    while let Some(row) = next.pop().filter(|_| rows.len() < limit) {
-        rows.push(row);
-        if let Some(node) = view.get(row.id).filter(|_| is_expanded(row)) {
-            let depth = row.depth + 1;
-            next.extend(node.children.iter().rev().map(|id| Row { id: *id, depth }));
-        }
-    }
-    rows
-}
-
 /// What a node is called: its name, or the first text in it, or its id
 fn name(node: &Node) -> String {
-    let mut texts = node.attributes.iter().filter_map(|a| match &a.value {
-        AttributeValue::String(text) if !text.is_empty() => Some(text.as_str()),
-        _ => None,
-    });
-    match node.get_name().or_else(|| texts.next()) {
+    match title(node) {
         Some(text) => short(text, NAME),
         None => format!("#{}", node.id),
     }
@@ -137,8 +114,31 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The name and the kind, the attributes, and the first image
-fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Option<Image>) {
+/// The start of an array, with the columns below each other
+fn table_text(array: &Table) -> String {
+    let [more_rows, more_columns] = array.more;
+    let count = array.rows.first().map_or(0, Vec::len);
+    let widths: Vec<usize> = (0..count)
+        .map(|i| array.rows.iter().map(|row| row[i].len()).max())
+        .map(Option::unwrap_or_default)
+        .collect();
+    let mut lines = vec![];
+    for row in &array.rows {
+        let cells = row.iter().zip(&widths).map(|(c, w)| format!("{c:>w$}"));
+        let mut line = cells.collect::<Vec<_>>().join("  ");
+        if more_columns {
+            line += "  …";
+        }
+        lines.push(line);
+    }
+    if more_rows {
+        lines.push("…".to_string());
+    }
+    lines.join("\n")
+}
+
+/// The name and the kind, the attributes, and the first image, or array that looks like one
+fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Option<AttributeValue>) {
     let mut lines: Vec<Line> = vec![];
     let mut values = vec![("id".to_string(), node.id.to_string())];
     if node.type_id.is_some() {
@@ -171,10 +171,15 @@ fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Optio
             AttributeValue::Bool(true) => "✔ true".to_string(),
             AttributeValue::Bool(false) => "✘ false".to_string(),
             value => {
-                if let AttributeValue::Image(i) = value {
-                    image.get_or_insert_with(|| i.clone());
+                let text = short(&value.to_string(), TEXT);
+                if is_picture(value) {
+                    image.get_or_insert_with(|| value.clone());
+                    text
+                } else if let AttributeValue::Array(array) = value {
+                    format!("{text}\n{}", table_text(&table(array)))
+                } else {
+                    text
                 }
-                short(&value.to_string(), TEXT)
             }
         };
         values.push((short(&view.attribute_name(attribute.key), 40), text));
@@ -597,7 +602,13 @@ impl Tree {
         }
     }
 
-    fn draw_picture(&mut self, frame: &mut Frame, area: Rect, image: Image, picker: &Picker) {
+    fn draw_picture(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        image: AttributeValue,
+        picker: &Picker,
+    ) {
         // One line below for the size
         let [area, line] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);

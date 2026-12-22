@@ -1,11 +1,11 @@
 //! The comments on a node (SP14), and what is being written there
 
 use crate::app::{Application, GuiAction};
-use crate::history::format_time;
 use crate::uiext::UiExt;
 use binc::comments::{Comment, CommentId};
 use binc::node_id::NodeId;
 use binc_repo::View;
+use binc_view::changes::format_time;
 use eframe::egui::{Id, RichText, TextEdit, Ui};
 use std::collections::HashMap;
 

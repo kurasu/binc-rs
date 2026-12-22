@@ -1,0 +1,6 @@
+# An array with exactly 2^30 bytes. A reader should not need as much memory for it.
+
+62 69 6e 63 00 00 00 01  # file header
+ad 0b 00 01 4f 02 ec 34 ed 1f 34 00 00  # float 64
+ac 15 00 01 4f 02 ec 33 01 ed 1f 33 01 00 08 01 02 03 04 05 06 07 08  # its last element
+f5 02 00 01  # remove it again

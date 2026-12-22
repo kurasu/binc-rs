@@ -4,7 +4,7 @@ use crate::message::{
     ClientMessage, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError, ServerMessage,
 };
 use binc::document::Document;
-use binc::error::Error;
+use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
 use binc::operation::TransactionInfo;
 use binc::replica::{Draft, Replica};
@@ -512,6 +512,8 @@ impl Client {
             let first = replica.drafts().next()?;
             if size(first) > max_size {
                 Some("the change is too large for the server".to_string())
+            } else if first.known.is_none() {
+                Some(InvalidOperation::OldPosition.to_string())
             } else if is_unsafe(first) {
                 Some("the server is too old for this change".to_string())
             } else {
@@ -536,7 +538,7 @@ impl Client {
         let mut total = 0;
         for draft in open.replica.drafts() {
             total += size(draft);
-            if total > max_size || is_unsafe(draft) {
+            if total > max_size || is_unsafe(draft) || draft.known.is_none() {
                 break;
             }
             transactions.extend(draft.encode());
@@ -550,6 +552,7 @@ impl Client {
                 channel,
                 transactions,
                 places,
+                revision: Some(open.replica.revision() as u64),
             };
             self.request(message, Request::Submit(id, channel));
         }
@@ -705,7 +708,7 @@ impl Client {
                     });
                 }
             }
-            replica.restart();
+            replica.restart(true);
         }
         open.state = State::CatchingUp { channel, revision };
         self.check_live(document);
@@ -785,7 +788,7 @@ impl Client {
         let Some(open) = self.documents.get_mut(&id) else {
             return;
         };
-        open.replica.restart();
+        open.replica.restart(false);
         open.submitted = None;
         open.forget_people();
         open.failures += 1;

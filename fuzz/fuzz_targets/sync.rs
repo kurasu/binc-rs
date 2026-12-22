@@ -92,6 +92,7 @@ fuzz_target!(|data: &[u8]| {
             channel: 1,
             transactions,
             places: message.iter().map(|b| Place::from_number(u64::from(*b))).collect(),
+            revision: Some(1),
         };
         server.receive(connection, &submit.encode(2));
         let _ = client.receive(message);

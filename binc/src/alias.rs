@@ -3,6 +3,7 @@
 use crate::document::Document;
 use crate::error::{Error, InvalidOperation};
 use crate::journal::Journal;
+use crate::moved::Moved;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
@@ -161,7 +162,8 @@ impl Document {
     /// check the result. If it is invalid, nothing changes.
     ///
     /// `aliases` has those from earlier in the same submission, and `places` one place for each node that is
-    /// added or moved, as far as they are known. `author` replaces the one in the transaction.
+    /// added or moved, as far as they are known. `author` replaces the one in the transaction. `moved` has the arrays
+    /// that others have changed since the client got its last revision.
     pub fn accept(
         &mut self,
         journal: &Journal,
@@ -169,6 +171,7 @@ impl Document {
         author: Option<&str>,
         aliases: &mut AliasMap,
         places: &mut impl Iterator<Item = Place>,
+        moved: &mut Moved,
     ) -> Result<(), Error> {
         let mut new_aliases = aliases.clone();
         let mut bytes = vec![];
@@ -189,6 +192,9 @@ impl Document {
             let place = has_place(&operation).then(|| places.next()).flatten();
             let place = place.map(|p| new_aliases.resolve_place(p));
             set_index(&mut operation, place, &self.nodes);
+            if !moved.check(&operation, 0) {
+                return Err(InvalidOperation::OldPosition);
+            }
             // Keep the original bytes if possible
             let encoded = journal.encoded(index);
             if operation.encode() == original.encode() {

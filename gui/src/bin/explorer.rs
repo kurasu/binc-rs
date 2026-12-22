@@ -8,6 +8,7 @@ use bincgui::app::{Application, GuiAction, create_toolbar};
 use bincgui::column::Columns;
 use bincgui::history::History;
 use bincgui::tree::NodeTree;
+use bincgui::values::{Pictures, pick_image, show_value};
 use eframe::egui::{Context, Ui};
 use eframe::{Frame, egui};
 
@@ -16,6 +17,7 @@ struct ExplorerApp {
     history: History,
     tree: NodeTree,
     columns: Columns,
+    pictures: Pictures,
     use_tree: bool,
 }
 
@@ -26,6 +28,7 @@ impl ExplorerApp {
             history: History::new(),
             tree: NodeTree::new(),
             columns: Columns::new(),
+            pictures: Pictures::default(),
             use_tree: true,
         }
     }
@@ -110,6 +113,8 @@ impl ExplorerApp {
     }
 
     fn create_inspector(&mut self, ui: &mut Ui, on_action: &mut impl FnMut(GuiAction)) {
+        let mut pictures = std::mem::take(&mut self.pictures);
+        let mut image_for = None;
         ui.vertical(|ui| {
             if self.application.past().is_some() {
                 ui.disable();
@@ -162,9 +167,15 @@ impl ExplorerApp {
 
                         for at in node.attributes.iter() {
                             ui.label(self.application.view().attribute_name(at.key));
-                            ui.label(format!("{}", at.value));
+                            show_value(ui, &mut pictures, node.id, at.key, &at.value);
                             ui.end_row();
                         }
+
+                        ui.label("");
+                        if ui.button("Set image…").clicked() {
+                            image_for = Some(node.id);
+                        }
+                        ui.end_row();
                     });
             } else {
                 ui.vertical_centered(|ui| {
@@ -172,6 +183,11 @@ impl ExplorerApp {
                 });
             }
         });
+        pictures.clean_up();
+        self.pictures = pictures;
+        if let Some(node) = image_for {
+            pick_image(&mut self.application, ui.ctx(), node);
+        }
     }
 }
 

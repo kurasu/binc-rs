@@ -27,6 +27,12 @@ pub enum InvalidOperation {
     NotAnEdit,
     /// Old files may have this operation, but new ones are not written (SP9)
     OnlyRead,
+    /// The attribute is not an array (SP10)
+    NotAnArray,
+    /// An operation on an array doesn't fit (SP10)
+    Array(&'static str),
+    /// Somebody has inserted or removed elements of the array, or replaced it, since the edit was made (SP10)
+    OldPosition,
     /// The content of the operation can't be decoded
     Malformed(String),
 }
@@ -48,6 +54,12 @@ impl Display for InvalidOperation {
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             OnlyRead => write!(f, "this operation is only read from old files"),
+            NotAnArray => write!(f, "the attribute is not an array"),
+            Array(reason) => write!(f, "{reason}"),
+            OldPosition => write!(
+                f,
+                "somebody else has inserted or removed elements in the array, or replaced it"
+            ),
             Malformed(reason) => write!(f, "malformed data: {reason}"),
         }
     }

@@ -27,6 +27,11 @@ def data(r):
     return r.bytes(r.varint())
 
 
+def later(field):
+    """A field that older versions don't send"""
+    return lambda r: field(r) if r.position < len(r.data) else None
+
+
 def optional(size):
     def read(r):
         value = data(r)
@@ -46,7 +51,7 @@ CLIENT = {
     2: ("List", string),
     3: ("Create", string, data),
     4: ("Open", string, uuid, number, digest),
-    5: ("Submit", number, data, varints),
+    5: ("Submit", number, data, varints, later(number)),
     6: ("Close", number),
     7: ("Present", number, string, varints),
 }

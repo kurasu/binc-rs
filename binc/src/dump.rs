@@ -7,6 +7,7 @@ use crate::error::Problem;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
+use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
 fn quote(text: &str) -> String {
@@ -22,6 +23,19 @@ fn quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The number of bytes, and the bytes or their hash
+fn data(bytes: &[u8]) -> String {
+    match bytes.len() {
+        0 => "0".to_string(),
+        length @ 1..=64 => format!("{length} {}", hex(bytes)),
+        length => format!("{length} sha256 {}", hex(&Sha256::digest(bytes))),
+    }
 }
 
 /// The names and nodes of a document
@@ -58,6 +72,13 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
                 // Languages write numbers with a fraction differently, so these are their bytes
                 AttributeValue::F32(f) => format!("{:08x}", f.to_bits()),
                 AttributeValue::F64(f) => format!("{:016x}", f.to_bits()),
+                AttributeValue::Binary(bytes) => data(bytes),
+                AttributeValue::Image(image) => format!("{} {}", image.format, data(&image.data)),
+                AttributeValue::Array(array) => {
+                    let size: Vec<_> = array.size().iter().map(usize::to_string).collect();
+                    let element = array.element().name();
+                    format!("{element} {} {}", size.join("x"), data(&array.to_bytes()))
+                }
                 other => other.to_string(),
             };
             let kind = attribute_type(&attribute.value).to_lowercase();
@@ -82,7 +103,7 @@ pub fn dump_info(loaded: &Loaded) -> String {
         Some(Problem::Checksum { revision }) => format!("checksum {revision}"),
     };
     let document = &loaded.document;
-    let hash: String = document.hash().iter().map(|b| format!("{b:02x}")).collect();
+    let hash = hex(&document.hash());
     let complete = if document.is_complete() { "yes" } else { "no" };
     format!(
         "problem {problem}\ncomplete {complete}\nrevision {}\ntransactions {}\nlength {}\nhash {hash}\n",

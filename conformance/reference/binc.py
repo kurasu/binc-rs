@@ -10,8 +10,10 @@ each other. It also shows what the conformance suite expects from an implementat
 """
 
 import hashlib
+import math
 import sys
 import uuid
+import zlib
 
 HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
@@ -29,6 +31,9 @@ INTEGERS = {
     76: ("i64", 8, True),
 }
 FLOATS = {78: ("f32", 4), 79: ("f64", 8)}
+# The elements of arrays have the numbers of the operations above (SP10): name and size in bytes
+ELEMENTS = {8: ("bool", 1), 77: ("f16", 2)} | {n: (i[0], i[1]) for n, i in INTEGERS.items()} | FLOATS
+LARGEST_ARRAY = 1 << 30  # SP10, in bytes
 
 
 class Torn(Exception):
@@ -76,12 +81,114 @@ class Reader:
         return self.bytes(self.varint()).decode("utf-8")
 
 
+class Array:
+    """The value of an attribute (SP10). The elements are bytes, where the last dimension changes fastest."""
+
+    def __init__(self, element, sizes, elements):
+        self.element = element
+        self.sizes = sizes
+        self.elements = elements
+
+    @staticmethod
+    def element_size(element):
+        if element not in ELEMENTS:
+            raise Invalid("unknown element type")
+        return ELEMENTS[element][1]
+
+    @staticmethod
+    def length(element, sizes):
+        """The number of bytes"""
+        size = Array.element_size(element)
+        if any(s > LARGEST_ARRAY for s in sizes) or math.prod(sizes) * size > LARGEST_ARRAY:
+            raise Invalid("the array is too large")
+        return math.prod(sizes) * size
+
+    @staticmethod
+    def read_elements(r, length):
+        compression, content = r.varint(), r.bytes(r.varint())
+        if compression == 0:
+            if content == b"":
+                return bytearray(length)
+        elif compression == 1:
+            stream = zlib.decompressobj()
+            try:
+                content = stream.decompress(content, length + 1)
+            except zlib.error:
+                raise Invalid("damaged data")
+            # Exactly one complete stream
+            if not stream.eof or stream.unused_data:
+                raise Invalid("not one zlib stream")
+        else:
+            raise Invalid("unknown compression")
+        if len(content) != length:
+            raise Invalid("the wrong number of elements")
+        return bytearray(content)
+
+    @staticmethod
+    def read(r):
+        element, count = r.varint(), r.varint()
+        if not 1 <= count <= 8:
+            raise Invalid("not 1 to 8 dimensions")
+        sizes = [r.varint() for _ in range(count)]
+        return Array(element, sizes, Array.read_elements(r, Array.length(element, sizes)))
+
+    def update(self, r):
+        element, count = r.varint(), r.varint()
+        if element != self.element or count != len(self.sizes):
+            raise Invalid("another kind of array")
+        ranges = [(r.varint(), r.varint()) for _ in range(count)]
+        if any(start + size > whole for (start, size), whole in zip(ranges, self.sizes)):
+            raise Invalid("the range is outside")
+        new = Array.read_elements(r, Array.length(element, [size for _, size in ranges]))
+        if not new:
+            return
+        # The position of every row in the array, in bytes
+        step = Array.element_size(element)
+        positions = [0]
+        for i in reversed(range(count)):
+            start, size = ranges[i]
+            if i == count - 1:
+                row = size * step
+                positions = [start * step]
+            else:
+                positions = [(start + n) * step + p for n in range(size) for p in positions]
+            step *= self.sizes[i]
+        for n, position in enumerate(positions):
+            self.elements[position : position + row] = new[n * row : (n + 1) * row]
+
+    def splice(self, r):
+        element, axis, start, remove, insert = (r.varint() for _ in range(5))
+        if element != self.element or axis >= len(self.sizes):
+            raise Invalid("another kind of array")
+        if start + remove > self.sizes[axis]:
+            raise Invalid("the elements to remove are outside")
+        before, after = self.sizes[:axis], self.sizes[axis + 1 :]
+        size = self.sizes[axis] - remove + insert
+        sizes = before + [size] + after
+        Array.length(element, sizes)
+        new = Array.read_elements(r, Array.length(element, before + [insert] + after))
+        # What one step along the axis has, in bytes
+        step = math.prod(after) * Array.element_size(element)
+        old_size = self.sizes[axis] * step
+        result = bytearray()
+        for n in range(math.prod(before) if step else 0):
+            old = self.elements[n * old_size : (n + 1) * old_size]
+            result += old[: start * step]
+            result += new[n * insert * step : (n + 1) * insert * step]
+            result += old[(start + remove) * step :]
+        self.sizes, self.elements = sizes, result
+
+    def __str__(self):
+        sizes = "x".join(map(str, self.sizes))
+        return f"{ELEMENTS[self.element][0]} {sizes} {describe(self.elements)}"
+
+
 class Node:
     def __init__(self, parent, type_id=0):
         self.parent = parent
         self.type_id = type_id
         self.name = ""
-        self.attributes = {}  # the type and the value, as text
+        self.attributes = {}  # the type, and the value as text or an Array
         self.tags = set()
         self.children = []
 
@@ -184,6 +291,21 @@ class Document:
             kind, size = FLOATS[operation]
             node_id, attribute, value = r.id(), r.id(), r.bytes(size)
             self.node(node_id).attributes[attribute] = (kind, value.hex())
+        elif operation == 80:  # Set Binary (SP10)
+            node_id, attribute, value = r.id(), r.id(), r.bytes(r.varint())
+            self.node(node_id).attributes[attribute] = ("binary", describe(value))
+        elif operation == 81:  # Set Image (SP10)
+            node_id, attribute, format, value = r.id(), r.id(), r.varint(), r.bytes(r.varint())
+            self.node(node_id).attributes[attribute] = ("image", f"{format} {describe(value)}")
+        elif operation == 82:  # Set Array (SP10)
+            node_id, attribute, value = r.id(), r.id(), Array.read(r)
+            self.node(node_id).attributes[attribute] = ("array", value)
+        elif operation in (83, 84):  # Update Array and Splice Array (SP10)
+            node_id, attribute = r.id(), r.id()
+            _, array = self.node(node_id).attributes.get(attribute, (None, None))
+            if not isinstance(array, Array):
+                raise Invalid("the attribute is not an array")
+            array.update(r) if operation == 83 else array.splice(r)
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 
@@ -288,6 +410,13 @@ class File:
             for tag in sorted(node.tags):
                 yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]
+
+
+def describe(data):
+    """The number of bytes, and the bytes or their hash"""
+    if len(data) > 64:
+        return f"{len(data)} sha256 {hashlib.sha256(data).hexdigest()}"
+    return f"{len(data)} {data.hex()}" if data else "0"
 
 
 def quote(text):

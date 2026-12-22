@@ -16,14 +16,16 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Document type | [SP7](sp7-document-type.md) | |
 | Tags | [SP9](sp9-frozen-operations.md) | 20, 24, 25 |
 | Numbers and UUIDs as attributes | [SP9](sp9-frozen-operations.md) | 66–68, 70–73, 75, 76, 78, 79 |
+| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed | [SP10](sp10-binary-and-arrays.md) | 80–84 |
 
-The operations with ids are frozen, like those of v1 (SP9): files that have them stay readable, whatever else v2 becomes.
+The operations with ids, except 80–84, are frozen, like those of v1 (SP9): files that have them stay readable, whatever else v2 becomes.
 
 ## To be decided
 
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 and 161 are settled.
+- **Freezing 80–84.** They are accepted and in use, but could still change until they are declared frozen.
 - **Comments** with ids, as outlined in SP2.
 - **24-bit integers.** Left out for now. If v2 wants them, they get new ids and no length in front.
 
@@ -33,5 +35,4 @@ Drafts to decide on, in the order in which they are planned:
 
 | What | Proposal | New ids |
 |---|---|---|
-| **Images, binary data and arrays.** Something whole, such as the picture of a person, is stored as it is. Something that is worked on, such as the pixels in an image editor, is an array with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. All of it is inside the file. | [SP10](sp10-binary-and-arrays.md) | 80–84 |
 | **Compaction,** later. Removes the history before some point, and keeps the rest. | [SP11](sp11-compaction.md) | None |

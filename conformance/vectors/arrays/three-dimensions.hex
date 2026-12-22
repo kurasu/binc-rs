@@ -1,0 +1,12 @@
+# Updates and splices along each axis of an array with 2 x 3 x 4 elements
+
+62 69 6e 63 00 00 00 01  # file header
+ad 21 00 01 43 03 02 03 04 00 18 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17  # 0 to 23
+ad 21 00 02 43 03 02 03 04 00 18 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17  # the same
+ad 21 00 03 43 03 02 03 04 00 18 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17  # the same
+ac 10 00 01 43 03 00 02 01 02 02 01 00 04 64 65 66 67  # attribute 1: update one element in 4 rows
+ac 0c 00 01 43 03 01 01 00 01 00 04 00 00  # no data sets the range to 0
+ab 15 00 01 43 00 01 00 01 00 0c c8 c9 ca cb cc cd ce cf d0 d1 d2 d3  # insert along axis 0
+ab 11 00 02 43 01 01 02 01 00 08 c8 c9 ca cb cc cd ce cf  # attribute 2: replace two by one along axis 1
+ab 09 00 03 43 02 04 00 02 00 00  # attribute 3: append zeros along axis 2
+ab 09 00 03 43 02 00 03 00 00 00  # remove from its start

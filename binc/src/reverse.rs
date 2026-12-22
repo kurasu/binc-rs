@@ -1,7 +1,9 @@
 //! Edits that reverse other edits. Used to undo in a shared document, where the journal can only grow.
 
 use crate::alias::{IdKind, defined_name};
-use crate::attributes::AttributeValue;
+use crate::array::{Array, Data, Splice};
+use crate::attributes::{AttributeEntry, AttributeValue};
+use crate::moved::Moved;
 use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
 use crate::operation::Operation;
@@ -24,6 +26,7 @@ pub(crate) enum Step {
         to: Option<AttributeValue>,
         from: Option<AttributeValue>,
     },
+    Array(ArrayStep),
     /// Set or remove a tag. There is nothing to do if somebody else has done that since.
     SetTag {
         node: NodeId,
@@ -37,12 +40,96 @@ pub(crate) enum Step {
     },
     /// Remove a node that was added, unless others changed it or put something into it. This has the node as
     /// the transaction left it.
-    Remove { node: Node, parent: NodeId },
+    Remove {
+        node: Node,
+        parent: NodeId,
+    },
     /// Add a node that was removed, with everything below it
     Add {
         operations: Vec<Operation>,
         position: Position,
     },
+}
+
+/// Put back what was in a part of an array
+#[derive(Debug, Clone)]
+pub(crate) struct ArrayStep {
+    node: NodeId,
+    attribute: usize,
+    /// The axis for a splice, and `None` for an update
+    axis: Option<usize>,
+    start: Vec<usize>,
+    to: Array,
+    from: Array,
+    /// The size of the whole array after the edit
+    size: Vec<usize>,
+    /// Whether somebody else has moved elements of the array since, so the position is not known any more
+    is_lost: bool,
+}
+
+/// Give up the steps whose positions are not known any more after others have changed arrays
+pub(crate) fn forget_positions<'a>(
+    steps: impl IntoIterator<Item = &'a mut Step>,
+    moved: &Moved,
+    resolve: impl Fn(IdKind, usize) -> usize,
+) {
+    for step in steps {
+        if let Step::Array(step) = step {
+            let node = NodeId::new(resolve(IdKind::Node, step.node.index()));
+            let attribute = resolve(IdKind::Attribute, step.attribute);
+            step.is_lost |= moved.contains(node, attribute);
+        }
+    }
+}
+
+impl ArrayStep {
+    /// `None` if the array has another size now, or other elements in this part, because somebody else has
+    /// changed it since
+    pub fn operation(&self, nodes: &NodeStore) -> Option<Operation> {
+        let node = nodes.resolve(self.node);
+        let attribute = nodes.resolve_id(IdKind::Attribute, self.attribute);
+        let Some(AttributeValue::Array(now)) = nodes.get(node)?.get_attribute(attribute) else {
+            return None;
+        };
+        let is_same = !self.is_lost
+            && now.size() == self.size
+            && now.element() == self.from.element()
+            && now.range(&self.start, self.from.size()).ok()? == self.from;
+        if !is_same {
+            return None;
+        }
+        let element = self.to.element();
+        let data = Data::pack(&self.to.to_bytes());
+        Some(match self.axis {
+            Some(axis) => Operation::SpliceArray {
+                node,
+                attribute,
+                element,
+                splice: Splice {
+                    axis,
+                    start: self.start[axis],
+                    remove: self.from.size()[axis],
+                    insert: self.to.size()[axis],
+                    data,
+                },
+            },
+            None => Operation::UpdateArray {
+                node,
+                attribute,
+                element,
+                start: self.start.clone(),
+                size: self.to.size().to_vec(),
+                data,
+            },
+        })
+    }
+}
+
+fn array_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<&Array> {
+    match nodes.get(node)?.get_attribute(attribute) {
+        Some(AttributeValue::Array(array)) => Some(array),
+        _ => None,
+    }
 }
 
 /// Where a node is. An index alone is not enough, since others can add and remove siblings.
@@ -170,6 +257,62 @@ pub(crate) fn reverse(
             to: old.clone(),
             from: Some(value.clone()),
         },
+        (
+            Operation::SetArray {
+                node, attribute, ..
+            },
+            Before::Attribute(old),
+        ) => Step::SetAttribute {
+            node: *node,
+            attribute: *attribute,
+            to: old.clone(),
+            from: after.get(*node)?.get_attribute(*attribute).cloned(),
+        },
+        (
+            Operation::UpdateArray {
+                node,
+                attribute,
+                start,
+                size,
+                ..
+            },
+            Before::Elements(old),
+        ) => {
+            let now = array_of(after, *node, *attribute)?;
+            Step::Array(ArrayStep {
+                node: *node,
+                attribute: *attribute,
+                axis: None,
+                start: start.clone(),
+                to: old.clone(),
+                from: now.range(start, size).ok()?,
+                size: now.size().to_vec(),
+                is_lost: false,
+            })
+        }
+        (
+            Operation::SpliceArray {
+                node,
+                attribute,
+                splice,
+                ..
+            },
+            Before::Elements(old),
+        ) => {
+            let now = array_of(after, *node, *attribute)?;
+            let mut start = vec![0; now.size().len()];
+            start[splice.axis] = splice.start;
+            Step::Array(ArrayStep {
+                node: *node,
+                attribute: *attribute,
+                axis: Some(splice.axis),
+                start,
+                to: old.clone(),
+                from: now.slice(splice.axis, splice.start, splice.insert).ok()?,
+                size: now.size().to_vec(),
+                is_lost: false,
+            })
+        }
         (Operation::RemoveAttribute { node, attribute }, Before::Attribute(old)) => {
             if old.is_none() {
                 return Some(vec![]);
@@ -227,6 +370,8 @@ pub(crate) enum Before {
     Type(Option<usize>),
     Name(Option<String>),
     Attribute(Option<AttributeValue>),
+    /// The part of an array
+    Elements(Array),
     Tag(bool),
     DefinedName(Option<String>),
 }
@@ -251,8 +396,31 @@ impl Before {
             Operation::SetAttribute {
                 node, attribute, ..
             }
+            | Operation::SetArray {
+                node, attribute, ..
+            }
             | Operation::RemoveAttribute { node, attribute } => {
                 Before::Attribute(nodes.get(*node)?.get_attribute(*attribute).cloned())
+            }
+            Operation::UpdateArray {
+                node,
+                attribute,
+                start,
+                size,
+                ..
+            } => {
+                let array = array_of(nodes, *node, *attribute)?;
+                Before::Elements(array.range(start, size).ok()?)
+            }
+            Operation::SpliceArray {
+                node,
+                attribute,
+                splice,
+                ..
+            } => {
+                let array = array_of(nodes, *node, *attribute)?;
+                let removed = array.slice(splice.axis, splice.start, splice.remove);
+                Before::Elements(removed.ok()?)
             }
             Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag } => {
                 Before::Tag(nodes.get(*node)?.tags.contains(tag))
@@ -282,6 +450,10 @@ pub(crate) fn is_still_set(operation: &Operation, nodes: &NodeStore) -> bool {
 
 /// Compares the bytes, because NaN is not equal to itself
 pub(crate) fn is_same_value(a: Option<&AttributeValue>, b: Option<&AttributeValue>) -> bool {
+    if let (Some(AttributeValue::Array(a)), Some(AttributeValue::Array(b))) = (a, b) {
+        // Compressing them would take long
+        return a == b;
+    }
     let encode = |value: Option<&AttributeValue>| {
         let set = |value: &AttributeValue| Operation::SetAttribute {
             node: NodeId::ROOT_NODE,
@@ -296,7 +468,17 @@ pub(crate) fn is_same_value(a: Option<&AttributeValue>, b: Option<&AttributeValu
 /// Whether a node is as it was: its type, name, attributes, tags and comments, but not its children
 pub(crate) fn has_same_content(old: &Node, now: &Node, nodes: &NodeStore) -> bool {
     let sorted = |node: &Node| {
+        let is_array = |o: &Operation| {
+            matches!(
+                o,
+                Operation::SetAttribute {
+                    value: AttributeValue::Array(_),
+                    ..
+                }
+            )
+        };
         let mut operations: Vec<Vec<u8>> = content(node)
+            .filter(|o| !is_array(o))
             .chain([Operation::SetType {
                 node: node.id,
                 type_id: node.type_id.unwrap_or(0),
@@ -309,7 +491,23 @@ pub(crate) fn has_same_content(old: &Node, now: &Node, nodes: &NodeStore) -> boo
         operations.sort();
         operations
     };
-    sorted(old) == sorted(now)
+    // Compressing the arrays would take long
+    let arrays = |node: &Node| {
+        let mut arrays: Vec<_> = node.attributes.iter().filter_map(as_array).collect();
+        for (attribute, _) in &mut arrays {
+            *attribute = nodes.resolve_id(IdKind::Attribute, *attribute);
+        }
+        arrays.sort_by_key(|(attribute, _)| *attribute);
+        arrays
+    };
+    sorted(old) == sorted(now) && arrays(old) == arrays(now)
+}
+
+fn as_array(attribute: &AttributeEntry) -> Option<(usize, Array)> {
+    match &attribute.value {
+        AttributeValue::Array(array) => Some((attribute.key, array.clone())),
+        _ => None,
+    }
 }
 
 /// The node whose content an operation changes, if it changes nothing else
@@ -318,6 +516,9 @@ pub(crate) fn changed_node(operation: &Operation) -> Option<NodeId> {
         Operation::SetType { node, .. }
         | Operation::SetName { node, .. }
         | Operation::SetAttribute { node, .. }
+        | Operation::SetArray { node, .. }
+        | Operation::UpdateArray { node, .. }
+        | Operation::SpliceArray { node, .. }
         | Operation::RemoveAttribute { node, .. }
         | Operation::SetTag { node, .. }
         | Operation::RemoveTag { node, .. }

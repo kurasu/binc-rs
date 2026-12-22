@@ -1,5 +1,7 @@
 //! The protocol step by step, without a simulated network
 
+use binc::array::Array;
+use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
 use binc::node_id::NodeId;
@@ -413,6 +415,7 @@ fn newer_fields_are_kept() {
         channel: 1,
         transactions,
         places: vec![],
+        revision: None,
     };
     let connection = setup.clients[0].1;
     setup.server.receive(connection, &submit.encode(50));
@@ -658,8 +661,9 @@ fn encoding() {
         channel: 1,
         transactions: vec![0xAA, 0xBB],
         places: vec![Place::Last, Place::First, Place::After(NodeId::new(5))],
+        revision: Some(7),
     };
-    assert_eq!(hex(&submit.encode(3)), "05030102aabb03000106");
+    assert_eq!(hex(&submit.encode(3)), "05030102aabb0300010607");
 
     let accepted = ServerMessage::Accepted {
         count: 1,
@@ -715,6 +719,7 @@ fn messages_can_be_read_again() {
             channel: 300,
             transactions: vec![1, 2, 3],
             places: vec![Place::After(NodeId::new(1 << 31))],
+            revision: Some(3),
         },
         ClientMessage::Close { channel: 1 },
         ClientMessage::Present {
@@ -920,6 +925,7 @@ fn damaged_messages() {
         channel: 1,
         transactions: vec![1; 20],
         places: vec![Place::Last, Place::After(NodeId::new(500))],
+        revision: Some(300),
     };
     for bytes in [client.encode(3), server.encode(0), submit.encode(4)] {
         for i in 0..bytes.len() {
@@ -1108,4 +1114,72 @@ fn the_server_knows_the_names() {
     let people = setup.clients[0].0.people(documents[0]).unwrap();
     let names: Vec<_> = people.values().map(|p| p.name.clone()).collect();
     assert_eq!(names, ["Name of a".to_string(), "ä".repeat(128)]);
+}
+
+/// An edit of an array whose elements have moved in the meantime is rejected, instead of changing others (SP10)
+#[test]
+fn old_positions_in_arrays() {
+    let array = |rows: &[u8]| Array::new(&[rows.len()], rows).unwrap();
+    let rows = |setup: &Setup| {
+        let nodes = setup.stored().nodes;
+        let key = nodes.attribute_names.get_index("list").unwrap();
+        match nodes.root().get_attribute(key) {
+            Some(AttributeValue::Array(a)) => a.elements::<u8>().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let is_rejected = |events: Vec<Event>| {
+        let is_old = |e: &Event| matches!(e, Event::Rejected { reason, .. } if reason.contains("in the array"));
+        events.iter().any(is_old)
+    };
+    let update = |start: usize, value: u8| {
+        move |tx: &mut Transaction| tx.update_array(ROOT, "list", &[start], &array(&[value]))
+    };
+    let splice = |start: usize, remove: usize, new: &'static [u8]| {
+        move |tx: &mut Transaction| tx.splice_array(ROOT, "list", 0, start, remove, &array(new))
+    };
+
+    let (mut setup, documents) = Setup::new(2);
+    setup.edit(0, documents[0], |tx| {
+        tx.set_attribute(ROOT, "list", array(&[1, 2, 3]))
+    });
+    setup.deliver_all();
+
+    // The server decides, because both are on their way at the same time
+    setup.edit(0, documents[0], splice(0, 0, &[9]));
+    setup.edit(1, documents[1], update(2, 30));
+    setup.deliver_all();
+    assert_eq!(rows(&setup), [9, 1, 2, 3]);
+    assert!(is_rejected(setup.events(1)) && !is_rejected(setup.events(0)));
+
+    // The client finds out before it can send the change, and also gives up what is based on it
+    setup.edit(1, documents[1], |tx| tx.set_name(ROOT, "waits"));
+    setup.deliver_to_server();
+    setup.edit(1, documents[1], splice(4, 0, &[4]));
+    setup.edit(1, documents[1], update(4, 5));
+    setup.edit(1, documents[1], |tx| tx.set_name(ROOT, "stays"));
+    setup.edit(0, documents[0], splice(0, 1, &[]));
+    setup.deliver_all();
+    assert_eq!(rows(&setup), [1, 2, 3]);
+    assert!(is_rejected(setup.events(1)));
+    assert_eq!(setup.stored().nodes.root().get_name(), Some("stays"));
+
+    // Updates don't move anything, and several edits by the same client know about each other
+    setup.edit(0, documents[0], update(0, 10));
+    setup.edit(1, documents[1], splice(1, 1, &[20, 21]));
+    setup.edit(1, documents[1], update(2, 22));
+    setup.deliver_all();
+    assert_eq!(rows(&setup), [10, 20, 22, 3]);
+
+    // Undo is not possible any more after others have moved the elements, even if the size is the same
+    setup.edit(0, documents[0], splice(0, 0, &[0]));
+    setup.edit(0, documents[0], splice(4, 1, &[]));
+    setup.deliver_all();
+    setup.clients[1].0.undo(documents[1]);
+    setup.clients[1].0.undo(documents[1]);
+    setup.deliver_all();
+    assert_eq!(rows(&setup), [0, 10, 20, 22]);
+    setup.clients[0].0.undo(documents[0]);
+    setup.deliver_all();
+    assert_eq!(rows(&setup), [0, 10, 20, 22, 3]);
 }

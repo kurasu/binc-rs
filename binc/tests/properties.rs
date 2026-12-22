@@ -1,10 +1,12 @@
 //! Property tests for the codec and for replaying journals.
 
 use binc::alias::AliasMap;
-use binc::attributes::AttributeValue;
+use binc::array::{Array, Data, ElementType, Splice};
+use binc::attributes::{AttributeValue, Image};
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::Journal;
+use binc::moved::Moved;
 use binc::node_id::NodeId;
 use binc::node_store::FIRST_ALIAS;
 use binc::operation::{Operation, TransactionInfo};
@@ -43,7 +45,60 @@ fn attribute_value() -> impl Strategy<Value = AttributeValue> {
         any::<i64>().prop_map(AttributeValue::I64),
         any::<f32>().prop_map(AttributeValue::F32),
         any::<f64>().prop_map(AttributeValue::F64),
+        vec(any::<u8>(), 0..20).prop_map(AttributeValue::from),
+        (0..6u64, vec(any::<u8>(), 0..20)).prop_map(|(format, data)| {
+            let data = data.into();
+            AttributeValue::Image(Image { format, data })
+        }),
+        array().prop_map(AttributeValue::Array),
     ]
+}
+
+/// A small array, so that operations on it are often valid
+fn array() -> impl Strategy<Value = Array> {
+    let element = prop_oneof![
+        3 => Just(ElementType::U8),
+        1 => Just(ElementType::F16),
+        1 => Just(ElementType::I32),
+    ];
+    (element, vec(0..4usize, 1..4)).prop_flat_map(|(element, size)| {
+        let length = size.iter().product::<usize>() * element.size();
+        let bytes = prop_oneof![vec(any::<u8>(), length), Just(vec![0; length])];
+        bytes.prop_map(move |bytes| Array::from_bytes(element, &size, &bytes).unwrap())
+    })
+}
+
+/// Edits of an array that fit into some of those above
+fn array_edit() -> impl Strategy<Value = Operation> {
+    let node = || (0..4usize).prop_map(NodeId::new);
+    let update = (node(), 0..2usize, array(), vec(0..3usize, 3)).prop_map(
+        |(node, attribute, new, start)| Operation::UpdateArray {
+            node,
+            attribute,
+            element: new.element(),
+            start: start[..new.size().len()].to_vec(),
+            size: new.size().to_vec(),
+            data: Data::pack(&new.to_bytes()),
+        },
+    );
+    let splice = (node(), 0..2usize, array(), 0..3usize, 0..3usize, 0..3usize).prop_map(
+        |(node, attribute, new, axis, start, remove)| {
+            let axis = axis.min(new.size().len() - 1);
+            Operation::SpliceArray {
+                node,
+                attribute,
+                element: new.element(),
+                splice: Splice {
+                    axis,
+                    start,
+                    remove,
+                    insert: new.size()[axis],
+                    data: Data::pack(&new.to_bytes()),
+                },
+            }
+        },
+    );
+    prop_oneof![update, splice]
 }
 
 fn info() -> impl Strategy<Value = TransactionInfo> {
@@ -105,6 +160,7 @@ fn operation() -> impl Strategy<Value = Operation> {
                 response_to,
             }
         }),
+        array_edit(),
         // Ids from 0x1000 are not assigned to any operation
         (0x1000..u64::from(u32::MAX), vec(any::<u8>(), 0..64))
             .prop_map(|(operation, data)| Operation::UnknownOperation { operation, data }),
@@ -126,6 +182,10 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         1 => node().prop_map(|id| Operation::RemoveNode { id }),
         2 => (node(), id()).prop_map(|(node, type_id)| Operation::SetType { node, type_id }),
         2 => (node(), name()).prop_map(|(node, name)| Operation::SetName { node, name }),
+        4 => array_edit(),
+        3 => (node(), 0..2usize, array()).prop_map(|(node, attribute, value)| {
+            Operation::SetAttribute { node, attribute, value: AttributeValue::Array(value) }
+        }),
         2 => (node(), id(), attribute_value())
             .prop_map(|(node, attribute, value)| Operation::SetAttribute { node, attribute, value }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTypeName { id, name }),
@@ -271,8 +331,72 @@ proptest! {
         let copy = Operation::read(&mut r).unwrap();
         prop_assert!(r.is_empty());
 
-        // Debug rather than PartialEq, because NaN is not equal to itself
-        prop_assert_eq!(format!("{:?}", copy), format!("{:?}", operation));
+        // The bytes, because NaN is not equal to itself, and an array can be written in two ways
+        let mut again = vec![];
+        copy.write(&mut again).unwrap();
+        prop_assert_eq!(again, bytes);
+    }
+
+    /// Compared with doing it element by element
+    #[test]
+    fn arrays_are_like_lists_in_lists(
+        size in vec(0..5usize, 3),
+        axis in 0..3usize,
+        at in vec(any::<prop::sample::Index>(), 5),
+        insert in 0..4usize,
+    ) {
+        let index = |[a, b, c]: [usize; 3], size: &[usize]| (a * size[1] + b) * size[2] + c;
+        let all = |size: Vec<usize>| {
+            let (a, b, c) = (size[0], size[1], size[2]);
+            (0..a).flat_map(move |i| (0..b).flat_map(move |j| (0..c).map(move |k| [i, j, k])))
+        };
+        let length: usize = size.iter().product();
+        let old: Vec<u16> = (0..length).map(|n| n as u16 + 1).collect();
+        let mut doc = Document::default();
+        let array = Array::new(&size, &old).unwrap();
+        doc.transact(|tx| tx.set_attribute(NodeId::ROOT_NODE, "a", array)).unwrap();
+        let get = |doc: &Document| match doc.nodes.root().get_attribute(0) {
+            Some(AttributeValue::Array(a)) => a.clone(),
+            other => panic!("{other:?}"),
+        };
+
+        // Update a range
+        let start: Vec<usize> = (0..3).map(|d| at[d].index(size[d] + 1)).collect();
+        let count: Vec<usize> = (0..3).map(|d| at[4 - d].index(size[d] - start[d] + 1)).collect();
+        let new: Vec<u16> = (0..count.iter().product()).map(|n| 1000 + n as u16).collect();
+        let new = Array::new(&count, &new).unwrap();
+        doc.transact(|tx| tx.update_array(NodeId::ROOT_NODE, "a", &start, &new)).unwrap();
+        let mut expected = old;
+        for p in all(count.clone()) {
+            let to = [p[0] + start[0], p[1] + start[1], p[2] + start[2]];
+            expected[index(to, &size)] = 1000 + index(p, &count) as u16;
+        }
+        prop_assert_eq!(get(&doc).elements::<u16>().unwrap(), expected.clone());
+
+        // Splice along an axis
+        let (from, remove) = (start[axis], count[axis]);
+        let mut added = size.clone();
+        added[axis] = insert;
+        let new: Vec<u16> = (0..added.iter().product()).map(|n| 2000 + n as u16).collect();
+        let new = Array::new(&added, &new).unwrap();
+        doc.transact(|tx| tx.splice_array(NodeId::ROOT_NODE, "a", axis, from, remove, &new)).unwrap();
+        let mut after = size.clone();
+        after[axis] = size[axis] - remove + insert;
+        let result: Vec<u16> = all(after.clone()).map(|mut p| {
+            if p[axis] >= from && p[axis] < from + insert {
+                p[axis] -= from;
+                return 2000 + index(p, &added) as u16;
+            }
+            if p[axis] >= from {
+                p[axis] = p[axis] + remove - insert;
+            }
+            expected[index(p, &size)]
+        }).collect();
+        let spliced = get(&doc);
+        prop_assert_eq!(spliced.size(), &after[..]);
+        prop_assert_eq!(spliced.elements::<u16>().unwrap(), result);
+        doc.undo();
+        prop_assert_eq!(get(&doc).elements::<u16>().unwrap(), expected);
     }
 
     /// The nodes must always be what a reader gets from the saved file, and an edit that fails must not
@@ -457,7 +581,7 @@ proptest! {
         let journal = Journal::parse_operations(&bytes).unwrap();
         let before = (format!("{:?}", doc.nodes), save(&doc));
         let mut places = std::iter::empty();
-        let result = doc.accept(&journal, 0..journal.len(), None, &mut AliasMap::default(), &mut places);
+        let result = doc.accept(&journal, 0..journal.len(), None, &mut AliasMap::default(), &mut places, &mut Moved::default());
         prop_assert!(result.is_err());
         prop_assert_eq!(before, (format!("{:?}", doc.nodes), save(&doc)));
     }

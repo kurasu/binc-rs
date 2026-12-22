@@ -4,10 +4,11 @@ use crate::alias::{AliasMap, Aliases, IdKind, defined_name};
 use crate::document::Document;
 use crate::error::Error;
 use crate::journal::{Hash, Journal};
+use crate::moved::Moved;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
-use crate::reverse::{Step, merge};
+use crate::reverse::{Step, forget_positions, merge};
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
@@ -23,9 +24,71 @@ pub struct Draft {
     pub operations: Vec<Operation>,
     /// Where the nodes go that are added or moved, in order
     pub places: Vec<Place>,
+    /// The revision up to which it is certain that the positions in arrays are right. `None` if the transaction
+    /// was given up, because they are not. It is not shown any more, and is rejected when it is its turn.
+    pub known: Option<usize>,
 }
 
 impl Draft {
+    /// Whether elements of an array have other positions afterwards
+    fn moves_elements(&self) -> bool {
+        let mut moved = Moved::default();
+        self.operations.iter().for_each(|o| moved.note(o, 0));
+        !moved.is_empty()
+    }
+
+    /// The arrays in which elements would have moved, if this is not going to happen. Later drafts may have the id
+    /// of an attribute with the same name instead of the alias.
+    fn note(&self, moved: &mut Moved, nodes: &NodeStore, aliases: &AliasMap) {
+        let mut names = AliasMap::default();
+        for operation in &self.operations {
+            let mut operation = operation.clone();
+            aliases.resolve_all(&mut operation);
+            moved.note(&operation, usize::MAX);
+            if let Some((kind, id, name)) = defined_name(&operation)
+                && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
+            {
+                names.insert(kind, id, existing);
+            }
+            names.resolve_all(&mut operation);
+            moved.note(&operation, usize::MAX);
+        }
+    }
+
+    /// Check the positions after others have changed arrays. If one is wrong now, the whole transaction is given
+    /// up, and those after it can't rely on what it would have done.
+    fn update_known(
+        &mut self,
+        moved: &mut Moved,
+        revision: usize,
+        nodes: &NodeStore,
+        aliases: &AliasMap,
+    ) {
+        if self.known.is_none() {
+            // Those after it have been checked already, or were made without it
+            return;
+        }
+        if moved.is_empty() {
+            self.known = self.known.map(|known| known.max(revision));
+            return;
+        }
+        let mut now = moved.clone();
+        let is_right = self.known.is_some_and(|known| {
+            self.operations.iter().all(|operation| {
+                let mut operation = operation.clone();
+                aliases.resolve_all(&mut operation);
+                now.check(&operation, known)
+            })
+        });
+        if is_right {
+            *moved = now;
+            self.known = self.known.map(|known| known.max(revision));
+        } else {
+            self.known = None;
+            self.note(moved, nodes, aliases);
+        }
+    }
+
     fn is(&self, id: Option<Uuid>) -> bool {
         id.is_some() && self.info.id == id
     }
@@ -43,7 +106,11 @@ impl Draft {
     }
 
     /// The opposite of `encode`. The transaction must have an id.
-    pub fn decode(transaction: &[u8], places: Vec<Place>) -> Result<Draft, Error> {
+    pub fn decode(
+        transaction: &[u8],
+        places: Vec<Place>,
+        known: Option<usize>,
+    ) -> Result<Draft, Error> {
         let journal = Journal::parse_operations(transaction)?;
         let is_one = journal.transactions().count() == 1;
         match journal.operations().split_first() {
@@ -54,6 +121,7 @@ impl Draft {
                     info: info.clone(),
                     operations: operations.to_vec(),
                     places,
+                    known,
                 })
             }
             _ => Err(std::io::Error::other("not a transaction with an id").into()),
@@ -83,6 +151,10 @@ pub struct Replica {
     drafts: VecDeque<Draft>,
     /// Whether operations have been received that are not in the view yet
     is_stale: bool,
+    /// The revision that is in the view
+    view_revision: usize,
+    /// The arrays that others have changed in operations that are not in the view yet
+    moved: Moved,
     /// The number of drafts that may have been sent, so they can't be changed any more
     sent: usize,
     /// Whether the next edit may be merged into the last draft
@@ -106,6 +178,8 @@ impl Replica {
             confirmed,
             drafts: VecDeque::new(),
             is_stale: false,
+            view_revision: 0,
+            moved: Moved::default(),
             sent: 0,
             can_merge: false,
             aliases: AliasMap::default(),
@@ -145,12 +219,20 @@ impl Replica {
     pub fn to_document(&self) -> Document {
         let mut document = self.confirmed.clone();
         let mut aliases = AliasMap::default();
-        for draft in &self.drafts {
+        for draft in self.drafts.iter().filter(|d| d.known.is_some()) {
             let journal = Journal::parse_operations(&draft.encode());
             let journal = journal.expect("a draft is a transaction");
             let mut places = draft.places.iter().copied();
+            let range = 0..journal.len();
             // One that is not possible is not shown to the user either
-            let _ = document.accept(&journal, 0..journal.len(), None, &mut aliases, &mut places);
+            let _ = document.accept(
+                &journal,
+                range,
+                None,
+                &mut aliases,
+                &mut places,
+                &mut Moved::default(),
+            );
         }
         document
     }
@@ -231,12 +313,13 @@ impl Replica {
             // Typing a name is one edit per key. Undo goes back to before the first one.
             last.operations = operations;
             last.places = places;
+            last.known = Some(self.view_revision.max(last.known.unwrap_or(0)));
             if let Some((_, steps)) = self.undo.last_mut() {
                 merge(steps, reverse);
             }
         } else {
-            let id = self.add_draft(info, operations, places);
-            self.undo.push((id, reverse));
+            let entry = self.add_draft(info, operations, places, reverse);
+            self.undo.push(entry);
             self.can_merge = is_mergeable;
         }
         result
@@ -266,12 +349,14 @@ impl Replica {
         }
     }
 
+    /// Returns its id, and how to reverse it if that is possible
     fn add_draft(
         &mut self,
         info: TransactionInfo,
         operations: Vec<Operation>,
         places: Vec<Place>,
-    ) -> Uuid {
+        reverse: Option<Vec<Step>>,
+    ) -> (Uuid, Option<Vec<Step>>) {
         let hash = Sha256::new()
             .chain_update(self.session)
             .chain_update(self.counter.to_be_bytes())
@@ -282,12 +367,23 @@ impl Replica {
             id: Some(id),
             ..info
         };
-        self.drafts.push_back(Draft {
+        // While a lot is being received, the user makes edits without seeing it
+        let mut moved = self.moved.clone();
+        let is_right = operations
+            .iter()
+            .all(|operation| moved.check(operation, self.view_revision));
+        let draft = Draft {
             info,
             operations,
             places,
-        });
-        id
+            known: is_right.then_some(self.view_revision.max(self.revision())),
+        };
+        if !is_right {
+            // It is given up already, but until the view is updated, the user makes edits that rely on it
+            draft.note(&mut self.moved, &self.confirmed.nodes, &self.aliases);
+        }
+        self.drafts.push_back(draft);
+        (id, reverse.filter(|_| is_right))
     }
 
     /// Tell that the first drafts are about to be sent
@@ -305,14 +401,34 @@ impl Replica {
         self.hash = journal.continue_hash(self.hash, start..journal.len());
 
         let mut count = 0;
+        let mut moved = Moved::default();
+        // Also those that a later transaction from here has set again
+        let mut all_moved = Moved::default();
         for range in journal.transactions_from(start) {
+            let first = range.start;
             let operations = &journal.operations()[range];
+            let mut is_expected = false;
             if let Some(Operation::Transaction { info, .. }) = operations.first()
                 && self.drafts.front().is_some_and(|d| d.is(info.id))
                 && let Some(draft) = self.drafts.pop_front()
             {
                 self.aliases.learn(&draft.operations, &operations[1..]);
                 count += 1;
+                // It may have been given up here, and then the user went on without it
+                is_expected = draft.known.is_some();
+            }
+            if is_expected {
+                // The later drafts were made after this one, so they know what it did
+                for operation in &operations[1..] {
+                    moved.check(operation, 0);
+                }
+            } else {
+                for (index, operation) in operations.iter().enumerate() {
+                    let revision = first + index + 1;
+                    moved.note(operation, revision);
+                    self.moved.note(operation, revision);
+                    all_moved.note(operation, revision);
+                }
             }
         }
         if count > 0 {
@@ -326,6 +442,23 @@ impl Replica {
                 }
             }
         }
+        if !all_moved.is_empty() {
+            let undo = self.undo.iter_mut().filter_map(|(_, steps)| steps.as_mut());
+            let steps = undo.chain(&mut self.redo).flatten();
+            forget_positions(steps, &all_moved, |kind, id| self.aliases.resolve(kind, id));
+        }
+        let revision = self.confirmed.num_operations();
+        let nodes = &self.confirmed.nodes;
+        let mut given_up = vec![];
+        for draft in &mut self.drafts {
+            let was_known = draft.known.is_some();
+            draft.update_known(&mut moved, revision, nodes, &self.aliases);
+            if was_known && draft.known.is_none() {
+                draft.note(&mut self.moved, nodes, &self.aliases);
+                given_up.push(draft.clone());
+            }
+        }
+        self.forget_steps(&given_up);
         Ok(count)
     }
 
@@ -336,6 +469,17 @@ impl Replica {
         self.sent = self.sent.saturating_sub(1);
         self.undo.retain(|(id, _)| !draft.is(Some(*id)));
 
+        // The later ones have positions as if this one had been accepted, unless it was given up before
+        if draft.known.is_some() {
+            let mut given_up = self.give_up_after(&draft, 0, None);
+            given_up.push(draft.clone());
+            for draft in &given_up {
+                // Until the view is updated, it still has them
+                draft.note(&mut self.moved, &self.confirmed.nodes, &self.aliases);
+            }
+            self.forget_steps(&given_up);
+        }
+
         let names = shared_names(&draft.operations, self.drafts.iter());
         if let Some(next) = self.drafts.front_mut() {
             next.operations.splice(0..0, names);
@@ -345,18 +489,66 @@ impl Replica {
         Some(draft)
     }
 
+    /// Give up the drafts from an index on that rely on positions in arrays after another one, because that is
+    /// not possible. `nodes` are those without it. Returns those that were given up.
+    fn give_up_after(
+        &mut self,
+        draft: &Draft,
+        from: usize,
+        nodes: Option<&NodeStore>,
+    ) -> Vec<Draft> {
+        let mut moved = Moved::default();
+        let nodes = nodes.unwrap_or(&self.confirmed.nodes);
+        draft.note(&mut moved, nodes, &self.aliases);
+        let mut given_up = vec![];
+        if !moved.is_empty() {
+            for later in self.drafts.iter_mut().skip(from) {
+                let was_known = later.known.is_some();
+                later.update_known(&mut moved, 0, nodes, &self.aliases);
+                if was_known && later.known.is_none() {
+                    given_up.push(later.clone());
+                }
+            }
+        }
+        given_up
+    }
+
+    /// What was given up can't be undone, and what was undone since can't be done again at the same positions
+    fn forget_steps(&mut self, given_up: &[Draft]) {
+        let mut moved = Moved::default();
+        for draft in given_up {
+            self.undo.retain(|(id, _)| !draft.is(Some(*id)));
+            draft.note(&mut moved, &self.confirmed.nodes, &self.aliases);
+        }
+        forget_positions(self.redo.iter_mut().flatten(), &moved, |kind, id| {
+            self.aliases.resolve(kind, id)
+        });
+    }
+
     /// Forget the confirmed document, to get it again from the start. The drafts are kept, and so is the
     /// view until it is updated.
-    pub fn restart(&mut self) {
+    ///
+    /// The history is another one if the server doesn't know the last revision. Then nobody can tell whether
+    /// positions in arrays are still right, so changes with those are rejected.
+    pub fn restart(&mut self, is_other_history: bool) {
+        if is_other_history {
+            self.view_revision = 0;
+            for draft in &mut self.drafts {
+                draft.known = draft.known.and(Some(0));
+            }
+        }
         self.confirmed = Document::default();
         self.hash = self.confirmed.hash();
         self.is_stale = true;
+        self.moved = Moved::default();
     }
 
     /// Compute what the user sees. The time this takes depends on the size of the document, so when a lot
     /// is received at once, it is enough to call this at the end.
     pub fn update_view(&mut self) {
         self.is_stale = false;
+        self.view_revision = self.revision();
+        self.moved = Moved::default();
         let next = self.nodes.aliases.as_ref();
         let next = next.map_or_else(|| Aliases::default().next, |a| a.next);
         let mut nodes = self.confirmed.nodes.clone();
@@ -365,11 +557,22 @@ impl Replica {
             next,
         });
         let mut names = vec![];
-        for (i, draft) in self.drafts.iter().enumerate() {
+        for i in 0..self.drafts.len() {
+            let draft = &self.drafts[i];
             let mut operations = std::mem::take(&mut names);
             operations.extend(draft.operations.iter().cloned());
-            if apply_draft(&operations, &draft.places, &mut nodes) {
-                continue;
+            if draft.known.is_some() {
+                if apply_draft(&operations, &draft.places, &mut nodes) {
+                    continue;
+                }
+                if draft.moves_elements() {
+                    // From now on, the user makes edits without it, so it must not become possible again
+                    let draft = draft.clone();
+                    self.drafts[i].known = None;
+                    let mut given_up = self.give_up_after(&draft, i + 1, Some(&nodes));
+                    given_up.push(draft);
+                    self.forget_steps(&given_up);
+                }
             }
             // It will be rejected, so do the same as `reject_first`. Those names from an earlier draft are only
             // renamed here. When this draft is rejected, they have an id, so they are not shared names any more.
@@ -433,8 +636,8 @@ impl Replica {
         }
         self.can_merge = false;
         let (operations, places) = self.resolve_confirmed(operations, places);
-        let id = self.add_draft(TransactionInfo::default(), operations, places);
-        Some((id, reverse))
+        let info = TransactionInfo::default();
+        Some(self.add_draft(info, operations, places, reverse))
     }
 }
 

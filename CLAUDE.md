@@ -23,7 +23,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), Transaction, Checksum, Snapshot
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag, AddComment), SetArray, UpdateArray, SpliceArray (SP10), Transaction, Checksum, Snapshot
   (only read, from old files) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
@@ -44,6 +44,9 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 - `alias.rs` — id aliases (SP5): new things in a `Replica` get ids from 2^31. `Document::accept` is what the server
   does with a transaction: replace aliases, set indexes from places, validate, add. Compare ids only after
   `NodeStore::resolve`.
+- `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share, and `Data`, the elements in an operation, maybe
+  compressed. `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
+  `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
   it next to the index, which others may have made wrong.
 - `transaction.rs` — `Transaction`, the editing API: types, attributes and tags by name, defined on demand.
@@ -54,7 +57,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   and tags. Maps, not vectors, because ids come from the file.
 - `node_id.rs` — `NodeId`, where 0 is the root. "No node" is `Option<NodeId>`. New ids come from
   `NodeStore::next_node_id`.
-- `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64) and a
+- `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64, Binary, Image, Array) and a
   small linear `AttributeStore` keyed by attribute-name id.
 - `readwrite.rs` — `ReadExt`/`WriteExt` extension traits. Fixed-width ints are **big-endian**.
   `read/write_length` is a custom varint; operation IDs are written with the *flipped* variant
@@ -151,7 +154,7 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
 are the two tree views, `history.rs` the transactions and what they changed,
-`login.rs` the dialog for logging in, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
+`login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash

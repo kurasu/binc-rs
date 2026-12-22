@@ -1,0 +1,7 @@
+# Elements that are compressed with zlib
+
+62 69 6e 63 00 00 00 01  # file header
+ad 2a 00 01 43 01 d7 ec 01 22 78 9c ed c5 b1 01 00 30 04 00 30 b4 fc 7f b2 37 0c c9 92 c8 7a bf 27 24 49 92 24 dd 6d 01 f8 cb 23 23  # 0 to 6, repeated
+ac 15 00 01 43 01 d0 1c 64 01 0c 78 9c e3 e4 a4 3d 00 00 b1 ee 03 85  # 100 times 9
+ab 29 00 01 43 00 00 d7 e2 14 01 1f 78 01 01 14 00 eb ff 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 05 04 2e 00 65  # replace all but the last 10. The data is stored in zlib without being smaller.
+ad 13 00 02 46 02 02 02 01 0b 78 9c 63 60 40 05 00 00 10 00 01  # zeros

@@ -1,0 +1,7 @@
+# Only without compression, no data means zeros
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+ad 0e 00 01 43 02 02 03 00 06 01 02 03 04 05 06  # 2 rows of 3 uint 8
+ad 08 00 01 43 02 02 03 01 00  # compression 1 without data
+f9 03 00 01 78  # name node 0 "x"

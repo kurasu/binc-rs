@@ -1,4 +1,5 @@
 use crate::alias::{IdKind, defined_name};
+use crate::array::{Array, Data, Splice};
 use crate::attributes::AttributeValue;
 use crate::error::{Error, InvalidOperation};
 use crate::node_id::NodeId;
@@ -140,6 +141,10 @@ impl<'a> Transaction<'a> {
                     None => Operation::RemoveAttribute { node, attribute },
                 })
             }
+            Step::Array(step) => match step.operation(self.nodes) {
+                Some(operation) => self.apply_edit(operation),
+                None => Ok(()),
+            },
             Step::SetTag { node, tag, is_set } => {
                 let node = self.nodes.resolve(node);
                 let tag = self.nodes.resolve_id(IdKind::Tag, tag);
@@ -261,7 +266,7 @@ impl<'a> Transaction<'a> {
         let place = is_replica.then(|| place_of(&operation, self.nodes));
         operation.apply(self.nodes)?;
         self.places.extend(place.flatten());
-        self.operations.push(operation);
+        self.operations.push(operation.into_stored());
         Ok(())
     }
 
@@ -333,6 +338,73 @@ impl<'a> Transaction<'a> {
 
     pub fn set_bool(&mut self, node: NodeId, attribute: &str, value: bool) -> Result<()> {
         self.set_attribute(node, attribute, value)
+    }
+
+    fn array(&self, node: NodeId, attribute: usize) -> Result<&Array> {
+        let content = self.nodes.get(node);
+        let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+        match content.get_attribute(attribute) {
+            Some(AttributeValue::Array(array)) => Ok(array),
+            _ => Err(InvalidOperation::NotAnArray.into()),
+        }
+    }
+
+    /// Replace the elements of an array from a position on, in every dimension. The new elements have the same
+    /// type and number of dimensions. In a shared document, everything that is in one operation has to fit into a
+    /// message, so set a large array to zeros first, and then fill it in several transactions.
+    pub fn update_array(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        start: &[usize],
+        elements: &Array,
+    ) -> Result<()> {
+        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        self.array(node, attribute)?;
+        self.apply(Operation::UpdateArray {
+            node,
+            attribute,
+            element: elements.element(),
+            start: start.to_vec(),
+            size: elements.size().to_vec(),
+            data: Data::pack(&elements.to_bytes()),
+        })
+    }
+
+    /// Remove elements of an array along one dimension, the axis, and insert others there. Those have the size of
+    /// the array in all other dimensions.
+    pub fn splice_array(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        axis: usize,
+        start: usize,
+        remove: usize,
+        elements: &Array,
+    ) -> Result<()> {
+        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        let array = self.array(node, attribute)?;
+        let sizes = array.size().iter().zip(elements.size()).enumerate();
+        let has_same_size = array.size().len() == elements.size().len()
+            && sizes.into_iter().all(|(i, (a, b))| i == axis || a == b);
+        if !has_same_size || axis >= elements.size().len() {
+            let reason = "the new elements don't have the same size in the other dimensions";
+            return Err(InvalidOperation::Array(reason).into());
+        }
+        self.apply(Operation::SpliceArray {
+            node,
+            attribute,
+            element: elements.element(),
+            splice: Splice {
+                axis,
+                start,
+                remove,
+                insert: elements.size()[axis],
+                data: Data::pack(&elements.to_bytes()),
+            },
+        })
     }
 
     /// Does nothing if the node doesn't have the attribute

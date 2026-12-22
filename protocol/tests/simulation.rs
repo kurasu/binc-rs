@@ -7,6 +7,7 @@
 //!
 //! `BINC_SEEDS` is the number of seeds to try, which should be 10000 after a change to the engine.
 
+use binc::array::Array;
 use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
@@ -34,6 +35,7 @@ const CLIENTS: usize = 8;
 /// In milliseconds. After this, there are no more edits and faults.
 const END: u64 = 20_000;
 const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
+const ARRAY: &str = "rows";
 const NAMES: [&str; 5] = ["red", "green", "blue", "white", ""];
 
 /// SplitMix64
@@ -188,7 +190,13 @@ fn view(nodes: &NodeStore) -> String {
         let tags: BTreeSet<_> = tags.collect();
         let attributes = node.attributes.iter();
         let attributes: BTreeSet<_> = attributes
-            .map(|a| (nodes.attribute_names.get(a.key), format!("{:?}", a.value)))
+            .map(|a| {
+                let value = match &a.value {
+                    AttributeValue::Array(array) => check_rows(array),
+                    value => format!("{value:?}"),
+                };
+                (nodes.attribute_names.get(a.key), value)
+            })
             .collect();
         let comments = &node.comments.comments;
         let name = &node.name;
@@ -204,6 +212,50 @@ fn view(nodes: &NodeStore) -> String {
     let mut out = String::new();
     add(nodes, nodes.root(), 0, &mut out);
     out
+}
+
+/// Each row of an array has a number, by which they are sorted, and either 0 or the same number again. An edit with
+/// a wrong position would break that.
+fn check_rows(array: &Array) -> String {
+    let elements = array.elements::<u32>().unwrap();
+    let rows: Vec<_> = elements.chunks(2).collect();
+    assert!(rows.is_sorted_by(|a, b| a[0] < b[0]), "{rows:?}");
+    assert!(rows.iter().all(|r| r[1] == 0 || r[1] == r[0]), "{rows:?}");
+    format!("{rows:?}")
+}
+
+fn edit_array(tx: &mut Transaction, random: &mut Random, node: NodeId) -> Result<(), Error> {
+    let key = tx.nodes().attribute_names.get_index(ARRAY);
+    let value = key.and_then(|k| tx.nodes().get(node)?.get_attribute(k));
+    let Some(AttributeValue::Array(array)) = value.cloned() else {
+        let rows: Vec<u32> = (1..=8).flat_map(|n| [n << 28, 0]).collect();
+        return tx.set_attribute(node, ARRAY, Array::new(&[8, 2], &rows)?);
+    };
+    let numbers: Vec<u32> = array.elements().unwrap();
+    let numbers: Vec<u32> = numbers.chunks(2).map(|row| row[0]).collect();
+    let start = random.below(numbers.len() + 1);
+    match random.below(10) {
+        // Fill in the second column
+        0..=3 => {
+            let end = numbers.len().min(start + random.below(3));
+            let new = Array::new(&[end - start, 1], &numbers[start..end])?;
+            tx.update_array(node, ARRAY, &[start, 1], &new)
+        }
+        // Insert a row between others, and maybe remove some
+        4..=8 => {
+            let remove = random.below(numbers.len() - start + 1).min(2);
+            let before = start.checked_sub(1).map_or(0, |i| numbers[i]);
+            let after = numbers.get(start + remove).copied().unwrap_or(u32::MAX);
+            let new = before + 1 + random.below((after - before) as usize) as u32;
+            let rows = if new < after && random.chance(70) {
+                Array::new(&[1, 2], &[new, 0])?
+            } else {
+                Array::new::<u32>(&[0, 2], &[])?
+            };
+            tx.splice_array(node, ARRAY, 0, start, remove, &rows)
+        }
+        _ => tx.remove_attribute(node, ARRAY),
+    }
 }
 
 /// Only shows the lines that are different
@@ -257,7 +309,12 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
-    match random.below(20) {
+    match random.below(24) {
+        20.. => {
+            // Mostly the same one, so that several people edit it
+            let node = if random.chance(80) { nodes[0] } else { node };
+            edit_array(tx, random, node)
+        }
         0..=4 => {
             let new = tx.insert_node(name, other, index)?;
             if random.chance(50) {
@@ -627,6 +684,17 @@ impl Simulation {
             peer.documents.iter().map(state).collect()
         };
         let before = state(&self.peers[i]);
+        // Not possible after what the client knew, so the user went on without them
+        let given_up: BTreeSet<Uuid> = {
+            let peer = &self.peers[i];
+            let replicas = peer
+                .documents
+                .iter()
+                .filter_map(|d| peer.client.replica(*d));
+            let drafts = replicas.flat_map(|r| r.drafts());
+            let drafts = drafts.filter(|d| d.known.is_none());
+            drafts.filter_map(|d| d.info.id).collect()
+        };
         // As if there were a bug that makes the copies different
         let mut bytes = bytes.to_vec();
         if self.faults > 0
@@ -652,9 +720,11 @@ impl Simulation {
             let replica = self.peers[i].client.replica(self.peers[i].documents[d]);
             let journal = &replica.unwrap().confirmed().journal;
             let is_own = |t: std::ops::Range<usize>| match &journal.operations()[t.start] {
-                Operation::Transaction { info, .. } => info
-                    .id
-                    .is_some_and(|id| self.peers[i].made[d].contains(&id)),
+                // The server can still accept one that was given up, after a change by somebody else that made
+                // it possible again. Then the user sees it again.
+                Operation::Transaction { info, .. } => info.id.is_some_and(|id| {
+                    self.peers[i].made[d].contains(&id) && !given_up.contains(&id)
+                }),
                 _ => false,
             };
             if journal.transactions_from(before.2).all(is_own) {

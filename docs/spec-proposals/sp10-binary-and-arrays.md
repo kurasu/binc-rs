@@ -1,7 +1,10 @@
 # SP10: Images, binary data and arrays
 
-Status: **draft**, 2026-12-22, for the spec owner to decide. Part of the [draft of v2](binc-v2.md). Format change: five new operations.
-Nothing is implemented. Revised the same day: images have an operation of their own, and `Splice Array` replaces `Resize Array`.
+Status: **accepted** by the spec owner, 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: five new operations.
+Implemented in binc-rs. The operations are not declared frozen (SP9) yet.
+
+While implementing it, four rules had to be made more exact than in the version that was accepted. They are marked with **†**, for the
+spec owner to confirm.
 
 ## Problem
 
@@ -129,6 +132,10 @@ In addition to SP6:
 - an unknown element type or compression, no dimensions or more than 8, or another number of dimensions than the array has
 - a range, or elements to remove, that end outside the array, or an axis that it doesn't have
 - elements that don't have exactly the expected size, after decompression
+- **†** compressed data that is not exactly one complete zlib stream: it ends early, has a wrong checksum, or something follows it. So
+  compression 1 without any data is invalid too.
+- **†** a dimension larger than 2<sup>30</sup>, even if the array has no elements because another dimension is 0. Otherwise it would depend on
+  the size of numbers in a language what is valid.
 - **an array with more than 2<sup>30</sup> bytes of elements,** without compression, also after a splice. All implementations have to agree on what is
   valid, so there has to be one limit. This one fits into an array in Java. Larger data can be split over several nodes.
 
@@ -144,8 +151,9 @@ should stop decompressing as soon as there is more than expected.
 | Splice Array | `Splice Array` at the same start, with the two numbers exchanged, and the removed elements |
 
 In a file, undo goes back in the journal, as for all operations. In a shared document it adds the operations above. As usual, it
-leaves out what others have changed since: here, an update is undone only if the range still has the elements that it wrote,
-and neither an update nor a splice is undone if somebody else has spliced or replaced the array since.
+leaves out what others have changed since. **†** Here, an update or a splice is undone only if nobody else has spliced or replaced the
+array since, it still has the same size, and the elements that the edit wrote are still there. The user's own later splices are
+undone before it.
 
 A brush stroke is one transaction with an update for each rectangle that it touched.
 
@@ -165,6 +173,9 @@ elements have no ids. So the live sync protocol needs a rule. In steps:
 
 **Files don't depend on this,** since they have the final positions. So the operations can be decided now, and the rule can be improved
 later without touching the format. Step 1 adds a field to a message.
+
+**†** The [protocol](live-sync-protocol.md#positions-in-arrays) has the exact rule. Setting the whole array makes all positions known, so what
+follows it in the same `Submit` is never outdated. And a rejected transaction takes those with it that rely on its splices.
 
 An operation has to fit into a message. A large array is set to zero first, and then filled with updates. `Set Binary` and `Set
 Image` can't be split.
@@ -204,7 +215,7 @@ every update until they are [compacted](sp11-compaction.md).
 | `af 06 01 02 03 00 ff 10` | set attribute 2 of node 1 to 3 bytes |
 | `ae 08 01 02 01 04 89 50 4e 47` | set it to a PNG image, of which these are only the first 4 bytes |
 | `ad 0e 01 02 43 02 02 03 00 06 01 02 03 04 05 06` | set it to 2 rows of 3 uint 8: 1 2 3, 4 5 6 |
-| `ac 0e 01 02 43 02 00 01 02 02 00 04 07 08 09 0a` | update rows 0–1, columns 1–2: now 1 7 8, 4 9 10 |
+| `ac 0e 01 02 43 02 00 02 01 02 00 04 07 08 09 0a` | update rows 0–1, columns 1–2: now 1 7 8, 4 9 10 |
 | `ab 0b 01 02 43 01 01 00 01 00 02 0b 0c` | insert column 1: now 1 11 7 8, 4 12 9 10 |
 | `ab 09 01 02 43 00 00 01 00 00 00` | remove row 0: now 4 12 9 10 |
 | `ad 0b 01 02 43 03 d0 6c d3 b4 04 00 00` | a transparent image with 1080 × 1920 pixels in RGBA |
@@ -213,10 +224,27 @@ every update until they are [compacted](sp11-compaction.md).
 
 A throwaway prototype in Python made the examples, and undid 30,000 random updates and splices in 1 to 4 dimensions with the
 operations above; every array was the same again. 5,000 random resizes gave the same result with splices as when they were made
-directly. A soft brush of 64 × 64 pixels in RGBA takes 2.4 KB instead of 16 KB with zlib. Speed and memory with large
-images were not measured, and the rule for editing together was not tried.
+directly.
 
-## To be decided
+In binc-rs, eight simulated clients with bad connections insert, remove and update rows of the same arrays. Each row has a number, so that an
+edit in a wrong place is noticed. 10,000 runs ended with the same document everywhere, and with every row where it belongs. binc-rs and
+the Python reader agree about 38 test files.
+
+A canvas with 3840 × 2160 pixels in RGBA (33 MB), on a Mac, with `cargo run --release -p binc --example large_image`:
+
+| | |
+|---|---|
+| A dab of a brush with 64 × 64 pixels | 0.08 ms |
+| Open the file, after 2,000 dabs (9 MB) | 73 ms |
+| Undo a stroke of 20 dabs, in a document on a server | 1.6 ms |
+| Undo it in a file, where the history is replayed | 68 ms, and more with a longer history |
+| Insert 100 rows or columns at the start | 1.5 to 2.1 ms |
+| Set all pixels at once | 58 ms |
+| Memory for all of this together | 280 MB |
+
+## Decisions
+
+All were accepted as suggested.
 
 1. **Images have an operation of their own,** with a number for the format. Suggested: yes, with PNG, JPEG, GIF and WebP.
 2. **Binary data is only bytes,** without a media type. Suggested: yes.

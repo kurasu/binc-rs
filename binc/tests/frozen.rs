@@ -1,12 +1,17 @@
 //! The bytes of the operations that are frozen (SP9). Files depend on them, so **never change the expected bytes
 //! here.** An operation that has to be different is a new operation with a new id.
+//!
+//! Those of SP10 are accepted, but not declared frozen yet.
 
-use binc::attributes::AttributeValue::{self, *};
+use binc::array::{Array, Data, ElementType, Splice};
+use binc::attributes::AttributeValue::{
+    self, Bool, F32, F64, I8, I16, I32, I64, String, U8, U16, U32, U64, Uuid,
+};
+use binc::attributes::Image;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
-use uuid::Uuid;
 
 /// Ids that are read from old files, but are not frozen
 const ONLY_READ: [u64; 4] = [16, 49, 69, 74];
@@ -30,7 +35,7 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
         new_parent: NodeId::new(9000),
         index_in_new_parent: 3,
     };
-    let id = Uuid::from_u128(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f);
+    let id = uuid::Uuid::from_u128(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f);
     let info = TransactionInfo {
         id: Some(id),
         time: 1_767_225_600_000,
@@ -43,6 +48,28 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
         info: TransactionInfo::default(),
     };
     let hash = [7; 32];
+    // The examples in SP10
+    let png = Image::new(vec![0x89, b'P', b'N', b'G']).unwrap();
+    let update = Operation::UpdateArray {
+        node,
+        attribute: 2,
+        element: ElementType::U8,
+        start: vec![0, 1],
+        size: vec![2, 2],
+        data: Data::pack(&[7, 8, 9, 10]),
+    };
+    let splice = Operation::SpliceArray {
+        node,
+        attribute: 2,
+        element: ElementType::U8,
+        splice: Splice {
+            axis: 1,
+            start: 1,
+            remove: 0,
+            insert: 1,
+            data: Data::pack(&[11, 12]),
+        },
+    };
     vec![
         (1, add, "fe 05 01 02 cd 60 04"),
         (2, Operation::RemoveNode { id: node }, "fd 01 01"),
@@ -101,6 +128,36 @@ fn frozen() -> Vec<(u64, Operation, &'static str)> {
         (76, set(I64(-2)), "b3 0a 01 02 ff ff ff ff ff ff ff fe"),
         (78, set(F32(1.5)), "b1 06 01 02 3f c0 00 00"),
         (79, set(F64(1.5)), "b0 0a 01 02 3f f8 00 00 00 00 00 00"),
+        (
+            80,
+            set(AttributeValue::Binary([0, 0xff, 0x10].into())),
+            "af 06 01 02 03 00 ff 10",
+        ),
+        (
+            81,
+            set(AttributeValue::Image(png)),
+            "ae 08 01 02 01 04 89 50 4e 47",
+        ),
+        (
+            82,
+            set(AttributeValue::Array(
+                Array::new(&[2, 3], &[1u8, 2, 3, 4, 5, 6]).unwrap(),
+            )),
+            "ad 0e 01 02 43 02 02 03 00 06 01 02 03 04 05 06",
+        ),
+        (
+            82,
+            set(AttributeValue::Array(
+                Array::zeros(ElementType::U8, &[1080, 1920, 4]).unwrap(),
+            )),
+            "ad 0b 01 02 43 03 d0 6c d3 b4 04 00 00",
+        ),
+        (
+            83,
+            update,
+            "ac 0e 01 02 43 02 00 02 01 02 00 04 07 08 09 0a",
+        ),
+        (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
         (160, label, "5f 05 00 00 00 00 00"),
         (
             160,
@@ -135,7 +192,9 @@ fn frozen_operations_keep_their_bytes() {
         assert_eq!(hex(&bytes), expected, "operation {id}");
         assert_eq!(!bytes[0], id as u8);
         let read = Operation::read(&mut bytes.as_slice()).unwrap();
-        assert_eq!(format!("{read:?}"), format!("{operation:?}"));
+        let mut again = vec![];
+        read.write(&mut again).unwrap();
+        assert_eq!(again, bytes);
     }
 }
 

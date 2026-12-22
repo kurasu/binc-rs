@@ -8,6 +8,7 @@ use binc::alias::AliasMap;
 use binc::document::Document;
 use binc::error::Problem;
 use binc::journal::{Hash, Journal};
+use binc::moved::Moved;
 use binc::operation::Operation;
 use binc::place::Place;
 use std::collections::BTreeMap;
@@ -338,7 +339,17 @@ impl<S: Storage> Server<S> {
                 channel,
                 transactions,
                 places,
-            }) => return self.submit(connection, request, channel, &transactions, places),
+                revision,
+            }) => {
+                return self.submit(
+                    connection,
+                    request,
+                    channel,
+                    &transactions,
+                    places,
+                    revision,
+                );
+            }
             Some(ClientMessage::Close { channel }) => {
                 self.close(connection, channel);
                 Ok(ServerMessage::Done)
@@ -609,6 +620,7 @@ impl<S: Storage> Server<S> {
         channel: u64,
         bytes: &[u8],
         places: Vec<Place>,
+        revision: Option<u64>,
     ) {
         let state = self.connections.get(&connection);
         let author = state.and_then(|s| s.person.as_ref().map(|p| p.name.clone()));
@@ -630,6 +642,18 @@ impl<S: Storage> Server<S> {
         };
 
         let start = open.document.num_operations();
+        let known = revision.unwrap_or(start as u64);
+        if known > start as u64 {
+            let e = error(ErrorCode::Malformed, "a revision that doesn't exist");
+            return self.refuse(connection, request, e);
+        }
+        // What the client didn't know yet. It has no changes of its own there, because only one submission is
+        // on its way at a time.
+        let mut moved = Moved::default();
+        let unknown = &open.document.journal.operations()[known as usize..];
+        for (index, operation) in unknown.iter().enumerate() {
+            moved.note(operation, known as usize + index + 1);
+        }
         let mut aliases = AliasMap::default();
         let mut places = places.into_iter();
         let mut count = 0;
@@ -637,7 +661,15 @@ impl<S: Storage> Server<S> {
         for transaction in submitted.transactions() {
             let document = &mut open.document;
             let author = author.as_deref();
-            match document.accept(&submitted, transaction, author, &mut aliases, &mut places) {
+            let result = document.accept(
+                &submitted,
+                transaction,
+                author,
+                &mut aliases,
+                &mut places,
+                &mut moved,
+            );
+            match result {
                 Ok(()) => count += 1,
                 Err(reason) => {
                     rejected = Some(reason.to_string());

@@ -1,9 +1,10 @@
 use crate::error::{Error, Problem};
 use crate::journal::{Hash, Journal};
+use crate::moved::Moved;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
-use crate::reverse::{Step, merge};
+use crate::reverse::{Step, forget_positions, merge};
 use crate::transaction::Transaction;
 use std::io::{self, Read, Write};
 use uuid::Uuid;
@@ -317,7 +318,14 @@ impl Document {
             self.nodes = compute_nodes(&self.journal, from);
             return Err(problem.into());
         }
-        if self.is_shared() {
+        if let Some(shared) = &mut self.shared {
+            let mut moved = Moved::default();
+            for (index, operation) in self.journal.operations().iter().enumerate().skip(from) {
+                moved.note(operation, index + 1);
+            }
+            let undo = shared.undo.iter_mut().flatten();
+            let steps = undo.chain(&mut shared.redo).flatten();
+            forget_positions(steps, &moved, |_, id| id);
             self.mark_synced();
         }
         Ok(())

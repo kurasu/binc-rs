@@ -181,6 +181,9 @@ pub enum ClientMessage {
         channel: u64,
         transactions: Vec<u8>,
         places: Vec<Place>,
+        /// The last revision that the client has. The server needs it to reject old positions in arrays. Clients
+        /// from before arrays don't send it.
+        revision: Option<u64>,
     },
     /// Stop following a document
     Close { channel: u64 },
@@ -348,11 +351,13 @@ impl ClientMessage {
                 channel,
                 transactions,
                 places,
+                revision,
             } => message(SUBMIT, request, |w| {
                 w.write_varint(*channel)?;
                 w.write_bytes(transactions)?;
                 let places = places.iter().map(|p| p.number());
-                write_numbers(w, places)
+                write_numbers(w, places)?;
+                revision.map_or(Ok(()), |revision| w.write_varint(revision))
             }),
             ClientMessage::Close { channel } => {
                 message(CLOSE, request, |w| w.write_varint(*channel))
@@ -412,6 +417,10 @@ impl ClientMessage {
                     .into_iter()
                     .map(Place::from_number)
                     .collect(),
+                revision: match r.is_empty() {
+                    true => None,
+                    false => Some(r.read_varint()?),
+                },
             },
             CLOSE => ClientMessage::Close {
                 channel: r.read_varint()?,

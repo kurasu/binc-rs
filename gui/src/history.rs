@@ -43,7 +43,35 @@ fn describe_operation(view: &View, operation: &Operation) -> String {
             node: id,
             attribute,
             ..
+        }
+        | Operation::SetArray {
+            node: id,
+            attribute,
+            ..
         } => format!("Set {} of {}", view.attribute_name(*attribute), node(id)),
+        Operation::UpdateArray {
+            node: id,
+            attribute,
+            ..
+        } => format!(
+            "Changed a part of {} of {}",
+            view.attribute_name(*attribute),
+            node(id)
+        ),
+        Operation::SpliceArray {
+            node: id,
+            attribute,
+            splice,
+            ..
+        } => {
+            let what = match (splice.remove, splice.insert) {
+                (0, _) => "Inserted elements in",
+                (_, 0) => "Removed elements from",
+                _ => "Replaced elements in",
+            };
+            let name = view.attribute_name(*attribute);
+            format!("{what} {name} of {}", node(id))
+        }
         Operation::RemoveAttribute {
             node: id,
             attribute,
@@ -149,7 +177,12 @@ fn describe_difference(
                 value(o.map(ToString::to_string)),
                 value(n.map(ToString::to_string)),
             );
-            (format!("{node}, {name}: {o} ➡ {n}"), CHANGED)
+            // Arrays and images are described by their size
+            let text = match o == n {
+                true => format!("{node}, {name}: {n}, with other contents"),
+                false => format!("{node}, {name}: {o} ➡ {n}"),
+            };
+            (text, CHANGED)
         }
         Difference::Tag { id, is_set } => {
             let sign = if *is_set { "+" } else { "-" };

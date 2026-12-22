@@ -1,5 +1,6 @@
 use crate::alias::IdKind;
-use crate::attributes::{AttributeValue, attribute_type};
+use crate::array::{Array, Data, ElementType, MAX_DIMENSIONS, Splice};
+use crate::attributes::{AttributeValue, Image, attribute_type};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
@@ -55,6 +56,13 @@ impl OperationIds {
     pub const SET_FLOAT16: u64 = 0x4D;
     pub const SET_FLOAT32: u64 = 0x4E;
     pub const SET_FLOAT64: u64 = 0x4F;
+
+    // SP10
+    pub const SET_BINARY: u64 = 80;
+    pub const SET_IMAGE: u64 = 81;
+    pub const SET_ARRAY: u64 = 82;
+    pub const UPDATE_ARRAY: u64 = 83;
+    pub const SPLICE_ARRAY: u64 = 84;
 
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
@@ -164,6 +172,33 @@ pub enum Operation {
         response_to: usize,
     },
 
+    /// Set an attribute to an array (SP10). `Transaction` makes this from `SetAttribute`.
+    SetArray {
+        node: NodeId,
+        attribute: usize,
+        element: ElementType,
+        size: Vec<usize>,
+        data: Data,
+    },
+
+    /// Replace the elements in a range of an array (SP10)
+    UpdateArray {
+        node: NodeId,
+        attribute: usize,
+        element: ElementType,
+        start: Vec<usize>,
+        size: Vec<usize>,
+        data: Data,
+    },
+
+    /// Remove and insert elements along one dimension of an array (SP10)
+    SpliceArray {
+        node: NodeId,
+        attribute: usize,
+        element: ElementType,
+        splice: Splice,
+    },
+
     /// Unknown change type. Since the size is known, the data can be read and written without knowing the type
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
@@ -178,7 +213,72 @@ fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
     })
 }
 
+fn invalid_data(text: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text)
+}
+
+fn read_element_type(r: &mut &[u8]) -> io::Result<ElementType> {
+    let element = ElementType::from_number(r.read_varint()?);
+    element.ok_or_else(|| invalid_data("unknown type of elements"))
+}
+
+fn read_dimensions(r: &mut &[u8]) -> io::Result<usize> {
+    let count = r.read_length()?;
+    match count {
+        1..=MAX_DIMENSIONS => Ok(count),
+        _ => Err(invalid_data("an array has 1 to 8 dimensions")),
+    }
+}
+
+fn read_data(r: &mut &[u8]) -> io::Result<Data> {
+    let is_compressed = match r.read_varint()? {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid_data("unknown compression")),
+    };
+    let bytes = r.read_bytes()?.into();
+    Ok(Data {
+        is_compressed,
+        bytes,
+    })
+}
+
+fn write_data<T: Write>(w: &mut T, data: &Data) -> io::Result<()> {
+    w.write_varint(data.is_compressed.into())?;
+    w.write_bytes(&data.bytes)
+}
+
+fn array_mut(
+    nodes: &mut NodeStore,
+    node: NodeId,
+    attribute: usize,
+) -> Result<&mut Array, InvalidOperation> {
+    nodes.check_id(attribute)?;
+    match nodes.node_mut(node)?.attributes.get_mut(attribute) {
+        Some(AttributeValue::Array(array)) => Ok(array),
+        _ => Err(InvalidOperation::NotAnArray),
+    }
+}
+
 impl Operation {
+    /// As it is in a file, where an array is in its own operation
+    pub(crate) fn into_stored(self) -> Operation {
+        match self {
+            Operation::SetAttribute {
+                node,
+                attribute,
+                value: AttributeValue::Array(array),
+            } => Operation::SetArray {
+                node,
+                attribute,
+                element: array.element(),
+                size: array.size().to_vec(),
+                data: Data::pack(&array.to_bytes()),
+            },
+            other => other,
+        }
+    }
+
     /// Apply the operation if it is valid, and otherwise leave the nodes as they were
     pub(crate) fn apply(&self, nodes: &mut NodeStore) -> Result<(), InvalidOperation> {
         match self {
@@ -226,6 +326,32 @@ impl Operation {
                     .node_mut(*node)?
                     .set_attribute(*attribute, value.clone());
             }
+            Operation::SetArray {
+                node,
+                attribute,
+                element,
+                size,
+                data,
+            } => {
+                nodes.check_id(*attribute)?;
+                let node = nodes.node_mut(*node)?;
+                let array = Array::from_data(*element, size, data)?;
+                node.set_attribute(*attribute, AttributeValue::Array(array));
+            }
+            Operation::UpdateArray {
+                node,
+                attribute,
+                element,
+                start,
+                size,
+                data,
+            } => array_mut(nodes, *node, *attribute)?.update(*element, start, size, data)?,
+            Operation::SpliceArray {
+                node,
+                attribute,
+                element,
+                splice,
+            } => array_mut(nodes, *node, *attribute)?.splice(*element, splice)?,
             Operation::AddComment {
                 node,
                 comment,
@@ -273,6 +399,15 @@ impl Operation {
                 f(IdKind::Node, false, &mut node.id);
             }
             Operation::SetAttribute {
+                node, attribute, ..
+            }
+            | Operation::SetArray {
+                node, attribute, ..
+            }
+            | Operation::UpdateArray {
+                node, attribute, ..
+            }
+            | Operation::SpliceArray {
                 node, attribute, ..
             } => {
                 f(IdKind::Node, false, &mut node.id);
@@ -581,6 +716,80 @@ impl Operation {
                     value: AttributeValue::F64(value),
                 })
             }
+            OperationIds::SET_BINARY => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let value = AttributeValue::Binary(r.read_bytes()?.into());
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value,
+                })
+            }
+            OperationIds::SET_IMAGE => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let format = r.read_varint()?;
+                let data = r.read_bytes()?.into();
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value: AttributeValue::Image(Image { format, data }),
+                })
+            }
+            OperationIds::SET_ARRAY => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let element = read_element_type(r)?;
+                let count = read_dimensions(r)?;
+                let size = (0..count).map(|_| r.read_length());
+                let size = size.collect::<io::Result<_>>()?;
+                let data = read_data(r)?;
+                Ok(Operation::SetArray {
+                    node,
+                    attribute,
+                    element,
+                    size,
+                    data,
+                })
+            }
+            OperationIds::UPDATE_ARRAY => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let element = read_element_type(r)?;
+                let (mut start, mut size) = (vec![], vec![]);
+                for _ in 0..read_dimensions(r)? {
+                    start.push(r.read_length()?);
+                    size.push(r.read_length()?);
+                }
+                let data = read_data(r)?;
+                Ok(Operation::UpdateArray {
+                    node,
+                    attribute,
+                    element,
+                    start,
+                    size,
+                    data,
+                })
+            }
+            OperationIds::SPLICE_ARRAY => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let element = read_element_type(r)?;
+                let splice = Splice {
+                    axis: r.read_length()?,
+                    start: r.read_length()?,
+                    remove: r.read_length()?,
+                    insert: r.read_length()?,
+                    data: read_data(r)?,
+                };
+                Ok(Operation::SpliceArray {
+                    node,
+                    attribute,
+                    element,
+                    splice,
+                })
+            }
             OperationIds::SET_NAME => {
                 let node = r.read_id()?;
                 let name = r.read_string()?;
@@ -654,6 +863,57 @@ impl Operation {
 
     fn write_content<T: Write>(&self, w: &mut T) -> io::Result<()> {
         match self {
+            Operation::SetAttribute {
+                value: AttributeValue::Array(_),
+                ..
+            } => self.clone().into_stored().write_content(w),
+            Operation::SetArray {
+                node,
+                attribute,
+                element,
+                size,
+                data,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_varint(element.number())?;
+                w.write_length(size.len())?;
+                size.iter().try_for_each(|n| w.write_length(*n))?;
+                write_data(w, data)
+            }
+            Operation::UpdateArray {
+                node,
+                attribute,
+                element,
+                start,
+                size,
+                data,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_varint(element.number())?;
+                w.write_length(size.len())?;
+                for (start, size) in start.iter().zip(size) {
+                    w.write_length(*start)?;
+                    w.write_length(*size)?;
+                }
+                write_data(w, data)
+            }
+            Operation::SpliceArray {
+                node,
+                attribute,
+                element,
+                splice,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_varint(element.number())?;
+                w.write_length(splice.axis)?;
+                w.write_length(splice.start)?;
+                w.write_length(splice.remove)?;
+                w.write_length(splice.insert)?;
+                write_data(w, &splice.data)
+            }
             Operation::AddNode {
                 id,
                 node_type,
@@ -742,6 +1002,12 @@ impl Operation {
                     AttributeValue::I64(u) => w.write_i64(*u),
                     AttributeValue::F32(u) => w.write_f32(*u),
                     AttributeValue::F64(u) => w.write_f64(*u),
+                    AttributeValue::Binary(b) => w.write_bytes(b),
+                    AttributeValue::Image(image) => {
+                        w.write_varint(image.format)?;
+                        w.write_bytes(&image.data)
+                    }
+                    AttributeValue::Array(_) => unreachable!("written as SetArray"),
                 }
             }
             Operation::AddComment {
@@ -812,7 +1078,13 @@ impl Operation {
                 AttributeValue::I64(_) => OperationIds::SET_INT64,
                 AttributeValue::F32(_) => OperationIds::SET_FLOAT32,
                 AttributeValue::F64(_) => OperationIds::SET_FLOAT64,
+                AttributeValue::Binary(_) => OperationIds::SET_BINARY,
+                AttributeValue::Image(_) => OperationIds::SET_IMAGE,
+                AttributeValue::Array(_) => OperationIds::SET_ARRAY,
             },
+            Operation::SetArray { .. } => OperationIds::SET_ARRAY,
+            Operation::UpdateArray { .. } => OperationIds::UPDATE_ARRAY,
+            Operation::SpliceArray { .. } => OperationIds::SPLICE_ARRAY,
             Operation::AddComment {
                 node: _,
                 comment: _,
@@ -858,8 +1130,18 @@ impl Operation {
                     node: node1,
                     attribute: attr1,
                     ..
+                }
+                | Operation::SetArray {
+                    node: node1,
+                    attribute: attr1,
+                    ..
                 },
                 Operation::SetAttribute {
+                    node: node2,
+                    attribute: attr2,
+                    ..
+                }
+                | Operation::SetArray {
                     node: node2,
                     attribute: attr2,
                     ..
@@ -953,6 +1235,34 @@ impl Display for Operation {
                     )
                 }
             }
+            Operation::SetArray {
+                node,
+                attribute,
+                element,
+                size,
+                ..
+            } => write!(
+                f,
+                "SetArray({node}, {attribute} = {} {size:?})",
+                element.name()
+            ),
+            Operation::UpdateArray {
+                node,
+                attribute,
+                start,
+                size,
+                ..
+            } => write!(f, "UpdateArray({node}, {attribute}, {size:?} at {start:?})"),
+            Operation::SpliceArray {
+                node,
+                attribute,
+                splice,
+                ..
+            } => write!(
+                f,
+                "SpliceArray({node}, {attribute}, axis {}, remove {} and insert {} at {})",
+                splice.axis, splice.remove, splice.insert, splice.start
+            ),
             Operation::UnknownOperation {
                 operation: change_type,
                 data,

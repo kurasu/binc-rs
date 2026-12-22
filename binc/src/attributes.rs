@@ -1,3 +1,6 @@
+use crate::array::Array;
+use std::sync::Arc;
+
 #[derive(Debug, Clone)]
 pub enum AttributeValue {
     String(String),
@@ -17,6 +20,74 @@ pub enum AttributeValue {
     I64(i64),
     F32(f32),
     F64(f64),
+    /// Bytes that only the application understands (SP10)
+    Binary(Arc<[u8]>),
+    Image(Image),
+    Array(Array),
+}
+
+/// An image in the format of a file, such as PNG (SP10)
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    /// One of the numbers below, or one from a later version
+    pub format: u64,
+    pub data: Arc<[u8]>,
+}
+
+impl Image {
+    pub const PNG: u64 = 1;
+    pub const JPEG: u64 = 2;
+    pub const GIF: u64 = 3;
+    pub const WEBP: u64 = 4;
+
+    /// Finds out which format it is. `None` if it is none of those that a document can have.
+    pub fn new(data: impl Into<Arc<[u8]>>) -> Option<Image> {
+        let data = data.into();
+        let format = match &data[..] {
+            [0x89, b'P', b'N', b'G', ..] => Image::PNG,
+            [0xFF, 0xD8, 0xFF, ..] => Image::JPEG,
+            [b'G', b'I', b'F', b'8', ..] => Image::GIF,
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => Image::WEBP,
+            _ => return None,
+        };
+        Some(Image { format, data })
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        match self.format {
+            Image::PNG => "PNG",
+            Image::JPEG => "JPEG",
+            Image::GIF => "GIF",
+            Image::WEBP => "WebP",
+            _ => "unknown format",
+        }
+    }
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image({}, {} bytes)", self.format, self.data.len())
+    }
+}
+
+impl From<Vec<u8>> for AttributeValue {
+    fn from(value: Vec<u8>) -> Self {
+        AttributeValue::Binary(value.into())
+    }
 }
 
 macro_rules! from_value {
@@ -30,7 +101,7 @@ macro_rules! from_value {
 }
 
 from_value!(String => String, bool => Bool, uuid::Uuid => Uuid, u8 => U8, u16 => U16, u32 => U32,
-    u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, f32 => F32, f64 => F64);
+    u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, f32 => F32, f64 => F64, Image => Image, Array => Array);
 
 impl From<&str> for AttributeValue {
     fn from(value: &str) -> Self {
@@ -93,6 +164,9 @@ impl std::fmt::Display for AttributeValue {
             AttributeValue::I64(u) => write!(f, "{}", u),
             AttributeValue::F32(u) => write!(f, "{}", u),
             AttributeValue::F64(u) => write!(f, "{}", u),
+            AttributeValue::Binary(b) => write!(f, "{} bytes", b.len()),
+            AttributeValue::Image(i) => write!(f, "{}, {} bytes", i.format_name(), i.data.len()),
+            AttributeValue::Array(a) => write!(f, "{a}"),
         }
     }
 }
@@ -114,6 +188,9 @@ pub fn attribute_type(value: &AttributeValue) -> &str {
         AttributeValue::I64(_) => "I64",
         AttributeValue::F32(_) => "F32",
         AttributeValue::F64(_) => "F64",
+        AttributeValue::Binary(_) => "Binary",
+        AttributeValue::Image(_) => "Image",
+        AttributeValue::Array(_) => "Array",
     }
 }
 

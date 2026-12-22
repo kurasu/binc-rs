@@ -62,7 +62,7 @@ From the client:
 | 2 | List | string path of a directory, empty for the top | Listing |
 | 3 | Create | string path, bytes operations | Done |
 | 4 | Open | string path, uuid document id or none, varint revision, hash at that revision or none | Opened |
-| 5 | Submit | varint channel, bytes transactions, varints places | Accepted |
+| 5 | Submit | varint channel, bytes transactions, varints places, varint [revision](#positions-in-arrays) | Accepted |
 | 6 | Close | varint channel | Done |
 | 7 | Present | varint channel, string name, varints ids of the selected nodes | Done |
 
@@ -107,8 +107,8 @@ Examples, in hexadecimal:
 ```
 01 01 01 03 01 63 01 74 10 00…01 01     Connect: versions 1 to 3, client "c", token "t", session of 16 bytes,
                                         connection 1
-05 03 01 02 aa bb 03 00 01 06           Submit, request 3: channel 1, 2 bytes of transactions, 3 places: last,
-                                        first, and after node 5
+05 03 01 02 aa bb 03 00 01 06 07        Submit, request 3: channel 1, 2 bytes of transactions, 3 places: last,
+                                        first, and after node 5, based on revision 7
 46 03 01 01 02 6e 6f                    Accepted, for request 3: 1 transaction, then one rejected: "no"
 07 04 01 03 61 6e 6e 02 00 05           Present, request 4: channel 1, "ann", who has selected the root and node 5
 48 00 01 02 01 03 61 6e 6e 02 00 05     Person: channel 1, person 2 is here: "ann", with the same nodes
@@ -225,6 +225,28 @@ An index is wrong when others have added or removed siblings in the meantime. So
 
 When two clients add a node last, the later one ends up last. After the same sibling, the later one ends up closer
 to it. The client uses the same rules for its queue, so the user sees what the server will do.
+
+### Positions in arrays
+
+`Update Array` and `Splice Array` ([SP10](sp10-binary-and-arrays.md)) have positions, which are wrong once somebody else has inserted or removed
+elements before them. Elements have no ids, so nobody can tell where they went. Such a transaction is rejected:
+
+- `Submit` ends with the last revision that the client has received. A revision that doesn't exist is an error, code 3. If the field is
+  missing, nothing is checked.
+- The server rejects a transaction with an update or splice of an array that a `Set Array` or `Splice Array` **after that revision**
+  has changed. Other updates don't matter, because they move nothing.
+- Transactions in the same `Submit` know about each other. So a splice doesn't make the next one outdated, and after a `Set
+  Array`, all positions in that array are known again.
+
+The client does the same with its queue when it receives a change by somebody else, because only it knows what the user saw:
+
+- It gives up a transaction with an outdated position. If that was not sent yet, it never is.
+- If a transaction is rejected or given up, those after it that rely on its splices are given up as well.
+- What was given up is not shown any more, and can't be undone. The user is told, as with every rejected change.
+- If it opens the document from revision 0 because the server doesn't know its last revision, positions of queued changes are unknown.
+
+A transaction that was sent already can still be accepted after the client has given it up. Then it is a change like that of
+somebody else.
 
 ### Operations that the server doesn't know
 

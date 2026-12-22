@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 const MAGIC: &[u8; 8] = b"bincpend";
 /// Version 1 had no person
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 const HASH_SIZE: usize = 32;
 
 /// The changes that the server doesn't have yet, and what the client has to remember about its connections
@@ -44,6 +44,8 @@ impl Pending {
                 for place in &draft.places {
                     w.write_varint(place.number())?;
                 }
+                // 0 means that a position in an array is wrong
+                w.write_length(draft.known.map_or(0, |known| known + 1))?;
             }
             io::Result::Ok(())
         };
@@ -81,7 +83,12 @@ impl Pending {
             for _ in 0..r.read_length()? {
                 places.push(Place::from_number(r.read_varint()?));
             }
-            drafts.push(Draft::decode(&transaction, places)?);
+            let known = match version {
+                // There were no arrays
+                1 | 2 => Some(0),
+                _ => r.read_length()?.checked_sub(1),
+            };
+            drafts.push(Draft::decode(&transaction, places, known)?);
         }
         Ok(Pending {
             url,
@@ -235,8 +242,13 @@ mod tests {
         assert_eq!(decoded.encode(), bytes);
         assert_eq!((decoded.connections, decoded.person.as_str()), (3, "id"));
 
-        // The version before had no person
+        // The first version had no person, and no revision after each transaction
         let mut old = bytes[..bytes.len() - HASH_SIZE].to_vec();
+        old.pop();
+        let last = pending.drafts[1].encode();
+        let position = old.windows(last.len()).position(|w| w == last);
+        // The size of the transaction is before it
+        old.remove(position.unwrap() - 2);
         old[MAGIC.len()] = 1;
         let position = old.windows(3).position(|w| w == b"\x02id").unwrap();
         old.drain(position..position + 3);

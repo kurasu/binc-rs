@@ -289,7 +289,7 @@ impl Application {
     }
 
     /// All changes go through here, because the document would be copied if the old view was kept
-    fn edit_document<R>(&mut self, edit: impl FnOnce(&DocHandle) -> R) -> R {
+    pub(crate) fn edit_document<R>(&mut self, edit: impl FnOnce(&DocHandle) -> R) -> R {
         self.view = View::default();
         let result = edit(&self.doc);
         self.refresh();
@@ -1146,7 +1146,7 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let font = egui::TextStyle::Body.resolve(&ctx.style());
-        assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤↺↻•…“”")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&font, "➡👤↺↻•…“”×")));
     }
 
     #[test]

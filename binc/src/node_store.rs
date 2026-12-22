@@ -169,6 +169,9 @@ impl NodeStore {
             Operation::SetType { node, .. }
             | Operation::SetName { node, .. }
             | Operation::SetAttribute { node, .. }
+            | Operation::SetArray { node, .. }
+            | Operation::UpdateArray { node, .. }
+            | Operation::SpliceArray { node, .. }
             | Operation::RemoveAttribute { node, .. }
             | Operation::SetTag { node, .. }
             | Operation::RemoveTag { node, .. }

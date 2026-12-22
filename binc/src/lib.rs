@@ -17,6 +17,7 @@
 //! ```
 
 pub mod alias;
+pub mod array;
 pub mod attributes;
 pub mod comments;
 pub mod diff;
@@ -24,6 +25,7 @@ pub mod document;
 pub mod dump;
 pub mod error;
 pub mod journal;
+pub mod moved;
 pub mod name_dictionary;
 pub mod node_id;
 pub mod node_store;

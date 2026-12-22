@@ -1,0 +1,16 @@
+# Every type of elements, with an array of one dimension. The bytes are big-endian.
+
+62 69 6e 63 00 00 00 01  # file header
+ad 09 00 01 08 01 02 00 02 00 01  # attribute 1: two of bool
+ad 09 00 02 43 01 02 00 02 01 02  # attribute 2: two of uint 8
+ad 0b 00 03 44 01 02 00 04 01 02 03 04  # attribute 3: two of uint 16
+ad 0f 00 04 46 01 02 00 08 01 02 03 04 05 06 07 08  # attribute 4: two of uint 32
+ad 17 00 05 47 01 02 00 10 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10  # attribute 5: two of uint 64
+ad 09 00 06 48 01 02 00 02 01 02  # attribute 6: two of int 8
+ad 0b 00 07 49 01 02 00 04 01 02 03 04  # attribute 7: two of int 16
+ad 0f 00 08 4b 01 02 00 08 01 02 03 04 05 06 07 08  # attribute 8: two of int 32
+ad 17 00 09 4c 01 02 00 10 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10  # attribute 9: two of int 64
+ad 0b 00 0a 4d 01 02 00 04 01 02 03 04  # attribute 10: two of float 16
+ad 0f 00 0b 4e 01 02 00 08 01 02 03 04 05 06 07 08  # attribute 11: two of float 32
+ad 17 00 0c 4f 01 02 00 10 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10  # attribute 12: two of float 64
+ad 09 00 0d 08 01 02 00 02 00 02  # attribute 13: a bool that is not 0 or 1 stays as it is

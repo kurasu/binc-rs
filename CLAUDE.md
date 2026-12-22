@@ -67,7 +67,8 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 
 Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant (see SP8 for the ranges),
 `apply` with its validation, `is_edit`, `read_content`, `write_content`, `operation_id`, `Display`, `for_each_id` (or aliases are not replaced), and
-`can_replace` if consecutive ops should merge. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip. Changing the wire layout of v1 ops breaks compatibility with the spec and the
+`can_replace` if consecutive ops should merge. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip,
+and to `binc/tests/frozen.rs` if it is accepted. **Never change the bytes of a frozen operation (SP9).** Changing the wire layout of v1 ops breaks compatibility with the spec and the
 Java implementation — avoid unless asked.
 
 ## Live sync protocol (`protocol/src`)
@@ -221,7 +222,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 
@@ -235,7 +236,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- Comments can't be undone in a shared document, because they have no ids yet (SP2). Tags are a set.
+- Comments and 24-bit integers are only read from old files (SP9): `Transaction::apply` refuses them, and only undo
+  restores them. Tags are a set.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.
 - A document with unknown ops that may have changed it is read-only: `transact` returns `Error::ReadOnly`.

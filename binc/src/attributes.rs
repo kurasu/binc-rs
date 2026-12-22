@@ -5,11 +5,13 @@ pub enum AttributeValue {
     Uuid(uuid::Uuid),
     U8(u8),
     U16(u16),
+    /// Only read, from old files (SP9)
     U24(U24),
     U32(u32),
     U64(u64),
     I8(i8),
     I16(i16),
+    /// Only read, from old files (SP9)
     I24(I24),
     I32(i32),
     I64(i64),

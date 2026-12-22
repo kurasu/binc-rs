@@ -1,0 +1,15 @@
+# Numbers and UUIDs as attributes (SP9). All are big-endian.
+
+62 69 6e 63 00 00 00 01  # file header
+f8 03 01 01 61  # name attribute 1 "a"
+bd 12 00 01 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef  # set attribute 1 of node 0 to the UUID 01234567-89ab-cdef-0123-456789abcdef
+bc 03 00 02 c8  # set attribute 2 of node 0 to the uint 8 200
+bb 04 00 03 12 34  # set attribute 3 of node 0 to the uint 16 4660
+b9 06 00 04 12 34 56 78  # set attribute 4 of node 0 to the uint 32 305419896
+b8 0a 00 05 12 34 56 78 9a bc de f0  # set attribute 5 of node 0 to the uint 64 1311768467463790320
+b7 03 00 06 fe  # set attribute 6 of node 0 to the int 8 -2
+b6 04 00 07 fe d4  # set attribute 7 of node 0 to the int 16 -300
+b4 06 00 08 ff fe ee 90  # set attribute 8 of node 0 to the int 32 -70000
+b3 0a 00 09 ff ff ff fe d5 fa 0e 00  # set attribute 9 of node 0 to the int 64 -5000000000
+b1 06 00 0a 3f c0 00 00  # set attribute 10 of node 0 to the float 32 1.5
+b0 0a 00 0b bf b9 99 99 99 99 99 9a  # set attribute 11 of node 0 to the float 64 -0.1

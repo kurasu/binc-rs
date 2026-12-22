@@ -11,10 +11,24 @@ each other. It also shows what the conformance suite expects from an implementat
 
 import hashlib
 import sys
+import uuid
 
 HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
 TRANSACTION, CHECKSUM = 160, 161
+UUID = 66
+# Operation: name, size in bytes, and whether it is signed (SP9). 69 and 74 are not part of the format.
+INTEGERS = {
+    67: ("u8", 1, False),
+    68: ("u16", 2, False),
+    70: ("u32", 4, False),
+    71: ("u64", 8, False),
+    72: ("i8", 1, True),
+    73: ("i16", 2, True),
+    75: ("i32", 4, True),
+    76: ("i64", 8, True),
+}
+FLOATS = {78: ("f32", 4), 79: ("f64", 8)}
 
 
 class Torn(Exception):
@@ -52,7 +66,7 @@ class Reader:
         return number({253: 3, 254: 4, 255: 8}[first])
 
     def id(self):
-        """The id of a node, type or attribute"""
+        """The id of a node, type, attribute or tag"""
         value = self.varint()
         if value >= FIRST_ALIAS:
             raise Invalid("the id is an alias")
@@ -67,7 +81,8 @@ class Node:
         self.parent = parent
         self.type_id = type_id
         self.name = ""
-        self.attributes = {}
+        self.attributes = {}  # the type and the value, as text
+        self.tags = set()
         self.children = []
 
 
@@ -76,6 +91,7 @@ class Document:
         self.nodes = {0: Node(None)}
         self.types = {}
         self.attributes = {}
+        self.tags = {}
         self.complete = True
 
     def node(self, node_id):
@@ -140,13 +156,34 @@ class Document:
             self.define(self.attributes, attribute, name)
         elif operation == 8:  # Set Bool
             node_id, attribute, value = r.id(), r.id(), r.bytes(1)
-            self.node(node_id).attributes[attribute] = value != b"\0"
+            self.node(node_id).attributes[attribute] = ("bool", "false" if value == b"\0" else "true")
         elif operation == 9:  # Set String
             node_id, attribute, value = r.id(), r.id(), r.string()
-            self.node(node_id).attributes[attribute] = value
+            self.node(node_id).attributes[attribute] = ("string", quote(value))
         elif operation == 10:  # Remove Attribute (SP2)
             node_id, attribute = r.id(), r.id()
             self.node(node_id).attributes.pop(attribute, None)
+        elif operation == 20:  # Define Tag Name (SP9)
+            tag, name = r.id(), r.string()
+            self.define(self.tags, tag, name)
+        elif operation == 24:  # Set Tag (SP9)
+            node_id, tag = r.id(), r.id()
+            self.node(node_id).tags.add(tag)
+        elif operation == 25:  # Remove Tag (SP9)
+            node_id, tag = r.id(), r.id()
+            self.node(node_id).tags.discard(tag)
+        elif operation == UUID:  # Set UUID (SP9)
+            node_id, attribute, value = r.id(), r.id(), r.bytes(16)
+            self.node(node_id).attributes[attribute] = ("uuid", str(uuid.UUID(bytes=value)))
+        elif operation in INTEGERS:  # Set an integer (SP9)
+            kind, size, signed = INTEGERS[operation]
+            node_id, attribute, value = r.id(), r.id(), r.bytes(size)
+            number = int.from_bytes(value, "big", signed=signed)
+            self.node(node_id).attributes[attribute] = (kind, str(number))
+        elif operation in FLOATS:  # Set a float (SP9)
+            kind, size = FLOATS[operation]
+            node_id, attribute, value = r.id(), r.id(), r.bytes(size)
+            self.node(node_id).attributes[attribute] = (kind, value.hex())
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 
@@ -235,7 +272,8 @@ class File:
         yield f"hash {self.hash.hex()}"
 
     def tree(self):
-        for kind, names in (("type", self.document.types), ("attribute", self.document.attributes)):
+        d = self.document
+        for kind, names in (("type", d.types), ("attribute", d.attributes), ("tag", d.tags)):
             for name_id, name in sorted(names.items()):
                 yield f"{kind} {name_id} {quote(name)}"
         to_print = [(0, "")]
@@ -245,11 +283,10 @@ class File:
             type_id = f" type {node.type_id}" if node.type_id else ""
             name = f" name {quote(node.name)}" if node.name else ""
             yield f"{indent}node {node_id}{type_id}{name}"
-            for attribute, value in sorted(node.attributes.items()):
-                if isinstance(value, bool):
-                    yield f"{indent} set {attribute} bool {'true' if value else 'false'}"
-                else:
-                    yield f"{indent} set {attribute} string {quote(value)}"
+            for attribute, (kind, value) in sorted(node.attributes.items()):
+                yield f"{indent} set {attribute} {kind} {value}"
+            for tag in sorted(node.tags):
+                yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]
 
 

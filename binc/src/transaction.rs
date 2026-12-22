@@ -116,7 +116,7 @@ impl<'a> Transaction<'a> {
                         return Ok(());
                     }
                 }
-                self.apply(operation)
+                self.apply_edit(operation)
             }
             Step::SetAttribute {
                 node,
@@ -131,7 +131,7 @@ impl<'a> Transaction<'a> {
                 if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
                     return Ok(());
                 }
-                self.apply(match to {
+                self.apply_edit(match to {
                     Some(value) => Operation::SetAttribute {
                         node,
                         attribute,
@@ -148,7 +148,7 @@ impl<'a> Transaction<'a> {
                 if content.tags.contains(&tag) == is_set {
                     return Ok(());
                 }
-                self.apply(match is_set {
+                self.apply_edit(match is_set {
                     true => Operation::SetTag { node, tag },
                     false => Operation::RemoveTag { node, tag },
                 })
@@ -172,7 +172,7 @@ impl<'a> Transaction<'a> {
                     && now.parent == Some(self.nodes.resolve(parent))
                     && has_same_content(&node, now, self.nodes);
                 if is_unchanged {
-                    self.apply(Operation::RemoveNode { id })?;
+                    self.apply_edit(Operation::RemoveNode { id })?;
                 }
                 Ok(())
             }
@@ -186,7 +186,7 @@ impl<'a> Transaction<'a> {
                 {
                     self.apply_at(first, id, &position)?;
                 }
-                operations.try_for_each(|operation| self.apply(operation))
+                operations.try_for_each(|operation| self.apply_edit(operation))
             }
         }
     }
@@ -201,7 +201,7 @@ impl<'a> Transaction<'a> {
         self.nodes.resolve_operation(&mut operation);
         let place = position.place(self.nodes, id);
         set_index(&mut operation, place, self.nodes);
-        self.apply(operation)
+        self.apply_edit(operation)
     }
 
     /// The nodes, including the edits made so far
@@ -214,7 +214,16 @@ impl<'a> Transaction<'a> {
         self.operations.is_empty()
     }
 
-    pub fn apply(&mut self, mut operation: Operation) -> Result<()> {
+    /// Make a single edit. Operations that are only read from old files are refused (SP9).
+    pub fn apply(&mut self, operation: Operation) -> Result<()> {
+        if operation.is_only_read() {
+            return Err(InvalidOperation::OnlyRead.into());
+        }
+        self.apply_edit(operation)
+    }
+
+    /// Like `apply`, but undo may also restore what an old file had
+    fn apply_edit(&mut self, mut operation: Operation) -> Result<()> {
         self.nodes.resolve_operation(&mut operation);
         if !operation.is_edit() {
             return Err(InvalidOperation::NotAnEdit.into());

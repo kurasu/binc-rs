@@ -286,14 +286,8 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
             tx.remove_tag(node, &format!("{author}/{name}"))
         }
         17 => {
-            let comment = "x".repeat(random.below(200));
-            let author = String::new();
-            tx.apply(Operation::AddComment {
-                node,
-                comment,
-                author,
-                response_to: 0,
-            })
+            let text = "x".repeat(random.below(200));
+            tx.set_string(node, name, &text)
         }
         // Rename a type or an attribute
         18 => {

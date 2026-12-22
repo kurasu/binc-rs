@@ -25,6 +25,8 @@ pub enum InvalidOperation {
     NestedTransaction,
     /// This kind of operation can't be added by an application
     NotAnEdit,
+    /// Old files may have this operation, but new ones are not written (SP9)
+    OnlyRead,
     /// The content of the operation can't be decoded
     Malformed(String),
 }
@@ -45,6 +47,7 @@ impl Display for InvalidOperation {
             DuplicateName { name, id } => write!(f, "the name '{name}' is already used by id {id}"),
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
+            OnlyRead => write!(f, "this operation is only read from old files"),
             Malformed(reason) => write!(f, "malformed data: {reason}"),
         }
     }

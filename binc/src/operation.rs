@@ -156,7 +156,7 @@ pub enum Operation {
     /// A label written by earlier versions. New documents use `Transaction` instead.
     Snapshot { author: String, message: String },
 
-    /// Add a comment to a node
+    /// Add a comment to a node. Only read, until comments have ids (SP2, SP9).
     AddComment {
         node: NodeId,
         comment: String,
@@ -311,6 +311,19 @@ impl Operation {
                 | Operation::Checksum { .. }
                 | Operation::Snapshot { .. }
                 | Operation::UnknownOperation { .. }
+        )
+    }
+
+    /// Whether this is an edit that is not frozen (SP9). It is read from old files, but applications can't make it.
+    pub(crate) fn is_only_read(&self) -> bool {
+        use AttributeValue::{I24, U24};
+        matches!(
+            self,
+            Operation::AddComment { .. }
+                | Operation::SetAttribute {
+                    value: U24(_) | I24(_),
+                    ..
+                }
         )
     }
 

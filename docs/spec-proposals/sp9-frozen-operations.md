@@ -1,6 +1,6 @@
 # SP9: Operations to freeze
 
-Status: **draft**, 2026-12-22, for the spec owner to decide. Format change: none. This only promises that what programs
+Status: **accepted** 2026-12-22, as part of the [draft of v2](binc-v2.md). Format change: none. This only promises that what programs
 write today stays readable.
 
 ## Problem
@@ -18,12 +18,12 @@ type. Before people keep documents that matter to them, it has to be clear what 
 
 ## A. Decided already, only to be confirmed as final
 
-| Id | Operation | From | Test files |
-|---|---|---|---|
-| 1–9 | `Add Node` (with the type), `Remove Node`, `Move Node`, `Set Type`, `Define Type Name`, `Set Name`, `Define Attribute Name`, `Set Bool`, `Set String` | v1 | Yes |
-| 10 | `Remove Attribute` | SP2 | Yes |
-| 160 | `Transaction` | SP1 | Yes |
-| 161 | `Checksum` | SP4 | Yes |
+| Id | Operation | From |
+|---|---|---|
+| 1–9 | `Add Node` (with the type), `Remove Node`, `Move Node`, `Set Type`, `Define Type Name`, `Set Name`, `Define Attribute Name`, `Set Bool`, `Set String` | v1 |
+| 10 | `Remove Attribute` | SP2 |
+| 160 | `Transaction` | SP1 |
+| 161 | `Checksum` | SP4 |
 
 With them:
 
@@ -78,7 +78,7 @@ uint 32 number 1. An attribute has one value: setting it with another type repla
 Suggested: freeze these eleven. The next application that needs a date or an amount will want them.
 
 **Leave out 69 and 74, the 24-bit integers.** By accident, they have the length 3 in front of the value, unlike all others:
-`ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, and should stop writing them. Nothing we have uses them.
+`ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, but doesn't write them. Nothing we have uses them.
 
 ## D. Not frozen
 
@@ -101,14 +101,17 @@ These ids should not be used for anything else, since files with 16, 49, 69 and 
 
 No bytes change. The Java implementation knows 1–9 and skips the rest, so it doesn't show tags or numbers.
 
-## If it is accepted
+## What follows
 
-1. Test files for tags and for the eleven attribute types, which have none so far, and support for them in the Python reader.
-2. A test in binc-rs that fails if the bytes of a frozen operation change.
-3. binc-rs stops writing 24-bit integers and comments: they leave the editing API.
-4. The spec owner puts groups A to C in the specification, and removes "draft" from v1.
+1. **Done:** test files for tags and for the eleven attribute types, and support for them in the Python reader.
+2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/frozen.rs`).
+3. **Done:** applications can't write 24-bit integers and comments any more. Only undo does, when it restores a removed node that
+   had them.
+4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v2.
 
-## To be decided
+## Decided
+
+All as suggested, by the spec owner on 2026-12-22.
 
 1. **Group A is final,** and v1 is no longer a draft. Suggested: yes.
 2. **Tags are frozen as they are,** with ids 20, 24 and 25. Suggested: yes.

@@ -622,20 +622,15 @@ fn server_that_does_not_know_an_operation() {
             .any(|e| matches!(e, Event::Rejected { reason, .. } if reason.contains("too old")));
         (client.next_message().is_some(), rejected)
     };
-    let comment = |node, author: &str| Operation::AddComment {
-        node,
-        comment: String::new(),
-        author: author.to_string(),
-        response_to: 0,
-    };
+    let set_tag = |node| Operation::SetTag { node, tag: 0 };
     // The server would store the alias in the file
     let result = edit(&|tx| {
         let node = tx.add_node("", ROOT)?;
-        tx.apply(comment(node, "a"))
+        tx.apply(set_tag(node))
     });
     assert_eq!(result, (false, true));
     // Without an alias, it can store the operation as it is
-    assert_eq!(edit(&|tx| tx.apply(comment(ROOT, "b"))), (true, false));
+    assert_eq!(edit(&|tx| tx.apply(set_tag(ROOT))), (true, false));
 }
 
 fn hex(bytes: &[u8]) -> String {

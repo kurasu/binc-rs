@@ -1,0 +1,10 @@
+# An attribute has one value. Setting it with another type replaces it (SP9).
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f6 04 01 01 01 78  # set attribute 1 of node 1 to "x"
+b9 06 01 01 00 00 00 07  # set it to the uint 32 number 7
+bc 03 01 02 07  # set attribute 2 of node 1 to the uint 8 number 7
+f7 03 01 02 01  # set it to the bool 01
+b0 0a 01 03 3f f0 00 00 00 00 00 00  # set attribute 3 of node 1 to the float 64 number 1
+f5 02 01 03  # remove it

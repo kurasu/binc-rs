@@ -1,0 +1,13 @@
+attribute 1 "a"
+node 0
+ set 1 uuid 01234567-89ab-cdef-0123-456789abcdef
+ set 2 u8 200
+ set 3 u16 4660
+ set 4 u32 305419896
+ set 5 u64 1311768467463790320
+ set 6 i8 -2
+ set 7 i16 -300
+ set 8 i32 -70000
+ set 9 i64 -5000000000
+ set 10 f32 3fc00000
+ set 11 f64 bfb999999999999a

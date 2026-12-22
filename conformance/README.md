@@ -3,8 +3,7 @@
 Test files that every implementation of binc should read in the same way, with the expected results as
 text. Nothing here depends on Rust, except for an optional program that runs the tests.
 
-Everything outside of `v1` follows the accepted [spec proposals](../docs/spec-proposals/README.md), which
-are not in the published specification yet.
+Everything outside of `v1` follows the [draft of binc v2](../docs/spec-proposals/binc-v2.md), which is not published yet.
 
 ## Test files
 
@@ -22,16 +21,17 @@ Each case in `vectors/` has up to four files:
 | `v1` | Valid files with the operations of the current specification | SP6 (index of Move Node) |
 | `invalid` | Operations that are not valid | SP5, SP6 |
 | `transactions` | Transactions, labels and incomplete files | SP1 |
-| `extensions` | Fields and operations from later versions, checksums, the document id, and removing attributes | SP2, SP3, SP4, SP8 |
+| `extensions` | Fields and operations from later versions, checksums, the document id, removing attributes, tags, and numbers and UUIDs as attributes | SP2, SP3, SP4, SP8, SP9 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
 for the valid files in `transactions` and `extensions`, if it skips operations and fields it doesn't know,
-except `remove-attribute`, where it shows the attributes that were removed.
+except `remove-attribute`, where it shows the attributes that were removed, and `tags`, `values`, `value-limits` and
+`value-types`, where it shows no tags, numbers and UUIDs.
 
 ## The .tree format
 
 UTF-8 text, where every line ends with a line feed. First the names, ordered by id. Then the nodes, each
-one followed by its attributes, ordered by id, and its children, in their order. Every level is indented
+one followed by its attributes, ordered by id, its tags, ordered by id, and its children, in their order. Every level is indented
 by one more space.
 
 ```
@@ -49,8 +49,12 @@ node 0
 - In quoted text, `"` and `\` have a `\` before them. The characters 0 to 31 and 127 are written as `\x` and
   two lowercase hexadecimal digits. Everything else is written as it is.
 
-Other types of attributes, tags and comments are not part of the format yet. They will be added when they
-are accepted into the specification.
+- Names of tags come after those of attributes: `tag 1 "urgent"`. A tag of a node is ` tag 1`.
+- The types of values are `string`, `bool`, `uuid`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `f32` and `f64`. A UUID is
+  written in lowercase, as `01234567-89ab-cdef-0123-456789abcdef`. Integers are decimal. Floats are their bytes in lowercase
+  hexadecimal, such as `f32 3fc00000` for 1.5, because languages print them differently.
+
+Comments and 24-bit integers are not part of the format (SP9).
 
 ## The .info format
 

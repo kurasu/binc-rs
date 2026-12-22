@@ -1,17 +1,19 @@
-# Spec proposals, round 1
+# Spec proposals
+
+## Round 1
 
 **All accepted by the spec owner on 2026-12-21,** with the recommendations as written. They are not in the
 published specification yet; the spec owner updates that.
 Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPECIFICATION.md) at
 `82c3cae`, and checked against the Java implementation and binc-rs.
 
-## Decisions
+### Decisions
 
 | # | Proposal | Question | Decision | New bytes in files? |
 |---|---|---|---|---|
 | 1 | [SP6](sp6-apply-semantics.md) Apply semantics | Is a `Move Node` index counted before or after the node is removed? | After removal, as in Java | No |
 | 2 | [SP6](sp6-apply-semantics.md) | Is an invalid operation an error, or silently adjusted? | Error | No |
-| 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations | No |
+| 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations. **On hold** since. | No |
 | 4 | [SP1](sp1-transactions.md) Transactions | How are operations grouped? | A header operation before the group | Yes, optional |
 | 5 | [SP5](sp5-id-allocation.md) Id allocation | How do several clients create nodes without colliding? | The server assigns the ids; files stay contiguous | No |
 | 6 | [SP4](sp4-identity-and-hash.md) Identity and hash | How is a document identified, and drift detected? | A root attribute, and a SHA-256 chain | Yes, optional |
@@ -29,7 +31,12 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 | [SP7](sp7-document-type.md) Document type | A root attribute `binc.type` with a URI, and no schema? | Yes |
 | [Presence](live-sync-protocol.md#presence) | Add two messages to the live sync protocol? | Yes |
 
-Also open: [SP9](sp9-frozen-operations.md), the list of operations to freeze, and the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
+## Round 3
+
+**Accepted by the spec owner on 2026-12-22:** [SP9](sp9-frozen-operations.md), the operations that are frozen. Everything beyond v1
+is now the [draft of binc v2](binc-v2.md), which also lists what is still to be decided, and the richer data types for later.
+
+Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap
 

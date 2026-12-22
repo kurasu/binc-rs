@@ -55,6 +55,9 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
         for attribute in attributes {
             let value = match &attribute.value {
                 AttributeValue::String(s) => quote(s),
+                // Languages write numbers with a fraction differently, so these are their bytes
+                AttributeValue::F32(f) => format!("{:08x}", f.to_bits()),
+                AttributeValue::F64(f) => format!("{:016x}", f.to_bits()),
                 other => other.to_string(),
             };
             let kind = attribute_type(&attribute.value).to_lowercase();

@@ -2,7 +2,7 @@
 
 use crate::error::InvalidOperation;
 pub use crate::packed::Data;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 
@@ -437,6 +437,46 @@ impl Array {
             return invalid("the array has another type of elements");
         }
         Ok(())
+    }
+
+    /// Divide the array into ranges with at most `max` elements, each of which is in one piece. Those that are zero
+    /// are left out, if that is certain.
+    pub(crate) fn parts(&self, max: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
+        if self.bytes.length == 0 {
+            return vec![];
+        }
+        // The first dimension of which at least one element fits
+        let inner = |axis: usize| self.size[axis + 1..].iter().product::<usize>();
+        let axis = (0..self.size.len()).find(|axis| inner(*axis) <= max);
+        let axis = axis.expect("there is one element in the last one");
+        let inner = inner(axis);
+        let count = max / inner;
+        let row = self.size[axis] * inner;
+        let width = self.element.size();
+        let mut found = BTreeSet::new();
+        // Only the chunks that exist, because the array can be larger than the memory
+        for (index, chunk) in &self.bytes.chunks {
+            let start = index * CHUNK;
+            let mut position = start / width;
+            while position * width < start + chunk.len() {
+                let part = position % row / (count * inner);
+                found.insert((position / row, part));
+                position = position / row * row + ((part + 1) * count * inner).min(row);
+            }
+        }
+        let range = |(mut row, part): (usize, usize)| {
+            let mut start = vec![0; self.size.len()];
+            let mut size = self.size.clone();
+            size[..axis].fill(1);
+            for (start, size) in start[..axis].iter_mut().zip(&self.size).rev() {
+                *start = row % size;
+                row /= size;
+            }
+            start[axis] = part * count;
+            size[axis] = count.min(self.size[axis] - start[axis]);
+            (start, size)
+        };
+        found.into_iter().map(range).collect()
     }
 
     /// A copy of a range

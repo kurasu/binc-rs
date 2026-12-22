@@ -20,6 +20,7 @@ pub mod alias;
 pub mod array;
 pub mod attributes;
 pub mod comments;
+pub mod compact;
 pub mod diff;
 pub mod document;
 pub mod dump;

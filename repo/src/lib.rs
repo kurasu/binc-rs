@@ -39,7 +39,7 @@ mod view;
 pub use binc_protocol::message::{Entry, LoginInfo, Presence};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
-pub use handle::{DocHandle, History, Location, Repo};
+pub use handle::{DocHandle, History, Keep, Location, Removed, Repo};
 pub use remote::ServerStatus;
 pub use timeline::{LogEntry, Timeline};
 pub use tokens::{Token, TokenFuture, Tokens};
@@ -69,6 +69,8 @@ pub enum Error {
     LoginNeeded(Box<LoginInfo>),
     /// The document has not been received from the server yet, so it can't be edited or copied
     NotReceived,
+    /// Only the server can remove the history of a document that it has
+    OnlyServer,
 }
 
 impl Display for Error {
@@ -86,6 +88,9 @@ impl Display for Error {
             Error::LoginNeeded(_) => write!(f, "you have to log in to use this server"),
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")
+            }
+            Error::OnlyServer => {
+                write!(f, "only the server can remove the history of this document")
             }
         }
     }

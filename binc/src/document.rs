@@ -529,10 +529,12 @@ impl Document {
     }
 
     /// The last transaction that is not undone, if the document isn't shared. Checkpoints, snapshots and transactions
-    /// without edits change nothing, so there is nothing to undo.
+    /// without edits change nothing, so there is nothing to undo. If the earlier history was removed (SP11), that isn't
+    /// undone either, because it would remove everything.
     fn next_to_undo(&self) -> Option<Range<usize>> {
         let mut end = self.journal.len();
-        while end > 0 {
+        let beginning = self.journal.beginning();
+        while end > beginning {
             if let Some(same) = self.same.get(&end) {
                 end = *same;
                 continue;

@@ -1,3 +1,4 @@
+use binc::compact::parse_age;
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
 use binc::error::Problem;
@@ -5,7 +6,7 @@ use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::repair::repair;
 use binc_login::Logins;
-use binc_repo::{DocHandle, DocumentUrl, Repo, View};
+use binc_repo::{DocHandle, DocumentUrl, Keep, Repo, View};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
@@ -14,7 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Create, view, check and copy binc documents.
 ///
@@ -66,6 +67,21 @@ enum Commands {
 
     /// Check a file for problems
     Validate { path: String },
+
+    /// Remove the old history of a file. It gets smaller, and what was removed from the document is really gone. The
+    /// document as it is now stays the same.
+    Compact {
+        path: String,
+        /// How much history to keep: 30d, 8w, 6m (months), 1y, or nothing. Changes of unknown age are kept, except with nothing
+        #[arg(long, required_unless_present = "keep_since", value_parser = age)]
+        keep: Option<u64>,
+        /// Keep what was changed since the last snapshot with this name
+        #[arg(long, value_name = "SNAPSHOT", conflicts_with = "keep")]
+        keep_since: Option<String>,
+        /// Don't ask
+        #[arg(long)]
+        yes: bool,
+    },
 
     /// Commands that the conformance suite runs, see conformance/README.md
     #[command(subcommand)]
@@ -154,6 +170,54 @@ fn list(repo: &Repo, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn age(text: &str) -> std::result::Result<u64, String> {
+    parse_age(text).ok_or("expected something like 30d, 8w, 6m, 1y, or nothing".to_string())
+}
+
+fn ask(question: &str) -> Result<bool> {
+    print!("{question} (y/n) ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
+}
+
+fn size(bytes: usize) -> String {
+    match bytes {
+        0..10_000 => format!("{bytes} bytes"),
+        10_000..10_000_000 => format!("{} kB", bytes / 1000),
+        _ => format!("{} MB", bytes / 1_000_000),
+    }
+}
+
+fn compact(repo: &Repo, path: &str, keep: Keep, yes: bool) -> Result<()> {
+    if is_address(path) {
+        return Err(format!("{}, see binc-server --help", binc_repo::Error::OnlyServer).into());
+    }
+    let doc = repo.open(path)?;
+    if !doc.can_save() {
+        let notice = doc.notice().map(|n| n.to_string()).unwrap_or_default();
+        return Err(format!("This file can't be replaced. {notice}").into());
+    }
+    let Some(result) = doc.compact(keep)? else {
+        println!("There is nothing to remove");
+        return Ok(());
+    };
+    println!(
+        "This removes {} of {} changes and versions from the history. The file has {} now, and will have {}.",
+        result.removed,
+        result.removed + result.kept,
+        size(result.old_size),
+        size(result.new_size)
+    );
+    if !yes && !ask("Nobody can undo this. Go on?")? {
+        return Err("Nothing was changed".into());
+    }
+    doc.save()?;
+    println!("Done");
+    Ok(())
+}
+
 fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()> {
     // Without the login from before, which may be the wrong one
     let mut url = DocumentUrl::parse(address)?;
@@ -167,14 +231,8 @@ fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()>
         "The server {}:{} wants you to log in at {}",
         url.host, url.port, info.issuer
     );
-    if !yes {
-        print!("Is this the right place? (y/n) ");
-        io::stdout().flush()?;
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer)?;
-        if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
-            return Err(binc_login::Error::Cancelled.into());
-        }
+    if !yes && !ask("Is this the right place?")? {
+        return Err(binc_login::Error::Cancelled.into());
     }
 
     // Ctrl+C ends the program
@@ -238,6 +296,29 @@ fn run() -> Result<()> {
         Commands::Logout { address } => {
             logins.log_out(&address)?;
             println!("Logged out");
+        }
+        Commands::Compact {
+            path,
+            keep,
+            keep_since,
+            yes,
+        } => {
+            let keep = match (keep, keep_since) {
+                (_, Some(name)) => {
+                    let snapshots = open(&repo, &path)?.snapshots();
+                    let snapshot = snapshots.iter().rfind(|s| s.info.message == name);
+                    let range = snapshot.and_then(|s| s.range.as_ref());
+                    let range =
+                        range.ok_or(format!("There is no snapshot with the name {name}"))?;
+                    Keep::After(range.end)
+                }
+                (Some(age), _) if age > 0 => {
+                    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+                    Keep::Since((now.as_millis() as u64).saturating_sub(age))
+                }
+                _ => Keep::Nothing,
+            };
+            compact(&repo, &path, keep, yes)?;
         }
         Commands::Validate { path } => validate(&path)?,
         Commands::Conformance(command) => conformance(command)?,

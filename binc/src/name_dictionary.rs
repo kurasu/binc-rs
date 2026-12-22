@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 /// Names of types, attributes or tags. Two ids never have the same name.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NameDictionary {
     // A map, since an id comes from the file and may be large
     names: BTreeMap<usize, String>,

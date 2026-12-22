@@ -717,6 +717,14 @@ impl Operation {
         Ok(bytes)
     }
 
+    /// Whether an encoded operation has bytes after the known fields
+    pub(crate) fn has_more_fields(mut bytes: &[u8]) -> bool {
+        let Ok((id, mut content)) = Self::split_frame(&mut bytes) else {
+            return false;
+        };
+        Self::read_fields(id, &mut content).is_ok() && !content.is_empty()
+    }
+
     /// Leaves the bytes after the known fields
     fn read_fields(operation: u64, r: &mut &[u8]) -> io::Result<Operation> {
         match operation {

@@ -134,6 +134,8 @@ pub enum Error {
     TooLarge,
     /// The document has operations that this version doesn't know, so it can't be edited safely
     ReadOnly,
+    /// The history can't be removed, for this reason (SP11)
+    CantCompact(&'static str),
 }
 
 impl Display for Error {
@@ -149,6 +151,7 @@ impl Display for Error {
                 f,
                 "the document was edited with a newer version and is read-only here"
             ),
+            Error::CantCompact(reason) => write!(f, "{reason}"),
         }
     }
 }

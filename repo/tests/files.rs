@@ -1,7 +1,7 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
-use binc_repo::{DocHandle, Error, Event, Location, Notice, Repo};
+use binc_repo::{DocHandle, Error, Event, Keep, Location, Notice, Repo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -394,4 +394,57 @@ fn failed_transactions_change_nothing() {
     doc.redo();
     assert_eq!(names(&doc), ["a", "b"]);
     assert_eq!(events.try_iter().count(), 3);
+}
+
+#[test]
+fn compact() {
+    let folder = Folder::new();
+    let path = folder.file("a.binc");
+    // The file is locked while the document is open
+    let stored = || Document::read(&mut fs::read(&path).unwrap().as_slice()).unwrap();
+    let stored_names = || -> Vec<String> {
+        let document = stored();
+        let children = document.nodes.root().children.iter();
+        let nodes = children.map(|id| document.nodes.get(*id).unwrap());
+        nodes.filter_map(|node| node.name.clone()).collect()
+    };
+    let doc = Repo::new().create();
+    let first = add(&doc, "first");
+    let info = TransactionInfo {
+        message: "v1".to_string(),
+        time: 1000,
+        ..Default::default()
+    };
+    doc.add_snapshot(info).unwrap();
+    doc.transact(|tx| tx.remove_node(first)).unwrap();
+    add(&doc, "second");
+    doc.save_as(&path).unwrap();
+
+    // Nothing is younger than that, so it is all gone except for what has no time
+    assert_eq!(doc.compact(Keep::Since(1000)).unwrap(), None);
+    let result = doc.compact(Keep::Since(2000)).unwrap().unwrap();
+    assert_eq!((result.removed, result.kept), (2, 2));
+    // The file is as it was until it is saved
+    assert_eq!(stored().journal.beginning(), 0);
+    doc.save().unwrap();
+    assert_eq!(stored_names(), ["second"]);
+    assert!(doc.snapshots().is_empty());
+    doc.undo();
+    doc.undo();
+    assert!(!doc.can_undo());
+    assert_eq!(names(&doc), ["first"]);
+    doc.redo();
+    doc.redo();
+
+    let range = doc.log(1)[0].range.clone().unwrap();
+    assert!(doc.compact(Keep::After(range.end)).unwrap().is_some());
+    assert_eq!(doc.compact(Keep::Nothing).unwrap(), None);
+    doc.save().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(5).any(|w| w == b"first"));
+    // The file is still the same document, and only what is new is added to it
+    add(&doc, "third");
+    doc.save().unwrap();
+    assert!(std::fs::read(&path).unwrap().starts_with(&bytes));
+    assert_eq!(stored_names(), ["second", "third"]);
 }

@@ -92,6 +92,14 @@ impl Elements<'_> {
 }
 
 impl Data {
+    /// For an array in which all elements are zero
+    pub(crate) fn zeros() -> Data {
+        Data {
+            compression: Compression::None,
+            bytes: Arc::new([]),
+        }
+    }
+
     /// Compress the elements of an array if that makes them smaller
     pub fn pack(array: &Array) -> Data {
         let raw = |bytes: Vec<u8>| Data {

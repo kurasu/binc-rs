@@ -5,11 +5,12 @@ use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::{AttributeValue, Image};
 use binc::comments::CommentId;
 use binc::document::Document;
+use binc::dump::dump_tree;
 use binc::error::Problem;
 use binc::journal::Journal;
 use binc::moved::Moved;
 use binc::node_id::NodeId;
-use binc::node_store::FIRST_ALIAS;
+use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
 use proptest::collection::vec;
@@ -519,6 +520,58 @@ proptest! {
         prop_assert_eq!(dump(&reloaded), dump(&doc));
         prop_assert_eq!(reloaded.hash(), doc.hash());
         prop_assert_eq!(save(&reloaded), bytes);
+    }
+
+    /// Removing the history before any revision changes nothing that can be seen after it
+    #[test]
+    fn compacted_documents_are_the_same(
+        edits in vec(edit(), 0..60),
+        at in any::<prop::sample::Index>(),
+    ) {
+        let mut doc = Document::default();
+        for edit in edits {
+            // Many files have no unused ids, which would make most edits of comments invalid
+            let edit = match edit {
+                Edit::Apply(o @ Operation::AddComment { .. }) => Edit::Apply(fit(o, &doc)),
+                edit => edit,
+            };
+            apply_edit(&mut doc, edit);
+        }
+        let revision = at.index(doc.revision() + 1);
+        let revision = match doc.journal.is_boundary(revision) {
+            true => revision,
+            false => doc.journal.previous_boundary(revision),
+        };
+        let Some(new) = doc.compact(revision).unwrap() else {
+            prop_assert_eq!(revision, 0);
+            return Ok(());
+        };
+        let new = Document::read(&mut save(&new).as_slice()).unwrap();
+        prop_assert!(new.compact(new.journal.beginning()).unwrap().is_none());
+
+        // Comments that are removed, or whose node is, may be gone
+        let visible = |nodes: &NodeStore| {
+            let nodes = nodes.clone();
+            let shown = |c: &&binc::comments::Comment| !c.is_removed && nodes.exists(c.node);
+            let comments: Vec<_> = nodes.comments().filter(shown).cloned().collect();
+            let next = nodes.next_node_id();
+            let tree = dump_tree(&nodes);
+            let tree: Vec<_> = tree.lines().filter(|l| !l.starts_with("comment ")).collect();
+            (tree.join("\n"), comments, next)
+        };
+        // Every state since then is still there
+        let states = |doc: &Document, start: usize| -> Vec<_> {
+            let transactions = doc.journal.transactions_from(start);
+            let is_checkpoint = |r: &std::ops::Range<usize>| {
+                matches!(doc.journal.operations()[r.start], Operation::Checkpoint { .. })
+            };
+            let ends = transactions.filter(|r| !is_checkpoint(r)).map(|r| r.end);
+            let ends = std::iter::once(start).chain(ends);
+            ends.map(|end| visible(&doc.nodes_at(end, None))).collect()
+        };
+        prop_assert_eq!(states(&doc, revision), states(&new, new.journal.beginning()));
+        let next = |doc: &Document| doc.clone().transact(|tx| tx.add_comment(NodeId::ROOT_NODE, None, 0, "", "")).unwrap();
+        prop_assert_eq!(next(&doc), next(&new));
     }
 
     /// A snapshot and everything before it stays in the file, and undo and redo still go through the same states as

@@ -72,6 +72,28 @@ pub enum Location {
     },
 }
 
+/// How much of the history stays, see `DocHandle::compact`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Everything since a time, in milliseconds since 1970
+    Since(u64),
+    /// Everything after a revision, such as the end of the range of a snapshot in `DocHandle::snapshots`
+    After(usize),
+    /// Only the document as it is now
+    Nothing,
+}
+
+/// What `DocHandle::compact` did
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed {
+    /// The number of transactions and snapshots that are gone, and of those that are left
+    pub removed: usize,
+    pub kept: usize,
+    /// The number of bytes in a file with the document, before and after
+    pub old_size: usize,
+    pub new_size: usize,
+}
+
 /// What was done with a document, see `DocHandle::history`
 #[derive(Debug, Clone, Default)]
 pub struct History {
@@ -362,6 +384,43 @@ impl DocHandle {
             Inner::Local(state) => lock(state).document.has_changed_since_snapshot(),
             Inner::Remote(remote) => remote.read(|s| s.replica().has_changed_since_snapshot()),
         }
+    }
+
+    /// Remove old history, so that the file gets smaller, and what was removed from the document is really gone. The
+    /// document as it is now stays the same. Returns `None` if there is nothing to remove.
+    ///
+    /// It can't be undone, not even with `undo`, so ask the user first. Nothing is stored before the next `save`,
+    /// which replaces the file. Not possible for a document on a server, which has to do this itself.
+    pub fn compact(&self, keep: Keep) -> Result<Option<Removed>, Error> {
+        let Inner::Local(state) = &self.inner else {
+            return Err(Error::OnlyServer);
+        };
+        let mut state = lock(state);
+        let old = &state.document;
+        let revision = match keep {
+            Keep::Since(time) => old.journal.revision_at(time),
+            Keep::After(revision) => revision,
+            Keep::Nothing => old.revision(),
+        };
+        let Some(new) = old.compact(revision)? else {
+            return Ok(None);
+        };
+        let count = |document: &Document, from| {
+            let entries = log(document, document.revision(), usize::MAX).into_iter();
+            entries
+                .filter(|e| e.range.as_ref().is_some_and(|r| r.start >= from))
+                .count()
+        };
+        let kept = count(&new, new.journal.beginning());
+        let removed = Removed {
+            removed: count(old, old.journal.beginning()) - kept,
+            kept,
+            old_size: old.journal.file_length(),
+            new_size: new.journal.file_length(),
+        };
+        state.document = Arc::new(new);
+        state.changed();
+        Ok(Some(removed))
     }
 
     pub fn can_undo(&self) -> bool {

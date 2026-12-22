@@ -61,6 +61,60 @@ fn files_and_servers() {
 }
 
 #[test]
+fn compact() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let folder = std::env::temp_dir().join(format!("binc-cli-compact-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("a.binc");
+    let doc = binc_repo::Repo::new().create();
+    for (name, time) in [("a", 1000), ("b", 2000)] {
+        let root = binc::node_id::NodeId::ROOT_NODE;
+        doc.transact(|tx| tx.set_name(root, name)).unwrap();
+        let message = name.to_string();
+        let info = binc::operation::TransactionInfo {
+            message,
+            time,
+            ..Default::default()
+        };
+        doc.add_snapshot(info).unwrap();
+    }
+    doc.save_as(&path).unwrap();
+    drop(doc);
+    let old = std::fs::read(&path).unwrap();
+    let run = |arguments: &[&str]| binc(&folder, arguments);
+
+    // Without an answer, or with another one
+    for answer in ["", "n\n"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_binc"));
+        let command = command.args(["compact", "a.binc", "--keep", "1y"]);
+        let command = command.current_dir(&folder).stdin(Stdio::piped());
+        let mut process = command.stdout(Stdio::null()).spawn().unwrap();
+        let mut input = process.stdin.take().unwrap();
+        input.write_all(answer.as_bytes()).unwrap();
+        drop(input);
+        assert!(!process.wait().unwrap().success());
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+    }
+    assert!(run(&["compact", "a.binc", "--yes"]).is_err());
+    assert!(run(&["compact", "a.binc", "--keep", "1", "--yes"]).is_err());
+    assert!(run(&["compact", "a.binc", "--keep-since", "c", "--yes"]).is_err());
+    let error = run(&["compact", "binc://localhost/a", "--keep", "1y"]).unwrap_err();
+    assert!(error.contains("only the server"), "{error}");
+
+    let text = run(&["compact", "a.binc", "--keep-since", "a", "--yes"]).unwrap();
+    assert!(text.contains("removes 2 of 4"), "{text}");
+    let text = run(&["compact", "a.binc", "--keep", "1y", "--yes"]).unwrap();
+    assert!(text.contains("removes 2 of 2"), "{text}");
+    let text = run(&["compact", "a.binc", "--keep", "nothing", "--yes"]).unwrap();
+    assert!(text.contains("nothing to remove"), "{text}");
+    assert_eq!(run(&["tree", "a.binc"]).unwrap(), "b\n");
+    run(&["validate", "a.binc"]).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn login() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;

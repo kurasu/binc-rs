@@ -330,6 +330,15 @@ impl Journal {
         unknown.max(self.snapshot_end())
     }
 
+    /// Whether there is any operation that this version doesn't know, or one with fields from a later version
+    pub(crate) fn has_unknown(&self) -> bool {
+        !self.unknown.is_empty()
+            || self
+                .raw
+                .values()
+                .any(|bytes| Operation::has_more_fields(bytes))
+    }
+
     /// The hash at a revision, which stands for everything before it (SP12)
     pub fn hash_at(&self, revision: usize) -> Hash {
         self.running_hash(revision).value()

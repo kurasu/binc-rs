@@ -38,13 +38,19 @@ impl Draft {
     }
 
     /// The arrays in which elements would have moved, if this is not going to happen. Later drafts may have the id
-    /// of an attribute with the same name instead of the alias.
-    fn note(&self, moved: &mut Moved, nodes: &NodeStore, aliases: &AliasMap) {
+    /// of an attribute with the same name instead of the alias, which only the view knows if an earlier draft
+    /// has defined it.
+    fn note(&self, moved: &mut Moved, nodes: &NodeStore, aliases: &AliasMap, view: &NodeStore) {
         let mut names = AliasMap::default();
         for operation in &self.operations {
             let mut operation = operation.clone();
             aliases.resolve_all(&mut operation);
             moved.note(&operation, usize::MAX);
+            for aliases in [view, nodes].iter().filter_map(|n| n.aliases.as_ref()) {
+                let mut operation = operation.clone();
+                aliases.map.resolve_all(&mut operation);
+                moved.note(&operation, usize::MAX);
+            }
             if let Some((kind, id, name)) = defined_name(&operation)
                 && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
             {
@@ -63,6 +69,7 @@ impl Draft {
         revision: usize,
         nodes: &NodeStore,
         aliases: &AliasMap,
+        view: &NodeStore,
     ) {
         if self.known.is_none() {
             // Those after it have been checked already, or were made without it
@@ -85,7 +92,7 @@ impl Draft {
             self.known = self.known.map(|known| known.max(revision));
         } else {
             self.known = None;
-            self.note(moved, nodes, aliases);
+            self.note(moved, nodes, aliases, view);
         }
     }
 
@@ -380,7 +387,12 @@ impl Replica {
         };
         if !is_right {
             // It is given up already, but until the view is updated, the user makes edits that rely on it
-            draft.note(&mut self.moved, &self.confirmed.nodes, &self.aliases);
+            draft.note(
+                &mut self.moved,
+                &self.confirmed.nodes,
+                &self.aliases,
+                &self.nodes,
+            );
         }
         self.drafts.push_back(draft);
         (id, reverse.filter(|_| is_right))
@@ -452,9 +464,9 @@ impl Replica {
         let mut given_up = vec![];
         for draft in &mut self.drafts {
             let was_known = draft.known.is_some();
-            draft.update_known(&mut moved, revision, nodes, &self.aliases);
+            draft.update_known(&mut moved, revision, nodes, &self.aliases, &self.nodes);
             if was_known && draft.known.is_none() {
-                draft.note(&mut self.moved, nodes, &self.aliases);
+                draft.note(&mut self.moved, nodes, &self.aliases, &self.nodes);
                 given_up.push(draft.clone());
             }
         }
@@ -475,7 +487,12 @@ impl Replica {
             given_up.push(draft.clone());
             for draft in &given_up {
                 // Until the view is updated, it still has them
-                draft.note(&mut self.moved, &self.confirmed.nodes, &self.aliases);
+                draft.note(
+                    &mut self.moved,
+                    &self.confirmed.nodes,
+                    &self.aliases,
+                    &self.nodes,
+                );
             }
             self.forget_steps(&given_up);
         }
@@ -499,12 +516,12 @@ impl Replica {
     ) -> Vec<Draft> {
         let mut moved = Moved::default();
         let nodes = nodes.unwrap_or(&self.confirmed.nodes);
-        draft.note(&mut moved, nodes, &self.aliases);
+        draft.note(&mut moved, nodes, &self.aliases, &self.nodes);
         let mut given_up = vec![];
         if !moved.is_empty() {
             for later in self.drafts.iter_mut().skip(from) {
                 let was_known = later.known.is_some();
-                later.update_known(&mut moved, 0, nodes, &self.aliases);
+                later.update_known(&mut moved, 0, nodes, &self.aliases, &self.nodes);
                 if was_known && later.known.is_none() {
                     given_up.push(later.clone());
                 }
@@ -518,7 +535,12 @@ impl Replica {
         let mut moved = Moved::default();
         for draft in given_up {
             self.undo.retain(|(id, _)| !draft.is(Some(*id)));
-            draft.note(&mut moved, &self.confirmed.nodes, &self.aliases);
+            draft.note(
+                &mut moved,
+                &self.confirmed.nodes,
+                &self.aliases,
+                &self.nodes,
+            );
         }
         forget_positions(self.redo.iter_mut().flatten(), &moved, |kind, id| {
             self.aliases.resolve(kind, id)
@@ -725,6 +747,7 @@ fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::array::Array;
     use crate::node_id::NodeId;
     use std::time::Instant;
 
@@ -767,5 +790,43 @@ mod tests {
         let last = replica.nodes().get(NodeId::new(COUNT)).unwrap();
         assert_eq!(last.get_name(), Some("a"));
         assert_eq!(replica.drafts().len(), COUNT);
+    }
+
+    /// Two drafts change the same array, one with the alias of the attribute and one with the id that somebody else
+    /// has given it since. The second relies on the first.
+    #[test]
+    fn a_given_up_draft_with_an_alias() {
+        let root = NodeId::ROOT_NODE;
+        let rows = |n: usize| Array::new(&[n], &vec![0u32; n]).unwrap();
+        let mut confirmed = Document::default();
+        let add = |tx: &mut Transaction| tx.add_node("", root).map(|_| ());
+        confirmed.transact(add).unwrap();
+        let mut replica = Replica::resume(Uuid::from_u128(1), confirmed.clone(), vec![]);
+        let mut others = |replica: &mut Replica, edit: &dyn Fn(&mut Transaction) -> _| {
+            let start = confirmed.num_operations();
+            confirmed.transact(edit).unwrap();
+            let journal = &confirmed.journal;
+            let mut bytes = vec![];
+            let range = start..journal.len();
+            journal.write_operations(range, &mut bytes).unwrap();
+            replica.receive(&bytes).unwrap();
+            replica.update_view();
+        };
+
+        let set = |tx: &mut Transaction| tx.set_attribute(root, "rows", rows(8));
+        replica.transact(set).unwrap();
+        let remove = |tx: &mut Transaction| {
+            tx.splice_array(root, "rows", 0, 1, 2, &rows(0))?;
+            tx.set_name(NodeId::new(1), "a")
+        };
+        replica.transact(remove).unwrap();
+        others(&mut replica, &|tx| tx.set_attribute(root, "rows", rows(8)));
+        let update = |tx: &mut Transaction| tx.update_array(root, "rows", &[5], &rows(1));
+        replica.transact(update).unwrap();
+        let known = |r: &Replica| r.drafts().map(|d| d.known.is_some()).collect::<Vec<_>>();
+        assert_eq!(known(&replica), [true, true, true]);
+
+        others(&mut replica, &|tx| tx.remove_node(NodeId::new(1)));
+        assert_eq!(known(&replica), [true, false, false]);
     }
 }

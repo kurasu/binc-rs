@@ -434,8 +434,8 @@ pub fn draw_places(frame: &mut Frame, area: Rect, items: &[Item], current: &Plac
         };
         draw_item(frame.buffer_mut(), line, &item, columns);
         if nearest.is_some() && shared(&item) == nearest {
-            let style = Style::new().add_modifier(Modifier::REVERSED);
-            frame.buffer_mut().set_style(line, style);
+            // Not like a selection, because the keys are for the folder
+            frame.buffer_mut().set_string(line.x, line.y, "▌", accent());
         }
     }
     inner

@@ -147,6 +147,18 @@ fn pictures() {
         // It isn't decoded again
         draw(&mut tree, &mut terminal);
         assert!(events.try_recv().is_err());
+        // Comments are not hidden by it
+        for i in 0..5 {
+            doc.transact(|tx| tx.add_comment(ROOT, None, 0, "bob", &format!("Remark {i}")))
+                .unwrap();
+        }
+        tree.update();
+        let text = draw(&mut tree, &mut terminal);
+        assert!(text.contains("Remark 0") && !text.contains("Remark 4"));
+        assert!(text.contains("more lines"), "{text}");
+        tree.scroll_details(100);
+        let text = draw(&mut tree, &mut terminal);
+        assert!(text.contains("Remark 4") && !text.contains("more lines"));
     }
 }
 

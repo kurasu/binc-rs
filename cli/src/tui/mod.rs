@@ -685,7 +685,7 @@ impl App {
         }
         for (i, part) in parts.iter().enumerate().skip(first) {
             if i > 0 {
-                spans.push(Span::styled(if i > first { " › " } else { "› " }, dim()));
+                spans.push(Span::styled(if i > first { " › " } else { "… › " }, dim()));
             }
             let style = match i + 1 == parts.len() {
                 true => Style::new().add_modifier(Modifier::BOLD),
@@ -807,13 +807,15 @@ impl App {
             ("Esc", "Back to the folder"),
             ("space", "Look inside, without opening"),
             ("/", "Search in a folder or a document"),
-            ("n  N", "Next and previous match in a document"),
-            ("p", "Servers and documents that were used last"),
+            ("n  N", "Next and previous match"),
+            ("p", "The places that were used last"),
             ("o", "Open a server, or a path"),
             ("x", "Forget one of the places"),
             ("r", "Read the folder again"),
             ("E  C", "Open and close all nodes"),
-            ("J K, Tab", "Scroll the details, or show them if small"),
+            ("J K", "Scroll the details"),
+            ("Tab", "Show the details in a narrow window"),
+            ("L", "Log in, if the server asks for it"),
             ("q", "Quit"),
         ];
         let mut lines: Vec<Line> = vec![];

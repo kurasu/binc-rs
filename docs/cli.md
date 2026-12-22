@@ -1,6 +1,6 @@
 # A new command line for binc
 
-Status: **accepted** by the owner on 2026-12-22. Step 0, the [trial](#the-trial), is built. The versions of libraries were looked up on that day.
+Status: **accepted** by the owner on 2026-12-22. Steps 0 to 2, the [trial](#the-trial) and [browsing](#browsing-as-it-is-built), are built. The versions of libraries were looked up on that day.
 
 ## Why
 
@@ -35,7 +35,7 @@ What goes with it:
 | `ratatui`, `crossterm` | 0.30, 0.29 | Drawing and keys |
 | `ratatui-image` | 12 (13 is not final) | Pictures, in terminals that can show them, such as Kitty, Ghostty, WezTerm and iTerm2. Others get coloured blocks. |
 | `ratatui-textarea` | 0.9 | Editing text |
-| `nucleo-matcher` | 0.3 | Fuzzy search, as in the Helix editor. MPL-2.0, which is fine for a library that we don't change. |
+| `nucleo-matcher` | 0.3 | Fuzzy search, as in the Helix editor. **Not used:** words are easier to predict, and need no library. |
 | `tachyonfx` | 0.25 | Short effects, such as a glow on what others have just changed |
 | `clap`, `clap_complete` | 4.6 | Commands, and completion that knows documents on the server |
 | `indicatif` | 0.18 | Progress of uploads and downloads |
@@ -200,9 +200,26 @@ What we learned:
 - The program was looked at in an emulated terminal, where pictures are coloured blocks. **Real pictures, in Kitty, Ghostty, WezTerm or iTerm2, were not
   tried yet.**
 
-Missing until step 2: places that were used last, logging in from inside the program, search, and the details of SP15.
+### Browsing, as it is built
 
-SP15 can be built before or during step 2. If you would rather have scripts first, step 4 can come before step 2.
+- **Places:** `binc` alone starts with the servers and documents that were used last, and the servers with a login. `p` goes there from
+  anywhere, and `o` opens an address. A window with at least 108 columns always has them on the left. They are in a file `recent` in the folder
+  for settings of the user, with one address in each line.
+- **Folders** have the type, size and age of documents. Files that are no documents are dimmed, and never received. Documents on a server with up to 1 MB
+  are shown without asking.
+- **Login:** a dialog shows the server and the provider, and asks. It uses the browser, or a code if the program runs over SSH. Both are always
+  offered. Then it goes on with what somebody wanted to open.
+- **Search:** `/` filters a folder while typing. In a document it looks in names, types, tags, texts, numbers and comments, and goes to the first match.
+  All words have to occur, in any order. It doesn't look inside of the documents of a folder, because all of them would have to be received.
+- **Comments** are below the attributes. They can't be written before step 3.
+
+Searching in a tree with 101,001 nodes takes 10 ms for each key, at worst 12 ms, with drawing.
+
+Known limits:
+- At the start, the program asks the terminal whether it can show pictures. What is typed in that moment, usually some milliseconds, is lost.
+- Servers from logins of older versions are only listed after the login is renewed, because the password store can't list them.
+
+If you would rather have scripts next, step 4 can come before step 3.
 
 **Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
 The first frame should appear in less than 100 ms, before any answer from a server.

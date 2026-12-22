@@ -738,16 +738,24 @@ impl Tree {
         let title = short(&title, area.width.saturating_sub(6).into());
         let block = panel(&title);
         let inner = block.inner(area).inner(Margin::new(1, 0));
-        frame.render_widget(block, area);
 
         let (lines, image) = details(view, node, inner.width.into());
         let count = lines.len().min(u16::MAX.into()) as u16;
-        // A picture gets what is left, but at least half
+        // A picture gets what is left, but at least a third
         let text_height = match image {
-            Some(_) => count.min(inner.height / 2),
+            Some(_) => count.min(inner.height - (inner.height / 3).max(8).min(inner.height / 2)),
             None => inner.height,
         };
         self.details_top = self.details_top.min(count.saturating_sub(text_height));
+        let hidden = count.saturating_sub(text_height) - self.details_top;
+        let block = match hidden {
+            0 => block,
+            _ => {
+                let text = Line::styled(format!(" J: {hidden} more lines "), accent());
+                block.title_bottom(text.right_aligned())
+            }
+        };
+        frame.render_widget(block, area);
         let [text_area, below] =
             Layout::vertical([Constraint::Length(text_height), Constraint::Fill(1)]).areas(inner);
         let text = Paragraph::new(lines).scroll((self.details_top, 0));

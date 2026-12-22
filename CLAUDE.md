@@ -15,6 +15,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`, for files and for documents on a server. |
 | `binc-login` | `login/` | Logging in with OpenID Connect, for programs and web pages. |
 | `fake-provider` | `fake-provider/` | A provider for OpenID Connect, for tests and for trying logins by hand. |
+| `binc-view` | `view/` | What the explorer and the terminal both show, without drawing: rows of the tree, changes in words, values, search. |
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
@@ -62,6 +63,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   it next to the index, which others may have made wrong.
 - `transaction.rs` — `Transaction`, the editing API: types, attributes and tags by name, defined on demand.
 - `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
+- `summary.rs` — `Summary`: the type and id of a document, read without the rest of the file, for lists (SP15). `Summaries` remembers them.
 - `dump.rs` — the text dumps defined in `conformance/README.md`.
 - `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid.
 - `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
@@ -92,7 +94,7 @@ Java implementation — avoid unless asked.
 
 Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
-server's files are behind the `Storage` trait. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
+server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
 clients that send it themselves, and is never stored. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
@@ -112,7 +114,8 @@ snapshot for reading; an edit copies the document while there is one, so drop vi
 this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
-`remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `cache.rs`
+`remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
+server, which stays open. `list_with` returns the details, also for local folders. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
 twice after a crash.
 
@@ -146,6 +149,7 @@ on this computer, and refuses web pages from elsewhere. `login.rs` checks the to
 
 Changes are written by `Storage::append` and only safe after `Storage::sync`. The engine thread handles everything that has arrived, and then calls
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
+Lists are made by other threads, at most 8 at a time, because large folders take long. Beyond that, the engine makes them itself.
 `Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
@@ -171,7 +175,8 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 
 Without a command, `binc <place>` is a full-screen program (Ratatui), in `tui/`. `mod.rs` has the loop: everything is an `Event` in one channel, which changes
 `App`, and drawing only reads it. Nothing there may wait for files or servers. `folder.rs` and `tree.rs` are the screens, `place.rs` is a folder or
-document here or on a server. Views are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
+document here or on a server, or `Home`, the list of `recent.rs` with what was used last. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
+`BINC_LOGIN_DIR` to a temporary folder. Views are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
 
 ```bash
 cargo run --release -p binc-cli -- binc://localhost
@@ -237,7 +242,7 @@ After changing a decoder, fuzz it (targets `journal` and `sync`; needs nightly a
 cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
 ```
 
-`binc`, `binc-protocol`, `binc-repo` and `binc-login` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
+`binc`, `binc-protocol`, `binc-repo`, `binc-login` and `binc-view` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
 them without `cfg(not(target_arch = "wasm32"))`. Tests only run natively, so after a change to `repo/src/remote.rs` or
 `transport_web.rs`, try the web client (`trunk serve` in `../binc-leptos`) with a `binc-server` that is stopped and
 started again:
@@ -253,7 +258,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which step 0 is built. SP15 is accepted, but not built. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which steps 0 to 2 are built. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

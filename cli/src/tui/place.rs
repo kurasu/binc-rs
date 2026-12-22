@@ -163,6 +163,11 @@ impl Place {
 
     /// The last part of the path, or the server
     pub fn name(&self) -> String {
+        if let Place::Local(path) = self
+            && let Some(name) = path.file_name()
+        {
+            return name.to_string_lossy().into_owned();
+        }
         self.parts().pop().unwrap_or_default()
     }
 
@@ -171,8 +176,13 @@ impl Place {
         match self {
             Place::Home => vec!["Places".to_string()],
             Place::Local(path) => {
-                let parts = path.iter().map(|p| p.to_string_lossy().into_owned());
-                let parts: Vec<_> = parts.filter(|p| p != "/").collect();
+                let home = dirs::home_dir();
+                let in_home = home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned()));
+                let start = in_home.is_some().then(|| "~".to_string());
+                let path = in_home.as_ref().unwrap_or(path);
+                let names = path.iter().map(|p| p.to_string_lossy().into_owned());
+                let names = names.filter(|p| p != "/");
+                let parts: Vec<_> = start.into_iter().chain(names).collect();
                 match parts.is_empty() {
                     true => vec!["/".to_string()],
                     false => parts,
@@ -268,7 +278,11 @@ impl Sources {
             (dirs::home_dir(), "your home folder"),
         ];
         for (path, text) in folders {
-            if let Some(path) = path {
+            let is_new = |path: &PathBuf| {
+                let place = Place::Local(path.clone());
+                !items.iter().any(|i| i.target.as_ref() == Some(&place))
+            };
+            if let Some(path) = path.filter(is_new) {
                 items.push(Item::shortcut(Place::Local(path), true, text));
             }
         }
@@ -317,6 +331,10 @@ mod tests {
         assert!(!place.join("b").is_folder(&sources).unwrap());
         assert!(place.join("c").is_folder(&sources).is_err());
         assert_eq!(Place::Local("/".into()).parts(), ["/"]);
+        let home = Place::Local(dirs::home_dir().unwrap());
+        assert_eq!(home.join("a").parts(), ["~", "a"]);
+        assert_eq!(home.parts(), ["~"]);
+        assert_ne!(home.name(), "~");
         assert_eq!(Place::Local("/".into()).parent(), Some(Place::Home));
         std::fs::remove_dir_all(folder).unwrap();
     }

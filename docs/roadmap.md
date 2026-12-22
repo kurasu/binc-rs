@@ -280,23 +280,15 @@ points at a position in a list, and undo stops at them if there is a snapshot af
 - Old comments (operation 49) don't matter, because no files with them are in use. The new operations replace 49, which isn't read any more then, and nothing is
   converted. Its id can be used again. Until then, the code stays as it is.
 
-**To be decided by the spec owner, in the proposal**
-
-| Question | Suggested | Why |
-|---|---|---|
-| What can a comment be attached to? | A node, and optionally one of its attributes | A range of a text or an array moves when others edit. It needs a design of its own, and can be a field that is added later (SP3). |
-| Where are the author and the time? | In the comment | The transaction has both, but compaction removes it. The server has to set the author for people who have logged in, as it does for transactions. |
-| Can the text be changed? | Yes, with an operation that sets it | Removing and adding a comment again would lose its id, and with it the answers. |
-| Can a discussion be marked as resolved? | Yes, on its first comment | Otherwise people remove comments to tidy up, and lose them. |
-| What happens to comments when their node is removed? | They go with it, and undo brings them back with the same ids | The same as for attributes and tags. |
+**To be decided by the spec owner:** the seven questions in the draft, [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 
 **Work, in this order**
-1. The proposal, with test vectors.
-2. Library: operation 49 goes, comments by id in `NodeStore`, validation, `Transaction` methods, steps for undo, and differences for the history.
+1. The proposal. **Draft written on 2026-12-22.**
+2. Library: operation 49 goes, comments by id next to the nodes, undo that never removes unknown operations, validation, `Transaction` methods, steps for undo, and differences for the history.
 3. Protocol: aliases for the ids of new comments, the author set by the server, and comments in the simulator.
 4. Conformance suite: comments in the `.tree` format, test files, exchanges, and both Python readers.
 5. `binc-repo` and the explorer: a list of the comments on the selected node, with answers and resolving, and a mark in the tree on nodes that have some.
-6. Compaction: the state that it writes includes comments. [SP11](spec-proposals/sp11-compaction.md) doesn't mention them yet.
+6. Compaction: the state that it writes includes comments. SP14 has what changes in [SP11](spec-proposals/sp11-compaction.md).
 
 **Not part of it**
 - Letting somebody comment but not edit. The server has no permissions of that kind yet, only who may log in.
@@ -360,7 +352,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, comments
   and unsigned 24-bit integers are only read. Signed ones are in SP10.
-- **Comments.** The questions are in [section 8](#comments).
+- **Comments.** The seven questions in [SP14](spec-proposals/sp14-comments.md#to-be-decided).
 - **Richer data** and **compaction,** for [binc v2](spec-proposals/binc-v2.md): the decisions in SP11.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.

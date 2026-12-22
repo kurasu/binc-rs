@@ -72,7 +72,8 @@ and 51 for `Remove Comment`. binc-rs would stop reading 49, because no files wit
 1. **`Remove Attribute` with id 10.** Accepted.
 2. **Tags as a set.** Accepted.
 3. **Comments with ids.** Accepted, for when comments themselves are proposed. The spec owner decided on 2026-12-22 that they
-   belong to the format, as operations of their own. The [roadmap](../roadmap.md#comments) has the plan and the open questions.
+   belong to the format, as operations of their own. The [roadmap](../roadmap.md#comments) has the plan, and
+   [SP14](sp14-comments.md) is the draft. It suggests other ids, and an operation that marks a comment as removed.
 
 ## Alternative considered
 

@@ -51,6 +51,10 @@ the file, where the document hash starts again, instead of the chain of SP4. The
 [SP13](sp13-snapshots.md), snapshots, which mark versions of a document, such as when it was saved. SP1 had replaced them with transactions without
 edits, which was corrected.
 
+## Round 6
+
+Draft, to be decided by the spec owner: [SP14](sp14-comments.md), comments.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

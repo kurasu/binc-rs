@@ -1,6 +1,7 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23, for the spec owner to decide. Nothing in it is accepted or built. The [questions](#to-decide) are at the end.
+Status: **draft** of 2026-12-23, for the spec owner to decide. Decided so far: the names, and that times are numbers with an attribute type of their own, for which there is a
+proposal, [SP16](spec-proposals/sp16-times.md). Nothing is built. The [questions](#to-decide) are at the end.
 
 ## The idea
 
@@ -15,7 +16,7 @@ format        nodes, types, attributes, tags, history
 
 Conventions only use the format. The format and the protocols never refer to them, so generic tools and servers need no change, and show such data as any other.
 
-A document for planning a party, with all three kinds, as `binc tree` prints it (without the ids of the nodes):
+A document for planning a party, with all three kinds, as `binc tree` would print it (without the ids of the nodes). The times are numbers in the file:
 
 ```
 People
@@ -108,13 +109,14 @@ A link is a node of type `binc.link`, in the node that links:
 
 Who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time.
 
-**Times** are of two kinds:
+**Times** are used for two purposes:
 
-- **What somebody has planned** is a string with the time on the clock there: `2027-03-20` for a whole day, `2027-01-11T18:00:00[Europe/Berlin]` with a time zone, or without one for the same time
-  everywhere. It isn't stored in UTC, because it would be wrong once a country changes its rules.
-- **What has happened** is a u64 in milliseconds since 1970, as in the rest of binc.
+- **What somebody has planned** is a day, or the time on the clock there with the name of its time zone. Without a zone, it is the same time everywhere. It isn't stored in UTC, because it
+  would be wrong once a country changes its rules.
+- **What has happened** is a moment, which is the same everywhere.
 
-The brackets are those of [RFC 9557](https://www.rfc-editor.org/rfc/rfc9557.html), without the offset, which would be the same mistake as UTC. Splitting at the bracket is enough to read it.
+All are numbers, in the attribute type for times of [SP16](spec-proposals/sp16-times.md), which says which kind of time it is. It also has lengths. This page shows them as the text
+that tools show, such as `2027-01-11T18:00:00[Europe/Berlin]`, and that text is never in a file.
 
 ## The first three
 
@@ -126,7 +128,7 @@ The meaning comes from iCalendar and vCard, because everybody has data in those.
 | Field | Value | iCalendar |
 |---|---|---|
 | `status` | Missing or `needs-action`: open. `in-process`, `completed`, `cancelled`. | `STATUS` |
-| `completed` | u64: when. Only counts if the status is `completed`. | `COMPLETED` |
+| `completed` | A moment. Only counts if the status is `completed`. | `COMPLETED` |
 | `due`, `start` | A planned time | `DUE`, `DTSTART` |
 | Links | `assignee` | `ATTENDEE` |
 | Nodes of type `binc.task` in it | Smaller tasks, to any depth | `RELATED-TO` |
@@ -139,12 +141,12 @@ iCalendar.
 | Field | Value | iCalendar |
 |---|---|---|
 | `start` | A planned time. The only field that has to be there. | `DTSTART` |
-| `duration` | `PT1H30M`, or `P2D` for whole days. It isn't the end, so that moving an event changes one value. | `DURATION` |
+| `duration` | A length, such as `PT1H30M`, or in days, such as `P2D`, if `start` is a day. It isn't the end, so that moving an event changes one value. | `DURATION` |
 | `status` | Missing: `confirmed`. `tentative`, `cancelled`. | `STATUS` |
 | `location` | String | `LOCATION` |
-| `repeat` | A rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO`. Most languages have a library for it. | `RRULE` |
+| `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO`. Most languages have a library for it. It is text because it is a rule and not a time. If it has an end (`UNTIL`), that is a date inside of the text. | `RRULE` |
 | Links | `participant`, with `reply`: missing, `accepted`, `declined` or `tentative` | `ATTENDEE`, `PARTSTAT` |
-| Nodes of type `binc.event.change` | One time of a repeated event that is different: `of` is when it would have been, and the other fields are what changes. `cancelled` takes it out. | `RECURRENCE-ID`, `EXDATE` |
+| Nodes of type `binc.event.change` | One time of a repeated event that is different: `of` is when it would have been, a time of the same kind as `start`, and the other fields are what changes. `cancelled` takes it out. | `RECURRENCE-ID`, `EXDATE` |
 
 If the start of a repeated event changes, `of` has to change with it, by the program that does it. iCalendar has the same problem.
 
@@ -152,7 +154,8 @@ If the start of a repeated event changes, `of` has to change with it, by the pro
 
 | Field | Value | vCard |
 |---|---|---|
-| `organization`, `birthday` | String. A birthday without a year is `--05-01`. | `ORG`, `BDAY` |
+| `organization` | String | `ORG` |
+| `birthday` | A day, or a day in every year if the year isn't known | `BDAY` |
 | `photo` | Image, [in the document](spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `PHOTO` |
 | Nodes of type `binc.contact` | `kind`: `email`, `phone`, `address` or `url`. `value`, and `label`, such as `work`. | `EMAIL`, `TEL`, `ADR`, `URL` |
 
@@ -183,7 +186,7 @@ One page for each convention, with its own number of changes. They don't belong 
 
 ## What was tried
 
-On 2026-12-23, with the commands of `binc` and a small program that isn't part of the repository:
+On 2026-12-23, with the commands of `binc` and a small program that isn't part of the repository. Planned times were still text then:
 
 - **A document as above,** with two tasks, two events and a person, was turned into iCalendar and vCard and back. All fields were the same, also the changed and cancelled time of a repeated event, the smaller
   task and the color of another application. Links and unknown attributes needed fields of our own (`X-`). Only that program read the files, **no real calendar was tried**, and an export for those also has to describe the time zones.
@@ -200,11 +203,11 @@ knows tasks could then show and finish what is in a note. Documents from before 
 
 | # | Question | Suggested |
 |---|---|---|
-| 1 | How do names stay unique? | Dots: `binc.` for ours, a domain in reverse for others, and nothing for private ones. URIs as in SP7 would also work, but are long to type and look as if they could be opened. |
+| 1 | How do names stay unique? | **Decided on 2026-12-23.** Dots: `binc.` for ours, a domain in reverse for others, and nothing for private ones. URIs as in SP7 would also work, but are long to type and look as if they could be opened. |
 | 2 | May an application edit what it knows in the documents of others? | Yes, as described, which changes SP7 |
 | 3 | How do links work? | `uid`, and nodes of type `binc.link` with the name as a fallback |
 | 4 | Versions? | None: conventions only grow, and get a new type otherwise |
 | 5 | Is `done` a tag or an attribute? | An attribute. Tags belong to people. |
-| 6 | Times as text with the time zone, or as numbers? | Text for what is planned, numbers for what has happened |
+| 6 | Times as text with the time zone, or as numbers? | **Decided on 2026-12-23:** numbers, with an attribute type of their own. The details are in [SP16](spec-proposals/sp16-times.md#to-decide). |
 | 7 | Are these fields right for tasks, events and people? | As few as possible at first |
 | 8 | Which comes first? | Tasks and people, in `binc-todo`, with somebody assigned to a task. Events after that, because repeating is most of the work. |

@@ -118,7 +118,7 @@ presence do not.
 
 ### Conventions for data
 
-**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), and nothing is decided yet.** A layer above the format, next to the protocols: how
+**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), of which the names are decided, and that times are numbers with a type of their own ([SP16](spec-proposals/sp16-times.md)).** A layer above the format, next to the protocols: how
 certain kinds of data are usually stored, such as calendar entries, tasks and people. Conventions are shared between applications:
 - Several calendar applications work with the same data.
 - One application uses several kinds, so a planning application reads and writes the entries and people of the others.
@@ -129,8 +129,8 @@ What helps already: types and attributes have names, `binc.type` ([SP7](spec-pro
 and applications that change only what they know leave the rest as it is.
 
 What has to be decided, for which the draft has suggestions:
-- **Names.** Those of types and attributes are free text, so two conventions could use `task` for different things. They need a common way to
-  be unique, such as a prefix that the document explains, or a URI.
+- **Names.** Those of types and attributes are free text, so two conventions could use `task` for different things. **Decided:** `binc.` for
+  the spec owner's, a domain in reverse for those of others, and no dot for what is private to an application.
 - **The kind of a node, not only of a document.** SP7 has one type for each document, and says that applications shouldn't edit those of
   others. A document with tasks and people needs a rule for its parts.
 - **References** to a node in another document, so that a task can name a person. They could consist of `binc.id` and the id of the node.

@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod files;
 pub mod login;
+pub mod moving;
 pub mod read;
 pub mod sources;
 pub mod transfer;

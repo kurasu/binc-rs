@@ -2,7 +2,7 @@
 //! through many directories doesn't connect and log in every time.
 
 use crate::Error;
-use crate::remote::{Session, no_connection, refused};
+use crate::remote::{Session, no_connection, refused_at};
 use crate::tokens::Access;
 use binc_protocol::client;
 use binc_protocol::message::{Details, Entry};
@@ -93,7 +93,7 @@ async fn run(server: DocumentUrl, access: Access, mut jobs: UnboundedReceiver<Jo
                 continue;
             }
         };
-        let (error, was_answered) = follow(&mut session, &mut waiting, &mut jobs).await;
+        let (error, was_answered) = follow(&server, &mut session, &mut waiting, &mut jobs).await;
         match error {
             None => session.writer.close().await,
             // It may only have been too old, such as after the server was restarted. So they are tried again, but
@@ -119,6 +119,7 @@ fn fail(waiting: &mut VecDeque<Job>, jobs: &mut UnboundedReceiver<Job>, error: E
 
 /// Answer until the connection is lost, or not needed any more. Also returns whether anything was answered.
 async fn follow(
+    server: &DocumentUrl,
     session: &mut Session,
     waiting: &mut VecDeque<Job>,
     jobs: &mut UnboundedReceiver<Job>,
@@ -145,7 +146,7 @@ async fn follow(
             let is_same = |job: &Job| job.path == path && job.details == details;
             if let Some(job) = waiting.iter().position(is_same) {
                 let job = waiting.remove(job).expect("it was just found");
-                let result = result.map_err(refused);
+                let result = result.map_err(|e| refused_at(server, e));
                 let _ = job.reply.send(result);
                 was_answered = true;
             }

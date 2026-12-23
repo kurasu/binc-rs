@@ -430,6 +430,64 @@ fn a_script_with_a_server() {
 }
 
 #[test]
+fn moving_and_deleting() {
+    let s = Script::new("moving");
+    let (_server, url) = s.server();
+    let url = url.replace("/recipes.binc", "");
+    let at = |path: &str| format!("{url}/{path}");
+    let line = |ran: Ran| ran.text().trim_end().to_string();
+    s.run(&["new", &at("team/plan.binc")]).text();
+    s.run(&["new", &at("team/people.binc")]).text();
+    s.run(&["add", &at("team/people.binc"), "--name", "Walter Sobchak"])
+        .text();
+    let sources = ["source", &at("team/plan.binc"), &at("team/people.binc")];
+    s.run(&sources).text();
+
+    // The sources of the document are still found
+    let new = line(s.run(&["rename", &at("team/plan.binc"), "/old/"]));
+    assert_eq!(new, at("old/plan.binc"));
+    let source = &s.run(&["source", &new, "--json"]).json()[0];
+    assert_eq!(source["address"], "../team/people.binc");
+    // And the document by its old address
+    let named = "who:reference=people#/Walter Sobchak";
+    s.run(&["set", &at("team/plan.binc"), named]).text();
+    let ran = s.run(&["move", &at("team/plan.binc"), "x.binc"]);
+    assert!(ran.error.contains("old/plan.binc"), "{}", ran.error);
+    assert_eq!(ran.failed().0, 3);
+
+    let ran = s.run(&["rename", &at("old/plan.binc"), "/team/people.binc"]);
+    assert_eq!(ran.failed().0, 6);
+    assert_eq!(s.run(&["rename", "a.binc", "b.binc"]).failed().0, 2);
+    assert_eq!(s.run(&["delete", &at("nothing")]).failed().0, 3);
+    assert_eq!(s.run(&["delete", &url]).failed().0, 2);
+
+    s.run(&["delete", &at("team"), &at("old/plan.binc")]);
+    // The folder of a single document stays
+    assert_eq!(s.run(&["ls", &url]).text(), "old/\n");
+    let trash = s.run(&["trash", &url, "--json"]).json();
+    let mut old: Vec<_> = trash.iter().map(|t| t["old_address"].clone()).collect();
+    old.sort_by_key(ToString::to_string);
+    assert_eq!(old, [at("old/plan.binc"), at("team/people.binc")]);
+    assert!(s.run(&["trash", &url]).text().contains("old/plan.binc"));
+    let there = trash[0]["address"].as_str().unwrap();
+    s.run(&["add", there, "--name", "in the trash"]).text();
+
+    let restored = line(s.run(&["restore", &at("old/plan.binc")]));
+    assert_eq!(restored, at("old/plan.binc"));
+    let restored = line(s.run(&["restore", &at("team"), "/group"]));
+    assert_eq!(restored, at("group"));
+    s.run(&["tree", &at("group/people.binc")]).text();
+    assert_eq!(s.run(&["restore", &at("team")]).failed().0, 3);
+
+    // What is gone for good needs a yes
+    s.run(&["delete", &at("group")]);
+    assert_eq!(s.run(&["delete", &at(".trash")]).failed().0, 2);
+    s.run(&["delete", &at(".trash"), "--yes"]);
+    assert_eq!(s.run(&["trash", &url]).text(), "");
+    assert_eq!(s.run(&["tree", &at("group/people.binc")]).failed().0, 3);
+}
+
+#[test]
 fn watching() {
     let s = Script::new("watch");
     let (_server, url) = s.server();

@@ -166,6 +166,44 @@ enum Commands {
         to: String,
     },
 
+    /// Give a document or a folder on a server another name or place there, and print its new address
+    ///
+    /// Everybody who has it open keeps it open, and the old address leads to the new one. Nothing is ever replaced.
+    #[command(visible_alias = "move")]
+    Rename {
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        from: String,
+        /// An address, or a path that begins at the same folder, or with a slash at the top one. With a slash at the end,
+        /// it keeps its name.
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        to: String,
+    },
+
+    /// Put documents or folders of a server into the trash there. What is in the trash already is removed for good.
+    ///
+    /// Documents in the trash can still be opened and changed, so nobody loses anything. binc://host/.trash empties it.
+    Delete {
+        #[arg(required = true, add = ArgValueCompleter::new(completion::places))]
+        addresses: Vec<String>,
+        /// Don't ask before something is removed for good
+        #[arg(long)]
+        yes: bool,
+    },
+
+    /// Put something back that was deleted on a server, and print its address
+    Restore {
+        /// Its address in the trash, or the one that it had before
+        address: String,
+        /// Put it there instead of the old place. The same as for rename.
+        to: Option<String>,
+    },
+
+    /// List what is in the trash of a server. The newest is the first one.
+    Trash {
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        server: String,
+    },
+
     /// Add a node in this one, and print its id
     Add {
         #[arg(value_name = "DOCUMENT[#PARENT]", add = ArgValueCompleter::new(completion::nodes))]
@@ -515,6 +553,10 @@ fn run(context: &Context, command: Commands) -> Result<()> {
         } => context.cat(&node, attribute.as_deref(), at.at.as_deref()),
         Commands::New { document, kind } => context.create(&document, kind.as_deref()),
         Commands::Cp { from, to } => context.copy(&from, &to),
+        Commands::Rename { from, to } => context.rename(&from, &to),
+        Commands::Delete { addresses, yes } => context.delete(&addresses, yes),
+        Commands::Restore { address, to } => context.restore(&address, to.as_deref()),
+        Commands::Trash { server } => context.trash(&server),
         Commands::Add {
             parent,
             fields,

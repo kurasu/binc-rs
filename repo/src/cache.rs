@@ -165,6 +165,14 @@ pub(crate) struct Stored {
 }
 
 impl Cache {
+    /// Whether anything is stored for a document
+    pub fn exists(folder: &Path, url: &str) -> bool {
+        let path = folder.join(Cache::name(url));
+        ["pending", "binc"]
+            .iter()
+            .any(|extension| path.with_extension(extension).exists())
+    }
+
     /// Open the files for a document. Fails with `ResourceBusy` if another program has it open.
     pub fn open(folder: &Path, url: &str) -> io::Result<Stored> {
         fs::create_dir_all(folder)?;
@@ -217,11 +225,14 @@ impl Cache {
         })
     }
 
+    fn name(url: &str) -> String {
+        let name = Sha256::digest(url);
+        name[..16].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// The files for an address, without an extension
     fn lock(folder: &Path, url: &str) -> io::Result<(PathBuf, File)> {
-        let name = Sha256::digest(url);
-        let name: String = name[..16].iter().map(|b| format!("{b:02x}")).collect();
-        let path = folder.join(name);
+        let path = folder.join(Cache::name(url));
         let file = File::create(path.with_extension("lock"))?;
         lock(&file).map_err(|_| io::Error::from(io::ErrorKind::ResourceBusy))?;
         Ok((path, file))

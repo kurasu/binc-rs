@@ -65,7 +65,8 @@ enum Connection {
 }
 
 pub(crate) struct State {
-    server: DocumentUrl,
+    /// The same as in `Shared`
+    url: Arc<Mutex<DocumentUrl>>,
     pub client: Client,
     pub id: DocumentId,
     connection: Connection,
@@ -87,11 +88,7 @@ impl State {
 
     /// Where the document is now
     pub fn url(&self) -> DocumentUrl {
-        let path = self.client.path(self.id);
-        DocumentUrl {
-            path: path.unwrap_or_default().to_string(),
-            ..self.server.clone()
-        }
+        lock(&self.url).clone()
     }
 
     /// Whether the document was on the server, but isn't any more
@@ -167,7 +164,12 @@ impl State {
                 client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error),
-                client::Event::Moved(_) => self.subscribers.send(&Event::Moved),
+                client::Event::Moved(id) => {
+                    if let Some(path) = self.client.path(id) {
+                        lock(&self.url).path = path.to_string();
+                    }
+                    self.subscribers.send(&Event::Moved);
+                }
                 _ => {}
             }
         }
@@ -177,6 +179,8 @@ impl State {
 struct Shared {
     /// The address of the server, without a document
     server: DocumentUrl,
+    /// Where the document is now. This has its own lock, because it is needed while somebody edits, to open a source.
+    url: Arc<Mutex<DocumentUrl>>,
     state: Mutex<State>,
     /// Something may have to be sent, or tried again
     wake: Notify,
@@ -222,8 +226,9 @@ impl Remote {
         }
         let id = client.open_replica(&url.path, replica);
         let server = url.server();
+        let url = Arc::new(Mutex::new(url));
         let state = State {
-            server: server.clone(),
+            url: url.clone(),
             client,
             id,
             connection: Connection::Trying,
@@ -236,6 +241,7 @@ impl Remote {
         };
         let shared = Arc::new(Shared {
             server,
+            url,
             state: Mutex::new(state),
             wake: Notify::new(),
             stop: Notify::new(),
@@ -274,7 +280,7 @@ impl Remote {
     }
 
     pub fn url(&self) -> DocumentUrl {
-        self.read(State::url)
+        lock(&self.shared.url).clone()
     }
 
     /// Look for the document at another path, because it was put there
@@ -734,7 +740,7 @@ pub(crate) fn no_connection(e: impl ToString) -> Error {
 }
 
 /// The same for a request about something at this address
-fn refused_at(url: &DocumentUrl, mut e: RemoteError) -> Error {
+pub(crate) fn refused_at(url: &DocumentUrl, mut e: RemoteError) -> Error {
     match e.moved.take() {
         Some(path) => {
             let url = DocumentUrl {
@@ -742,9 +748,6 @@ fn refused_at(url: &DocumentUrl, mut e: RemoteError) -> Error {
                 ..url.clone()
             };
             Error::Moved(url.to_string())
-        }
-        None if e.code == ErrorCode::Unsupported => {
-            Error::Server("this server is too old for moving and deleting documents".to_string())
         }
         None => refused(e),
     }
@@ -914,7 +917,7 @@ pub(crate) async fn move_to(
             ErrorCode::AlreadyExists => {
                 Error::Server("there is already something with this name".to_string())
             }
-            _ => refused_at(&url, e),
+            _ => too_old_or(&url, e),
         })),
         _ => None,
     })
@@ -932,7 +935,7 @@ pub(crate) async fn delete(
         Ok(())
     };
     request(url.clone(), access, start, |event| match event {
-        client::Event::Deleted { result, .. } => Some(result.map_err(|e| refused_at(&url, e))),
+        client::Event::Deleted { result, .. } => Some(result.map_err(|e| too_old_or(&url, e))),
         _ => None,
     })
     .await
@@ -967,6 +970,16 @@ pub(crate) async fn restore(
         move_to(url, access, id, to.path).await?;
     }
     Ok(())
+}
+
+fn too_old_or(url: &DocumentUrl, e: RemoteError) -> Error {
+    match e.code {
+        ErrorCode::Unsupported => {
+            let text = "this server is too old for moving and deleting documents";
+            Error::Server(text.to_string())
+        }
+        _ => refused_at(url, e),
+    }
 }
 
 pub(crate) fn other_server() -> Error {

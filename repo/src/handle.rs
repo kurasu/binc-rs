@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cache::Cache;
 use crate::events::{Event, Subscribers};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file::ReadFile;
@@ -121,6 +123,15 @@ pub struct Removed {
     /// The number of bytes in a file with the document, before and after
     pub old_size: usize,
     pub new_size: usize,
+}
+
+/// What `Repo::move_document` did after moving
+#[derive(Debug, Default)]
+pub struct Relocated {
+    /// The number of sources that have another address now
+    pub corrected: usize,
+    /// Why they could not be corrected
+    pub problem: Option<Error>,
 }
 
 /// What was done with a document, see `DocHandle::history`
@@ -372,6 +383,53 @@ impl Repo {
         }
         let access = self.access();
         remote::block_on(remote::move_to(url, access, id, new_url.path))
+    }
+
+    /// Like `move_to`, for one document with this id. Its relative addresses of sources (SP17) are corrected afterwards. If
+    /// only that fails, the document has still moved, and `Relocated` tells what went wrong.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn move_document(&self, url: &str, id: Uuid, new_url: &str) -> Result<Relocated, Error> {
+        self.move_to(url, Some(id), new_url)?;
+        let folder = |url: &str| -> Result<String, Error> {
+            // Documents in the trash still have the addresses for the old place
+            let path = parse_url(url)?.without_trash().path;
+            Ok(path.rsplit_once('/').map_or("", |(f, _)| f).to_string())
+        };
+        if folder(url)? == folder(new_url)? {
+            return Ok(Relocated::default());
+        }
+        let old = Location::Server {
+            url: url.to_string(),
+            status: ServerStatus::Live,
+            pending: 0,
+        };
+        let correct = || {
+            let doc = self.open(new_url)?;
+            doc.wait(remote::PATIENCE)?;
+            let count = doc.correct_sources(&old)?;
+            doc.wait(remote::PATIENCE).map(|()| count)
+        };
+        Ok(match correct() {
+            Ok(corrected) => Relocated {
+                corrected,
+                problem: None,
+            },
+            Err(e) => Relocated {
+                corrected: 0,
+                problem: Some(e),
+            },
+        })
+    }
+
+    /// Whether there is a copy of this document on this computer, see `with_storage`. Then it can be opened without a
+    /// connection, and also if it isn't on the server any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn has_copy(&self, url: &str) -> bool {
+        let storage = lock(&self.shared).storage.clone();
+        let url = parse_url(url).ok();
+        storage
+            .zip(url)
+            .is_some_and(|(folder, url)| Cache::exists(&folder, &url.to_string()))
     }
 
     /// `move_to` for browsers, where nothing can wait

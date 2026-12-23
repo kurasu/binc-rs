@@ -64,7 +64,12 @@ edits, which was corrected.
 
 ## Round 9
 
-**Accepted by the spec owner on 2026-12-23,** for the [conventions](../conventions.md): [SP16](sp16-times.md), an attribute type for times, with the id 85. Implemented.
+**Accepted by the spec owner on 2026-12-23,** for the [conventions](../conventions.md): [SP16](sp16-times.md), an attribute type for times, with the id 85. Implemented. On the same day, SP7 was changed:
+applications may edit what they know in the documents of others.
+
+## Round 10
+
+**Proposed on 2026-12-23,** also for the conventions: [SP17](sp17-references.md), an attribute type for references to other nodes and documents.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

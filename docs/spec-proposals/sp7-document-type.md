@@ -20,7 +20,8 @@ binc.type = "https://example.com/notes"
   can be there, such as a description for people. Whoever defines a type uses a domain they own, or a `urn:uuid:`.
 - **It is optional.** Without it, the kind of document is unknown. An application may still open such a file.
 - **It is set when the document is created**, and rarely changes.
-- **An application** should not edit a document with a type it doesn't know, unless the user asks it to.
+- **An application** should not edit a document with a type it doesn't know, unless the user asks it to. **Changed** by the spec owner on 2026-12-23: it may change nodes of
+  types that it knows, in every document, as the [conventions](../conventions.md#which-documents-an-application-may-edit) describe.
 - **Generic tools** show it, and otherwise ignore it. They must be able to open every type.
 - **Versions** of a type are up to whoever defines it. A change that older versions of the application can't work with
   should have a new URI.

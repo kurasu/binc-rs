@@ -118,7 +118,7 @@ presence do not.
 
 ### Conventions for data
 
-**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), of which the names are decided, and that times are numbers with a type of their own ([SP16](spec-proposals/sp16-times.md)).** A layer above the format, next to the protocols: how
+**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), of which everything is decided but how things refer to each other ([SP17](spec-proposals/sp17-references.md)).** A layer above the format, next to the protocols: how
 certain kinds of data are usually stored, such as calendar entries, tasks and people. Conventions are shared between applications:
 - Several calendar applications work with the same data.
 - One application uses several kinds, so a planning application reads and writes the entries and people of the others.
@@ -128,18 +128,16 @@ Like the protocols, conventions use the format, and the format never refers to t
 What helps already: types and attributes have names, `binc.type` ([SP7](spec-proposals/sp7-document-type.md)) names the kind of a document,
 and applications that change only what they know leave the rest as it is.
 
-What has to be decided, for which the draft has suggestions:
-- **Names.** Those of types and attributes are free text, so two conventions could use `task` for different things. **Decided:** `binc.` for
-  the spec owner's, a domain in reverse for those of others, and no dot for what is private to an application.
-- **The kind of a node, not only of a document.** SP7 has one type for each document, and says that applications shouldn't edit those of
-  others. A document with tasks and people needs a rule for its parts.
-- **References** to a node in another document, so that a task can name a person. They could consist of `binc.id` and the id of the node.
-  What happens when the other document is gone, or can't be read by everybody?
-- **Versions**, and what an application does with a newer one than it knows.
-- **What to borrow.** iCalendar and vCard have the meaning of most fields, and exchange with existing programs needs them anyway.
-- **How it is written down.** SP7 left out a language for schemas. A text and test files may be enough for the first ones.
+Decided on 2026-12-23:
+- **Names:** `binc.` for the spec owner's, a domain in reverse for those of others, and no dot for what is private to an application.
+- **An application may change what it knows** in the documents of others.
+- **No versions:** a convention only grows, and what doesn't fit gets a new type.
+- **The meaning of the fields** comes from iCalendar and vCard.
+- **Written down** as text with example files, without a language for schemas.
 
-A first step could be tasks, because `binc-todo` stores some already, together with people, which gives one reference to try.
+Open: **references** to a node, also in another document, for which SP17 is the proposal.
+
+The first step is tasks and people in `binc-todo`, with somebody assigned to a task. Events come after that.
 
 ### Live sync protocol
 

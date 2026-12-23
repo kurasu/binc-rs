@@ -38,5 +38,6 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 to 166 are settled.
+- **References to nodes** ([SP17](sp17-references.md)), in the same document and in others, with the id 86.
 - **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
   Still open: what a reference looks like. It should have a hash of the contents.

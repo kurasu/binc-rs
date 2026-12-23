@@ -76,7 +76,10 @@ impl Preview {
 }
 
 fn document_lines(view: &View, title: &str) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::styled(format!("{} nodes", view.nodes().len()), dim())];
+    let mut lines = vec![Line::styled(
+        style::count(view.nodes().len(), "node"),
+        dim(),
+    )];
     if let Some(kind) = view.document_type() {
         lines.push(Line::styled(short(kind, 200), accent()));
     }
@@ -248,14 +251,14 @@ impl Folder {
 
     pub fn next_frame(&self) -> Option<Duration> {
         let is_loading = matches!(self.preview, Some((_, Preview::Loading(_))));
-        (is_loading || self.loading.is_some()).then_some(Duration::from_millis(80))
+        (is_loading || self.loading.is_some()).then_some(style::frame_delay())
     }
 
     pub fn status_line(&self) -> Line<'static> {
         match (&self.loading, &self.items) {
             (Some(since), _) => Line::styled(style::spinner(since.elapsed()), accent()),
             (None, Some(items)) if self.filter.is_empty() => {
-                Line::styled(format!("{} items", items.len()), dim())
+                Line::styled(style::count(items.len(), "item"), dim())
             }
             (None, Some(items)) => {
                 let text = format!("{} of {} items", self.shown.len(), items.len());

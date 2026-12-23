@@ -7,6 +7,7 @@
 mod edit;
 mod folder;
 mod login;
+mod menu;
 mod picture;
 mod place;
 mod recent;
@@ -18,6 +19,7 @@ use binc_repo::{DocHandle, DocumentUrl, Error, LoginInfo, Repo};
 use binc_view::search::Query;
 use folder::{Folder, Preview, draw_places};
 use login::{Cancel, LoginDialog, Progress};
+use menu::{At, Menu};
 use picture::Picture;
 use place::{Item, Place, Sources};
 use ratatui::crossterm::event::{
@@ -27,7 +29,6 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, enable_raw_mode};
 use ratatui::prelude::*;
-use ratatui::widgets::{Clear, Paragraph};
 use ratatui_image::picker::Picker;
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use recent::Recent;
@@ -37,7 +38,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-use style::{accent, dim, panel, short};
+use style::{accent, dim, short};
 use tree::{Exit, Tree, Wish};
 
 /// A terminal that can show pictures answers much faster than this
@@ -54,6 +55,8 @@ pub enum Event {
     Document,
     Picture(Picture),
     Login(Cancel, Progress),
+    /// Something of an earlier state of the document, with the number of the history that asked for it
+    Past(u64, tree::Found),
     /// Something else didn't work
     Failed(String),
     /// The document was saved, or not, and then somebody wants to go somewhere
@@ -159,7 +162,7 @@ struct App {
     is_remote: bool,
     /// The program was started with a token, which is used instead of a login
     has_token: bool,
-    show_help: bool,
+    menu: Option<Menu>,
     /// Where to go once the document is closed
     next: Option<Place>,
     closing: Closing,
@@ -193,7 +196,7 @@ impl App {
             login: None,
             is_remote,
             has_token: false,
-            show_help: false,
+            menu: None,
             next: None,
             closing: Closing::default(),
             text_for_program: None,
@@ -554,6 +557,11 @@ impl App {
                     tree.set_picture(picture);
                 }
             }
+            Event::Past(id, found) => {
+                if let Some((_, tree)) = &mut self.document {
+                    tree.set_past(id, found);
+                }
+            }
             Event::Failed(reason) => self.error = Some(reason),
             Event::Saved(result, exit) => {
                 if let Some((place, tree)) = &mut self.document {
@@ -623,15 +631,25 @@ impl App {
         }
     }
 
+    /// Which commands there are now
+    fn at(&self) -> At {
+        match (&self.document, &self.folder) {
+            (Some((_, tree)), _) if tree.is_in_history() => At::Past,
+            (Some(_), _) => At::Document,
+            (None, Some(folder)) if folder.place != Place::Home => At::Folder,
+            _ => At::Places,
+        }
+    }
+
     /// Whether something is in front of the folder or document
     fn has_dialog(&self) -> bool {
         let in_document = self.document.as_ref().is_some_and(|(_, t)| t.is_modal());
-        self.login.is_some() || in_document
+        self.login.is_some() || self.menu.is_some() || in_document
     }
 
     /// Text from the clipboard. It only goes where somebody types, and never means keys.
     fn paste(&mut self, text: &str) {
-        if self.login.is_some() {
+        if self.login.is_some() || self.menu.is_some() {
             return;
         }
         if self.input.is_some() {
@@ -739,8 +757,15 @@ impl App {
             }
             return;
         }
-        if self.show_help && !control {
-            self.show_help = false;
+        if let Some(menu) = self.menu.as_mut().filter(|_| !control) {
+            match menu.key(key) {
+                menu::Answer::Nothing => {}
+                menu::Answer::Close => self.menu = None,
+                menu::Answer::Run(key) => {
+                    self.menu = None;
+                    self.key(key);
+                }
+            }
             return;
         }
         if let Some((_, tree)) = &mut self.document
@@ -762,7 +787,10 @@ impl App {
             KeyCode::Char(_) if control && self.document.is_none() => {}
             KeyCode::Char(_) if control => self.key_for_document(key),
             KeyCode::Char('q') => self.leave(Exit::Quit),
-            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Char('?' | ':') => {
+                self.error = None;
+                self.menu = Some(Menu::new(self.at()));
+            }
             KeyCode::Char('/') => {
                 self.error = None;
                 self.input = Some(Input::Search(String::new()));
@@ -834,7 +862,7 @@ impl App {
     fn next_frame(&self) -> Option<Duration> {
         let is_logging_in = self.login.as_ref().is_some_and(LoginDialog::is_busy);
         if self.opening.is_some() || is_logging_in {
-            return Some(Duration::from_millis(80));
+            return Some(style::frame_delay());
         }
         match (&self.document, &self.folder) {
             (Some((_, tree)), _) => tree.next_frame(),
@@ -868,8 +896,9 @@ impl App {
         if let Some(login) = &self.login {
             login.draw(frame, body);
         }
-        if self.show_help {
-            self.draw_help(frame, body);
+        if let Some(menu) = &mut self.menu {
+            let time = self.last_frame.as_secs_f64() * 1000.0;
+            menu.draw(frame, body, &format!("last frame: {time:.1} ms"));
         }
     }
 
@@ -997,62 +1026,6 @@ impl App {
         if width(&[]) < space {
             frame.render_widget(Line::styled(found, dim()).right_aligned(), area);
         }
-    }
-
-    fn draw_help(&self, frame: &mut Frame, area: Rect) {
-        let everywhere: &[(&str, &str)] = &[
-            ("↑ ↓  or  k j", "Move"),
-            ("→ ↵  or  l", "Open"),
-            ("←  or  h", "Close, or go to what is around it"),
-            ("PgUp PgDn, ^U ^D", "Move by a page, or by half of one"),
-            ("g  G", "First and last"),
-            ("/", "Search in a folder or a document"),
-            ("p", "The places that were used last"),
-            ("o", "Open a server, or a path"),
-            ("Esc", "Back"),
-            ("q", "Quit"),
-        ];
-        let in_folders: &[(&str, &str)] = &[
-            ("n", "Make a new document"),
-            ("space", "Look inside, without opening"),
-            ("r", "Read the folder again"),
-            ("x", "Forget one of the places"),
-        ];
-        let in_documents: &[(&str, &str)] = &[
-            ("a  A", "Add a node after this one, or in it"),
-            ("e  t  #", "Change the name, the type, a tag"),
-            ("Tab", "To the values and comments, and back"),
-            ("c", "Write a comment"),
-            ("m", "Pick up a node, to put it elsewhere"),
-            ("Shift+arrows", "Move a node by one step"),
-            ("x", "Remove"),
-            ("u  U", "Undo, and do it again"),
-            ("s  ^S", "Mark a version, save a file"),
-            ("n  N", "Next and previous match"),
-            ("E  C", "Open and close all nodes"),
-            ("J K", "Scroll the details"),
-            ("L", "Log in, if the server asks for it"),
-            ("r", "Connect now, without a connection"),
-        ];
-        let keys = everywhere.iter();
-        let keys = keys.chain(match self.document {
-            Some(_) => in_documents,
-            None => in_folders,
-        });
-        let mut lines: Vec<Line> = vec![];
-        for (key, text) in keys {
-            lines.push(vec![Span::styled(format!("{key:<18}"), accent()), (*text).into()].into());
-        }
-        let time = self.last_frame.as_secs_f64() * 1000.0;
-        lines.push(Line::default());
-        lines.push(Line::styled(format!("Last frame: {time:.1} ms"), dim()));
-        let height = Constraint::Length((lines.len() as u16 + 2).min(area.height));
-        let area = area.centered(Constraint::Length(66), height);
-        let block = panel("Help");
-        frame.render_widget(Clear, area);
-        frame.render_widget(&block, area);
-        let inner = block.inner(area).inner(Margin::new(1, 0));
-        frame.render_widget(Paragraph::new(lines), inner);
     }
 }
 

@@ -5,6 +5,7 @@
 
 pub mod changes;
 pub mod input;
+pub mod past;
 pub mod search;
 pub mod tree;
 pub mod values;

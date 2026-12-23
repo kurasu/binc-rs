@@ -252,7 +252,7 @@ fn frame_times() {
         worst
     };
     let start = Instant::now();
-    let (mut tree, _events) = show(&doc);
+    let (mut tree, events) = show(&doc);
     println!("open: {:?}", start.elapsed());
     let start = Instant::now();
     tree.expand_all();
@@ -294,6 +294,37 @@ fn frame_times() {
         tree.end_search(false);
     }
     measure("search while typing", &mut times);
+
+    // A long history
+    for i in 0..20_000 {
+        let node = NodeId::new(1 + i * 5);
+        doc.transact(|tx| tx.set_name(node, &format!("Again {i}")))
+            .unwrap();
+    }
+    tree.update();
+    tree.expand_all();
+    let (mut times, mut frames) = (vec![], vec![]);
+    let start = Instant::now();
+    press(&mut tree, KeyCode::Char('H'));
+    for i in 0..60 {
+        let start = Instant::now();
+        while tree.history.as_ref().unwrap().is_waiting() {
+            match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Event::Past(id, found) => {
+                    let start = Instant::now();
+                    tree.set_past(id, found);
+                    draw(&mut tree, &mut terminal);
+                    frames.push(start.elapsed());
+                }
+                _ => tree.update(),
+            }
+        }
+        times.push(start.elapsed());
+        press(&mut tree, KeyCode::Char(if i < 30 { 'h' } else { '<' }));
+    }
+    println!("all steps in the history: {:?}", start.elapsed());
+    measure("another state", &mut times);
+    let worst = worst.max(measure("a frame with it", &mut frames));
     assert!(worst < Duration::from_millis(16), "{worst:?}");
 }
 
@@ -573,4 +604,137 @@ fn writing_comments() {
     let position = Position::new(tree.details_area.x + 1, tree.details_area.y + 1);
     tree.click(position);
     assert_eq!(tree.field, Some(Field::Type));
+}
+
+/// Handle events until the state that was asked for is here
+fn wait_for_past(tree: &mut Tree, events: &Receiver<Event>) {
+    while tree.history.as_ref().unwrap().is_waiting() {
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Past(id, found) => tree.set_past(id, found),
+            _ => tree.update(),
+        }
+    }
+}
+
+#[test]
+fn history() {
+    let (doc, soups, tomato) = soups();
+    let snapshot = |message: &str| binc::operation::TransactionInfo {
+        message: message.to_string(),
+        author: "bob".to_string(),
+        time: 1_766_400_000_000,
+        id: None,
+    };
+    doc.add_snapshot(snapshot("Draft")).unwrap();
+    doc.transact(|tx| tx.set_attribute(tomato, "minutes", 40u8))
+        .unwrap();
+    doc.transact(|tx| tx.remove_node(tomato)).unwrap();
+    doc.add_snapshot(snapshot("Final")).unwrap();
+    let new = doc.transact(|tx| tx.add_node("group", ROOT)).unwrap();
+
+    let (mut tree, events) = show(&doc);
+    let mut terminal = terminal(100, 24);
+    tree.go_to(soups);
+    assert!(!draw(&mut tree, &mut terminal).contains("Tomato"));
+    let step = |tree: &mut Tree, code| {
+        press(tree, code);
+        wait_for_past(tree, &events);
+    };
+    step(&mut tree, KeyCode::Char('H'));
+    let text = draw(&mut tree, &mut terminal);
+    let expected = format!("• #{new}  group  +");
+    for part in [
+        expected.as_str(),
+        "History 6 / 6",
+        "Draft",
+        "Final",
+        "● now",
+        "what this change did",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(tree.selected_id(), Some(new));
+
+    // The one before is a snapshot, which has everything since the other one
+    step(&mut tree, KeyCode::Left);
+    let text = draw(&mut tree, &mut terminal);
+    for part in [
+        "2025-12-22 10:40 UTC",
+        "Snapshot “Final”",
+        "- “Tomato”",
+        "History 5 / 6",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains(&expected));
+    step(&mut tree, KeyCode::Left);
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("Removed “Tomato”") && text.contains("After change 4"),
+        "{text}"
+    );
+    // Where it was
+    assert_eq!(tree.selected_id(), Some(soups));
+    step(&mut tree, KeyCode::Left);
+    assert_eq!(tree.selected_id(), Some(tomato));
+    let text = draw(&mut tree, &mut terminal);
+    for part in [
+        "• Tomato  recipe  ~",
+        "minutes: nothing ➡ 40",
+        "minutes  40",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Everything since then
+    step(&mut tree, KeyCode::Char('d'));
+    let text = draw(&mut tree, &mut terminal);
+    for part in ["• Tomato  recipe  -", "- “Tomato”", "since then"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+
+    // Nothing can be changed
+    let before = doc.log(100).len();
+    for key in "aAetx#cmusU".chars() {
+        press(&mut tree, KeyCode::Char(key));
+        assert!(tree.editor.is_none() && tree.moving.is_none(), "{key}");
+    }
+    press_with(&mut tree, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_eq!(doc.log(100).len(), before);
+    assert!(tree.message().unwrap().0.contains("Esc goes back to now"));
+
+    // Others go on, and it stays as it is
+    doc.transact(|tx| tx.set_name(new, "Bread")).unwrap();
+    tree.update();
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("there are newer changes") && !text.contains("Bread"),
+        "{text}"
+    );
+
+    step(&mut tree, KeyCode::Char('['));
+    assert_eq!(tree.history.as_ref().unwrap().position, 2);
+    step(&mut tree, KeyCode::Char('g'));
+    assert!(draw(&mut tree, &mut terminal).contains("The document was empty"));
+    // A click on the line
+    let line = tree.history.as_ref().unwrap().line;
+    tree.click(Position::new(line.right() - 1, line.y));
+    wait_for_past(&mut tree, &events);
+    assert_eq!(tree.history.as_ref().unwrap().position, 6);
+
+    assert!(tree.step_back());
+    assert!(!tree.is_in_history() && !tree.step_back());
+    assert_eq!(tree.selected_id(), Some(soups));
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("Bread") && !text.contains("History"),
+        "{text}"
+    );
+    assert!(tree.glowing.is_empty());
+
+    // Small windows
+    press(&mut tree, KeyCode::Char('H'));
+    wait_for_past(&mut tree, &events);
+    for (width, height) in [(40, 16), (20, 8), (10, 4), (3, 3), (1, 1)] {
+        draw(&mut tree, &mut self::terminal(width, height));
+    }
 }

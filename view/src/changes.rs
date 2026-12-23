@@ -155,6 +155,12 @@ pub fn describe_entry(view: &View, entry: &LogEntry) -> String {
     if !entry.info.author.is_empty() {
         text += &format!("{}:  ", entry.info.author);
     }
+    text + &describe_edits(view, entry)
+}
+
+/// The same without who and when
+pub fn describe_edits(view: &View, entry: &LogEntry) -> String {
+    let mut text = String::new();
     if entry.is_snapshot {
         text += "Snapshot";
         if !entry.info.message.is_empty() {

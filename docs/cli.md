@@ -81,7 +81,7 @@ Opening a document:
 ├ History ───────────────────────────────────┴─────────────────────────────────────────┤
 │ 14:02 bob   Named “Basil”        ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━○──── v3 ──── now │
 └──────────────────────────────────────────────────────────────────────────────────────┘
- a add   e edit   m move   c comment   s snapshot   ^Z undo   h history   / search   ? help
+ a add   e edit   m move   c comment   s snapshot   ^Z undo   H history   / search   ? help
 ```
 
 - **Live:** changes by others appear at once and glow for a moment. Coloured marks show what the others have selected.
@@ -252,9 +252,33 @@ Known limits:
 - With the same document of a server open twice on one computer, only the first program stores changes without a connection. The other one asks before it
   is closed with some.
 - Deleting and renaming documents isn't possible, because the protocol has no messages for it.
-- `:`, the list of everything that the program can do, is left for step 5. `?` shows the keys.
 
-If you would rather have the history next, step 5 can come before step 4.
+### History and polish, as it is built
+
+Step 5 came before step 4. The recording is [binc.gif](binc.gif), of the real program with a real server that is killed in between.
+
+| Keys in the history | What they do |
+|---|---|
+| `H` | Open it, and go back to now. `Esc` does the latter as well. It isn't `h`, because that is ← in the tree. |
+| `←` `→` | One change earlier or later. A click on the line goes there. |
+| `[` `]` | To the snapshot before or after |
+| `<` `>`, `g` `G` | A tenth of the history, and its start and end |
+| `n` `N` | To the next or previous node that is different |
+| `d` | Show what has changed since then, instead of what this change did |
+
+- **The tree and the values** are those of the time that is shown, with `+`, `-` and `~` at nodes that are different, so it works without colours. For a snapshot, it is
+  everything since the one before.
+- **Nothing can be edited there.** To get something back, somebody has to do it by hand so far.
+- **Changes by others** go on in the background. The history says that there are newer ones, and doesn't move.
+- **`:` or `?`** opens a list of everything that is possible at this place. Typing searches in it, and `Enter` does it. It took the place of the help.
+- **`BINC_EFFECTS=off`** stops everything that flashes or turns. `NO_COLOR` works as well.
+
+In a document with 100,000 nodes and 20,000 changes, another state appears after 38 ms, at worst 97 ms. That happens in another thread, and a
+frame takes at most 10 ms meanwhile.
+
+Known limits:
+- Differences are listed up to the first 1000, and counted beyond that.
+- Pictures: for a terminal that answers as Kitty does, the program sends the right pixels, and Sixel to one that has it. **Real ones were still not tried.**
 
 **Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
 The first frame should appear in less than 100 ms, before any answer from a server.

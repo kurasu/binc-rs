@@ -12,6 +12,7 @@ use binc_view::search::{self, Query};
 use binc_view::tree::{Row, ancestors, title, visible_rows};
 use details::{Details, Field, details};
 use editing::Question;
+use history::History;
 use ratatui::layout::Size;
 use ratatui::prelude::*;
 use ratatui::widgets::{Clear, Paragraph, Wrap};
@@ -23,8 +24,10 @@ use std::time::{Duration, Instant};
 
 mod details;
 mod editing;
+mod history;
 
 pub use editing::{Exit, Wish};
+pub use history::Found;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 /// A small document is shown completely at first
@@ -135,6 +138,8 @@ pub struct Tree {
     field_lines: Vec<(Field, Range<usize>)>,
     editor: Option<Editor>,
     question: Option<Question>,
+    /// While an earlier state is shown
+    history: Option<History>,
     /// The node that was picked up, until somebody puts it down
     moving: Option<NodeId>,
     /// Where to go once the document is saved
@@ -184,6 +189,7 @@ impl Tree {
             field_lines: vec![],
             editor: None,
             question: None,
+            history: None,
             moving: None,
             exit: None,
             is_saving: false,
@@ -215,7 +221,7 @@ impl Tree {
                 _ => {}
             }
         }
-        if !has_changed {
+        if !has_changed || self.note_change() {
             return;
         }
         let was_received = self.is_received;
@@ -227,7 +233,7 @@ impl Tree {
 
     /// Let those rows on the screen glow that others have changed. The rest of the document can be large.
     fn find_changes(&mut self, old_rows: &[Row]) {
-        let view = self.doc.view();
+        let view = self.view();
         let now = Instant::now();
         let (start, height) = (self.top, usize::from(self.area.height));
         for row in self.rows.iter().skip(start).take(height) {
@@ -251,7 +257,7 @@ impl Tree {
     /// Find out which rows there are. Returns the ones before.
     fn refresh(&mut self) -> Vec<Row> {
         // Views are never kept, or every change would have to copy the document
-        let view = self.doc.view();
+        let view = self.view();
         if !self.is_received && view.nodes().len() > 1 {
             self.is_received = true;
             if view.nodes().len() <= SMALL {
@@ -315,7 +321,7 @@ impl Tree {
 
     /// What is on the screen now doesn't glow, because it was done here
     fn remember_rows(&mut self) {
-        let view = self.doc.view();
+        let view = self.view();
         let height = self.area.height.into();
         let rows = self.rows.iter().skip(self.top).take(height);
         let rows = rows.map(|row| (row.id, self.text(&view, *row)));
@@ -328,7 +334,7 @@ impl Tree {
 
     /// Select a node, and expand everything above it
     fn go_to(&mut self, id: NodeId) {
-        let view = self.doc.view();
+        let view = self.view();
         self.expanded.extend(ancestors(&view, id));
         drop(view);
         self.refresh();
@@ -358,7 +364,7 @@ impl Tree {
 
     /// Search, and return the number of matches before a node
     fn find(&mut self, at: NodeId) -> usize {
-        let (found, before) = search::find(&self.doc.view(), &self.query, at);
+        let (found, before) = search::find(&self.view(), &self.query, at);
         self.is_found = found.iter().copied().collect();
         self.found = found;
         before
@@ -435,7 +441,7 @@ impl Tree {
     }
 
     fn has_children(&self, id: NodeId) -> bool {
-        let view = self.doc.view();
+        let view = self.view();
         view.get(id).is_some_and(|node| !node.children.is_empty())
     }
 
@@ -475,7 +481,7 @@ impl Tree {
     }
 
     pub fn expand_all(&mut self) {
-        let view = self.doc.view();
+        let view = self.view();
         self.expanded = view.nodes().nodes().map(|n| n.id).collect();
         self.refresh();
     }
@@ -495,6 +501,9 @@ impl Tree {
     /// A click on the row that is selected already shows or hides its children
     pub fn click(&mut self, position: Position) {
         self.info = None;
+        if self.click_history(position) {
+            return;
+        }
         if self.details_area.contains(position) {
             let line = usize::from(self.details_top + position.y - self.details_area.y);
             let field = self.field_lines.iter().find(|(_, l)| l.contains(&line));
@@ -560,7 +569,16 @@ impl Tree {
         if self.is_modal() {
             return vec![];
         }
-        let mut keys = if self.moving.is_some() {
+        let mut keys = if self.is_in_history() {
+            vec![
+                ("← →", "earlier, later"),
+                ("Esc", "back to now"),
+                ("[ ]", "snapshots"),
+                ("n", "next difference"),
+                ("d", "since then"),
+                ("Tab", "values"),
+            ]
+        } else if self.moving.is_some() {
             vec![
                 ("↵", "put it below"),
                 ("i", "put it inside"),
@@ -588,6 +606,7 @@ impl Tree {
                 ("x", "remove"),
                 ("c", "comment"),
                 ("u", "undo"),
+                ("H", "history"),
                 ("/", "search"),
             ]
         };
@@ -601,9 +620,10 @@ impl Tree {
     /// When to draw again, although nothing happens
     pub fn next_frame(&self) -> Option<Duration> {
         let is_waiting = matches!(self.status(), Some((_, _, true)));
+        let is_waiting = is_waiting || self.history.as_ref().is_some_and(History::is_waiting);
         let is_waiting = is_waiting || self.picture.as_ref().is_some_and(|p| p.result.is_none());
         let is_busy = is_waiting || !self.glowing.is_empty();
-        is_busy.then_some(Duration::from_millis(80))
+        is_busy.then_some(style::frame_delay())
     }
 
     /// A text and a colour, and whether it is still going on
@@ -649,8 +669,11 @@ impl Tree {
             spans.push(Span::styled(more, dim()));
         }
         if !is_narrow {
-            let count = self.doc.view().nodes().len();
-            spans.push(Span::styled(format!("{count} nodes  "), dim()));
+            let count = self.view().nodes().len();
+            spans.push(Span::styled(
+                format!("{}  ", style::count(count, "node")),
+                dim(),
+            ));
         }
         if let Some((text, color, _)) = self.status() {
             spans.push(Span::styled(text, color));
@@ -660,7 +683,7 @@ impl Tree {
 
     fn tell_others(&mut self) {
         let selected = self.selected_id();
-        if self.told != selected {
+        if self.told != selected && !self.is_in_history() {
             self.told = selected;
             self.doc.set_presence(&self.user, selected.as_slice());
         }
@@ -672,6 +695,8 @@ impl Tree {
             .retain(|_, since| since.elapsed() < style::GLOW);
         // What is selected stays visible above the editor
         let editor = self.editor.as_ref().map_or(0, |e| e.height(area));
+        let whole = area;
+        let [area, history] = self.split_for_history(area);
         let above = Rect {
             height: match area.height - editor {
                 0..5 => area.height,
@@ -684,7 +709,7 @@ impl Tree {
             (None, false) => [above, Rect::ZERO],
             (None, true) => [Rect::ZERO, above],
         };
-        let view = self.doc.view();
+        let view = self.view();
         self.area = Rect::ZERO;
         self.details_area = Rect::ZERO;
         if !left.is_empty() {
@@ -693,16 +718,17 @@ impl Tree {
         if !right.is_empty() {
             self.draw_details(frame, right, &view, picker);
         }
+        self.draw_history(frame, history);
         if let Some(editor) = &self.editor {
-            editor.draw(frame, area);
+            editor.draw(frame, whole);
         }
         if let Some(question) = self.question {
-            draw_question(frame, area, question);
+            draw_question(frame, whole, question);
         }
     }
 
     fn draw_rows(&mut self, frame: &mut Frame, area: Rect, view: &View) {
-        let block = panel("");
+        let block = panel(&self.shown_time());
         self.area = block.inner(area);
         let height = usize::from(self.area.height);
         self.top = scroll(self.top, self.selected, height, self.rows.len());
@@ -731,7 +757,15 @@ impl Tree {
             if self.moving == Some(row.id) {
                 spans.push(Span::styled("  ◂ moving", Color::Yellow));
             }
-            for person in self.people.iter().filter(|p| p.nodes.contains(&row.id)) {
+            if let Some((color, sign)) = self.mark(row.id) {
+                if let Some(name) = spans.get_mut(NAME_SPAN) {
+                    name.style = color.into();
+                }
+                spans.push(Span::styled(sign, color));
+            }
+            // They are in the document as it is now
+            let people = self.people.iter().filter(|_| !self.is_in_history());
+            for person in people.filter(|p| p.nodes.contains(&row.id)) {
                 let name = format!("  ◆ {}", style::person_name(person));
                 spans.push(Span::styled(name, style::person_color(person)));
             }

@@ -3,15 +3,13 @@ use crate::files::{self, Picked, Tasks};
 use crate::importer::{IMPORTERS, Import, Importer};
 use crate::login::{LoginState, login_dialog};
 use binc::comments::CommentId;
-use binc::diff::Difference;
 use binc::document::Document;
 use binc::error::InvalidOperation;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::operation::{Operation, TransactionInfo};
-use binc_repo::{
-    DocHandle, Error, Event, Location, LogEntry, Presence, Repo, ServerStatus, Timeline, View,
-};
+use binc_repo::{DocHandle, Error, Event, Location, LogEntry, Presence, Repo, ServerStatus, View};
+use binc_view::past::Past;
 use eframe::egui;
 use eframe::egui::{Id, Modal, TextEdit, Ui};
 use std::collections::HashSet;
@@ -114,51 +112,6 @@ impl Default for UiState {
             drafts: Drafts::default(),
             messages: vec![],
         }
-    }
-}
-
-/// An earlier state of the document, which is shown instead of the current one
-pub struct Past {
-    timeline: Timeline,
-    pub log: Vec<LogEntry>,
-    pub snapshots: Vec<LogEntry>,
-    pub revision: usize,
-    /// Show what has changed since then, instead of what the last transaction before it changed.
-    /// For a snapshot, that is everything since the snapshot before it.
-    pub compare_with_now: bool,
-    pub differences: Vec<(NodeId, Difference)>,
-    /// The state that `differences` belong to, besides the one that is shown
-    pub other: View,
-}
-
-impl Past {
-    fn show(&mut self, revision: usize, compare_with_now: bool) -> View {
-        let mut ranges = self.log.iter().filter_map(|e| e.range.as_ref());
-        let mut start = ranges.rfind(|r| r.end <= revision).map_or(0, |r| r.start);
-        self.revision = revision;
-        if self.is_snapshot() {
-            let ends = self.snapshots.iter().filter_map(|e| e.range.as_ref());
-            let mut ends = ends.map(|range| range.end);
-            start = ends.rfind(|end| *end < revision).unwrap_or(0);
-        }
-        self.compare_with_now = compare_with_now;
-        let (old, new, other) = match compare_with_now {
-            true => (revision, self.timeline.revision(), self.timeline.revision()),
-            false => (start, revision, start),
-        };
-        self.differences = self.timeline.compare(old, new);
-        self.other = self.timeline.view_at(other);
-        self.timeline.view_at(revision)
-    }
-
-    /// Whether the state that is shown is that of a snapshot
-    pub fn is_snapshot(&self) -> bool {
-        let mut ranges = self.snapshots.iter().filter_map(|e| e.range.as_ref());
-        ranges.any(|range| range.end == self.revision)
-    }
-
-    pub fn last_revision(&self) -> usize {
-        self.timeline.revision()
     }
 }
 
@@ -300,16 +253,7 @@ impl Application {
     pub fn show_revision(&mut self, revision: usize) {
         let past = self.past.get_or_insert_with(|| {
             // An edit would copy the document as long as this exists, but there are none now
-            let timeline = self.doc.timeline();
-            Past {
-                log: timeline.log(),
-                snapshots: timeline.snapshots(),
-                timeline,
-                revision: 0,
-                compare_with_now: false,
-                differences: vec![],
-                other: View::default(),
-            }
+            Past::new(self.doc.timeline())
         });
         self.view = past.show(revision, past.compare_with_now);
         self.check_nodes();

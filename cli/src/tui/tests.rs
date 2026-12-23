@@ -138,13 +138,13 @@ fn browsing_a_server() {
     s.server = None;
     s.wait_for("○ no connection");
     s.press(KeyCode::Esc);
-    s.wait_for("1 items");
+    s.wait_for("1 item");
     s.press(KeyCode::Left);
     // What was there before is still shown
     assert!(s.screen().contains("notes.txt"));
     s.press(KeyCode::Char('?'));
     assert!(s.screen().contains("Look inside, without opening"));
-    s.press(KeyCode::Char('q'));
+    s.press(KeyCode::Esc);
     assert!(!s.app.is_done && !s.screen().contains("Look inside, without opening"));
     s.press(KeyCode::Char('q'));
     assert!(s.app.is_done);
@@ -380,6 +380,18 @@ fn logging_in() {
     s.wait_for("You are logged in there");
 }
 
+/// The server before needs a moment to end
+fn start_again(config: impl Fn() -> binc_server::Config) -> binc_server::Running {
+    let end = Instant::now() + LIMIT;
+    loop {
+        match binc_server::start(config()) {
+            Ok(server) => return server,
+            Err(e) => assert!(Instant::now() < end, "{e}"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 impl Setup {
     /// Another person at the same server
     fn second(&self) -> Setup {
@@ -401,14 +413,7 @@ impl Setup {
             let address = self.host().parse().unwrap();
             binc_server::Config::new(self.folder.join("server"), address)
         };
-        let end = Instant::now() + LIMIT;
-        self.server = loop {
-            match binc_server::start(config()) {
-                Ok(server) => break Some(server),
-                Err(e) => assert!(Instant::now() < end, "{e}"),
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
+        self.server = Some(start_again(config));
     }
 
     fn open(&mut self, name: &str) {
@@ -646,11 +651,15 @@ fn unclear_changes() {
     let mut s = Setup::new("unclear");
     s.server = None;
     let documents = s.folder.join("server");
-    let mut config = binc_server::Config::new(documents, "127.0.0.1:0".parse().unwrap());
-    config.tcp_address = Some("127.0.0.1:0".parse().unwrap());
-    config.keep_history = Some(Duration::from_millis(1000));
-    config.compaction_interval = Duration::from_millis(100);
-    let server = binc_server::start(config).unwrap();
+    let config = || {
+        let address = "127.0.0.1:0".parse().unwrap();
+        let mut config = binc_server::Config::new(documents.clone(), address);
+        config.tcp_address = Some(address);
+        config.keep_history = Some(Duration::from_millis(1000));
+        config.compaction_interval = Duration::from_millis(100);
+        config
+    };
+    let server = start_again(config);
     let proxy = proxy::Proxy::start(server.tcp_address.unwrap());
     let other = Repo::new()
         .open(format!("binc://{}/recipes/soups.binc", server.address))
@@ -691,4 +700,43 @@ fn unclear_changes() {
     s.wait_until_sent();
     assert_eq!(s.screen().matches("• Leek soup").count(), 1);
     assert!(has_leek());
+}
+
+#[test]
+fn all_commands() {
+    let mut s = Setup::new("commands");
+    s.open("recipes/soups.binc");
+    s.press(KeyCode::Down);
+    s.press(KeyCode::Char(':'));
+    s.type_text("name");
+    let text = s.screen();
+    assert!(
+        text.contains("Change the name") && !text.contains("Undo"),
+        "{text}"
+    );
+    // It does the same as the key
+    s.press(KeyCode::Enter);
+    s.wait_for("Name of Tomato soup");
+    s.press(KeyCode::Esc);
+    s.press(KeyCode::Char('?'));
+    s.type_text("history");
+    s.press(KeyCode::Enter);
+    s.wait_for("History 1 / 1");
+    s.press(KeyCode::Char(':'));
+    s.type_text("back to now");
+    s.press(KeyCode::Enter);
+    assert!(!s.screen().contains("History"));
+    // No typo does something
+    s.press(KeyCode::Char(':'));
+    s.type_text("qx");
+    s.press(KeyCode::Enter);
+    assert!(s.screen().contains("Nothing found"));
+    s.press(KeyCode::Esc);
+    assert!(!s.app.is_done && s.app.menu.is_none());
+    // The list is longer than the window
+    s.press(KeyCode::Char(':'));
+    for _ in 0..100 {
+        s.press(KeyCode::Down);
+    }
+    assert!(s.screen().contains("First and last"));
 }

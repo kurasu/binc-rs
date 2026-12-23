@@ -5,6 +5,7 @@ use crate::text::safe;
 use binc_repo::Presence;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 pub const ACCENT: Color = Color::Cyan;
@@ -12,6 +13,21 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// How long something glows after others have changed it
 pub const GLOW: Duration = Duration::from_millis(1600);
 const FLASH: Duration = Duration::from_millis(300);
+
+/// Whether something may move or flash. `BINC_EFFECTS=off` stops that, for people who don't like it, and for slow
+/// connections.
+pub fn has_effects() -> bool {
+    static EFFECTS: OnceLock<bool> = OnceLock::new();
+    *EFFECTS.get_or_init(|| {
+        let value = std::env::var("BINC_EFFECTS").unwrap_or_default();
+        !matches!(value.to_lowercase().as_str(), "off" | "0" | "no" | "false")
+    })
+}
+
+/// How long to wait before something that moves is drawn again
+pub fn frame_delay() -> Duration {
+    Duration::from_millis(if has_effects() { 80 } else { 500 })
+}
 
 pub fn dim() -> Style {
     Style::new().add_modifier(Modifier::DIM)
@@ -33,7 +49,7 @@ pub fn selected() -> Style {
 /// The style of something that was changed this long ago
 pub fn glow(age: Duration) -> Style {
     let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    match age < FLASH {
+    match age < FLASH && has_effects() {
         true => style.add_modifier(Modifier::REVERSED),
         false => style,
     }
@@ -66,6 +82,9 @@ pub fn two_panels(area: Rect) -> Option<[Rect; 2]> {
 }
 
 pub fn spinner(since: Duration) -> &'static str {
+    if !has_effects() {
+        return "…";
+    }
     SPINNER[(since.as_millis() / 80) as usize % SPINNER.len()]
 }
 
@@ -78,7 +97,11 @@ pub fn person_name(person: &Presence) -> String {
 
 /// A color for each person, which is the same everywhere
 pub fn person_color(person: &Presence) -> Color {
-    let hash = person.name.bytes().fold(7u32, |hash, byte| {
+    name_color(&person.name)
+}
+
+pub fn name_color(name: &str) -> Color {
+    let hash = name.bytes().fold(7u32, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(byte.into())
     });
     let colors = [
@@ -97,6 +120,13 @@ pub fn short(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!("{}…", safe(&text[..end])),
         None => safe(text).into_owned(),
+    }
+}
+
+pub fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {what}s"),
     }
 }
 

@@ -142,6 +142,9 @@ impl Tree {
         }
         self.info = None;
         self.message = None;
+        if self.is_in_history() {
+            return self.history_key(key);
+        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if is_control(&key) {
             match key.code {
@@ -174,6 +177,7 @@ impl Tree {
             KeyCode::Char('N') => self.next_match(false),
             KeyCode::Char('!') => self.ask_about_unclear(),
             KeyCode::Char('r') if self.is_offline() => self.doc.retry(),
+            KeyCode::Char('H') if self.moving.is_none() => self.open_history(),
             KeyCode::Char('u') => self.undo(),
             KeyCode::Char('U') => self.redo(),
             KeyCode::Char('L') => {
@@ -229,7 +233,12 @@ impl Tree {
             self.set_in_details(false);
             return true;
         }
-        self.forget_search()
+        if self.forget_search() {
+            return true;
+        }
+        let was_in_history = self.is_in_history();
+        self.close_history();
+        was_in_history
     }
 
     /// Make a change. The others see it at once, and here it doesn't glow.
@@ -285,7 +294,7 @@ impl Tree {
 
     /// What the selected node is called
     fn selected_name(&self) -> String {
-        let view = self.doc.view();
+        let view = self.view();
         let node = self.selected_id().and_then(|id| view.get(id));
         node.map_or(String::new(), |node| match node.id {
             ROOT if node.get_name().is_none() => self.title.clone(),
@@ -296,7 +305,7 @@ impl Tree {
     /// A new node after the selected one, or in it. It gets the type of its neighbour, because most lists have only one.
     fn add_node(&mut self, is_inside: bool) {
         let Some(id) = self.selected_id() else { return };
-        let view = self.doc.view();
+        let view = self.view();
         let Some(node) = view.get(id) else { return };
         let (parent, neighbour) = match node.parent.filter(|_| !is_inside) {
             Some(parent) => (parent, Some(id)),
@@ -322,7 +331,7 @@ impl Tree {
 
     /// Open the editor for something that is there already
     fn edit_text(&mut self, target: Target, title: String, is_long: bool) {
-        let text = current_text(&self.doc.view(), &target).unwrap_or_default();
+        let text = current_text(&self.view(), &target).unwrap_or_default();
         self.open_editor(target, title, &text, is_long);
     }
 
@@ -374,7 +383,7 @@ impl Tree {
         }
         let name = self.selected_name();
         let below = {
-            let view = self.doc.view();
+            let view = self.view();
             let mut count = 0;
             let mut next = vec![id];
             while let Some(node) = next.pop().and_then(|id| view.get(id)) {
@@ -413,7 +422,7 @@ impl Tree {
             return Wish::Nothing;
         }
         let position = {
-            let view = self.doc.view();
+            let view = self.view();
             let parent = view.get(target).and_then(|node| node.parent);
             // Nothing is next to the root
             let parent = parent.filter(|_| !is_inside).unwrap_or(target);
@@ -441,7 +450,7 @@ impl Tree {
     /// Move the selected node by one step
     fn step(&mut self, step: Step) {
         let Some(id) = self.selected_id() else { return };
-        let position = next_position(&self.doc.view(), id, step);
+        let position = next_position(&self.view(), id, step);
         if let Some((parent, index)) = position
             && self
                 .edit_now(|tx| tx.move_node(id, parent, index))
@@ -453,7 +462,7 @@ impl Tree {
 
     /// The parts of the details that can be selected
     fn fields(&self) -> Vec<Field> {
-        let view = self.doc.view();
+        let view = self.view();
         let node = self.selected_id().and_then(|id| view.get(id));
         let fields = node.map(|node| details(&view, node, 80).fields);
         let fields = fields.into_iter().flatten();
@@ -507,7 +516,7 @@ impl Tree {
             }
             Field::Attribute(attribute) => {
                 let title = short(attribute, 60);
-                match value(&self.doc.view(), id, attribute) {
+                match value(&self.view(), id, attribute) {
                     Some(AttributeValue::Bool(value)) => {
                         self.edit_now(|tx| tx.set_bool(id, attribute, !value));
                     }
@@ -534,7 +543,7 @@ impl Tree {
         let Field::Comment(id) = field else {
             return false;
         };
-        let view = self.doc.view();
+        let view = self.view();
         let comment = view.nodes().comment(*id);
         comment.is_some_and(|c| c.author == self.user)
     }
@@ -547,7 +556,7 @@ impl Tree {
             Field::Type => _ = self.edit_now(|tx| tx.set_type(id, "")),
             Field::Attribute(name) => _ = self.edit_now(|tx| tx.remove_attribute(id, name)),
             Field::Tags => {
-                let view = self.doc.view();
+                let view = self.view();
                 let tags = view.get(id).map(|node| node.tags.clone());
                 let tags: Vec<_> = tags.into_iter().flatten().collect();
                 let only = (tags.len() == 1).then(|| view.tag_name(tags[0]));
@@ -572,7 +581,7 @@ impl Tree {
         let Some(Field::Comment(id)) = self.field else {
             return;
         };
-        let comment = self.doc.view().nodes().comment(id).map(|c| c.is_resolved);
+        let comment = self.view().nodes().comment(id).map(|c| c.is_resolved);
         if let Some(is_resolved) = comment {
             self.edit_now(|tx| tx.resolve_comment(id, !is_resolved));
         }
@@ -591,7 +600,7 @@ impl Tree {
 
     fn apply(&mut self, editor: &mut Editor) -> Result<(), String> {
         let text = editor.text();
-        if let Some(now) = current_text(&self.doc.view(), &editor.target) {
+        if let Some(now) = current_text(&self.view(), &editor.target) {
             if now != editor.original {
                 let shown = short(&now, 60);
                 editor.original = now;
@@ -632,7 +641,7 @@ impl Tree {
                     return Ok(());
                 }
                 let has_it = {
-                    let view = self.doc.view();
+                    let view = self.view();
                     let node = view.get(id);
                     node.is_some_and(|n| n.tags.iter().any(|t| view.tag_name(*t) == trimmed))
                 };
@@ -643,7 +652,7 @@ impl Tree {
             }
             Target::NewAttribute(id) => self.set_new_attribute(id, &text),
             Target::Attribute(id, name) => {
-                let old = value(&self.doc.view(), id, &name);
+                let old = value(&self.view(), id, &name);
                 let old = old.ok_or("Somebody has removed this in the meantime")?;
                 let new = parse_like(&text, &old)?;
                 self.edit(|tx| tx.set_attribute(id, &name, new))
@@ -679,7 +688,7 @@ impl Tree {
 
     fn set_new_attribute(&mut self, id: NodeId, text: &str) -> Result<(), String> {
         let (name, typed) = {
-            let view = self.doc.view();
+            let view = self.view();
             // The attribute has the same type everywhere, unless somebody wants another one
             let known = |name: &str| {
                 let key = view.nodes().attribute_names.get_index(name)?;

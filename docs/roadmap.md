@@ -118,7 +118,7 @@ presence do not.
 
 ### Conventions for data
 
-**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), of which everything is decided but how things refer to each other ([SP17](spec-proposals/sp17-references.md)).** A layer above the format, next to the protocols: how
+**Idea of the spec owner, 2026-12-23. There is a [draft](conventions.md), which is decided.** A layer above the format, next to the protocols: how
 certain kinds of data are usually stored, such as calendar entries, tasks and people. Conventions are shared between applications:
 - Several calendar applications work with the same data.
 - One application uses several kinds, so a planning application reads and writes the entries and people of the others.
@@ -134,8 +134,8 @@ Decided on 2026-12-23:
 - **No versions:** a convention only grows, and what doesn't fit gets a new type.
 - **The meaning of the fields** comes from iCalendar and vCard.
 - **Written down** as text with example files, without a language for schemas.
-
-Open: **references** to a node, also in another document. SP17 proposes a list of sources in each document, so that a planning tool can use the people of an address book, for example.
+- **References** to a node are a type of attribute, also to nodes of other documents ([SP17](spec-proposals/sp17-references.md)). Each document has a list of its sources, so that a planning tool can use the people of an
+  address book, for example. Built on the same day.
 
 The first step is tasks and people in `binc-todo`, with somebody assigned to a task. Events come after that.
 

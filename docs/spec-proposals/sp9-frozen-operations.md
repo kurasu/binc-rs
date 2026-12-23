@@ -100,7 +100,7 @@ so it isn't read any more.
 | 16 | The old `Snapshot` | It has the id 162 now ([SP13](sp13-snapshots.md)). Not read any more. |
 | 49 | The old `Add Comment` | Comments have the ids 163 to 166 now ([SP14](sp14-comments.md)). Not read any more. |
 | 69 | Unsigned 24-bit integers | See above |
-| 33–35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes |
+| 34, 35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes. 33 was one as well, and is `Set Source` now ([SP17](sp17-references.md)). |
 
 The id 69 should not be used for anything else, since files with it may exist, and it stays readable. No files with 49 are in use, as the spec owner said on 2026-12-22. So
 its id can be used again.

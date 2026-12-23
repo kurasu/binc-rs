@@ -69,8 +69,8 @@ applications may edit what they know in the documents of others.
 
 ## Round 10
 
-**Proposed on 2026-12-23,** also for the conventions: [SP17](sp17-references.md), documents that use the nodes of other documents: a list of sources, and an attribute type
-for references.
+**Accepted by the spec owner on 2026-12-23,** also for the conventions: [SP17](sp17-references.md), documents that use the nodes of other documents: a list of sources, with the id 33, and an
+attribute type for references, with the id 86. Implemented.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

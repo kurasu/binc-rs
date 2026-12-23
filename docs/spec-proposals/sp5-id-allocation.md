@@ -29,6 +29,7 @@ accepts the change:
 - `Add Node` with an alias gets the next free node id, and `Add Comment` the next free comment id.
 - `Define … Name` with an alias gets the existing id if the name is already defined, otherwise
   the next free id.
+- `Set Source` ([SP17](sp17-references.md)) does the same, where the `binc.id` of the other document takes the place of the name.
 - Every later use of the alias in the same submission is replaced to match. An unknown alias is invalid.
 
 So when two clients define "color" at the same time, both end up using one id.

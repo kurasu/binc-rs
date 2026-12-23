@@ -24,7 +24,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), SetTime (SP16, which is a value of SetAttribute), AddComment, SetCommentText, ResolveComment,
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), SetTime (SP16) and SetReference (SP17), which are values of SetAttribute, SetSource (SP17), AddComment, SetCommentText, ResolveComment,
   RemoveComment (SP14), Transaction, Checkpoint (SP12), Snapshot (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
@@ -76,6 +76,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   small linear `AttributeStore` keyed by attribute-name id.
 - `time.rs` — `Time` (SP16): moments, times on the clock with a time zone, days and lengths, as one number each. It is always valid, and has the only text for them,
   which the tools show and read. There is no database of time zones here, so nothing turns a time on the clock into a moment.
+- `source.rs` — `Source` and `Reference` (SP17): other documents, by their `binc.id`, and attributes that mean a node there or here. A document never needs its sources to be valid. The node of a reference may not exist.
 - `readwrite.rs` — `ReadExt`/`WriteExt` extension traits. Fixed-width ints are **big-endian**.
   `read/write_length` is a custom varint; operation IDs are written with the *flipped* variant
   (`write_length_flipped`) for resilience. Operation framing: flipped id, size, content — so unknown
@@ -116,6 +117,7 @@ snapshot for reading; an edit copies the document while there is one, so drop vi
 this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `Error::Server` means that the server refused something, and `NotFound`, `NoConnection` and `LoginNeeded` are separate. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
+`sources.rs` opens sources (SP17) only for reading, files without a lock, which a thread reads again when they have changed. Those on other servers or outside of the folder need `allow_source` first, and a document from a server never leads to a local file.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
 server, which stays open. `list_with` returns the details, also for local folders. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
@@ -172,7 +174,7 @@ import), `watch.rs`, `login.rs`. Documents are paths or addresses, with a node a
 All output goes through `Output` and every error is a `Failure` with a `Kind` (`output.rs`), which has the exit code. Those codes, the kinds and the fields in `json.rs` are for
 scripts: only add to them, and list new ones in the help and in `docs/cli.md`.
 **Text from documents and servers must go through `text::safe` before it is printed,** or it could control
-the terminal. JSON from outside must never be able to read files. `completion.rs` answers shells. A token in `BINC_TOKEN` is used instead of a login.
+the terminal. JSON from outside must never be able to read files. `references.rs` finds the node for `People#/Walter Sobchak`. `completion.rs` answers shells. A token in `BINC_TOKEN` is used instead of a login.
 `tests/scripts.rs` runs the program as a script would, on files and on a server.
 
 ```bash
@@ -184,7 +186,7 @@ Without a command, `binc <place>` is a full-screen program (Ratatui), in `tui/`.
 document here or on a server, or `Home`, the list of `recent.rs` with what was used last. `tree/editing.rs` has the edits, each of which is one
 transaction, `edit.rs` the dialog for typing, and `tree/details.rs` the values next to the tree. `tree/history.rs` shows earlier states, which a thread
 finds with `binc-view/past.rs`. Drawing uses `Tree::view`, which is the state that is shown, and edits are refused while that is an earlier one. **New keys
-have to be added to `menu.rs`,** the list of all commands, which is also the help. Ids change when the server confirms a node, so `use_confirmed_ids` resolves
+have to be added to `menu.rs`,** the list of all commands, which is also the help. `tree/references.rs` follows references, also to other documents, and `App::trail` is the way back. Ids change when the server confirms a node, so `use_confirmed_ids` resolves
 all that are kept. `binc-view/input.rs` turns typed text into values, and `binc-view/xml.rs` imports XML. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
 `BINC_LOGIN_DIR` to a temporary folder. Opened documents of servers are stored below `HOME` as well. Views of the current state are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
 
@@ -268,7 +270,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, decided except for references (SP17), of how applications store tasks, events and people so that others can use them. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, all of it decided, of how applications store tasks, events and people so that others can use them. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

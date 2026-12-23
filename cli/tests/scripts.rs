@@ -763,6 +763,22 @@ fn use_sources(s: &Script, place: &str) {
             .contains("Bowling (#3)")
     );
 
+    // An edit can't add a source and read it at once, since nobody may have looked at the JSON
+    let id = &run(&["cat", &people, "--json"]).json()[0]["attributes"]["binc.id"]["value"];
+    let source = json!({"document": id, "name": "New", "address": "people.binc"});
+    let reference = json!({"type": "reference", "source": source, "node": 1, "name": "Donny"});
+    let first = json!({"op": "set", "node": 1, "attributes": {"a": reference}});
+    let second =
+        r#"{"op": "set", "node": 1, "attributes": {"b": {"type": "reference", "value": "New#1"}}}"#;
+    let fresh = format!("{place}fresh.binc");
+    run(&["new", &fresh]).text();
+    run(&["add", &fresh]).text();
+    let refused = run_edit(s, &fresh, &format!("{first}{second}"));
+    assert_eq!(refused.failed(), (2, "usage".to_string()));
+    assert_eq!(run_edit(s, &fresh, &first.to_string()).code, 0);
+    assert_eq!(run_edit(s, &fresh, second).code, 0);
+    assert_eq!(run(&["cat", &at(&fresh, "1"), "b"]).text(), "New#1\n");
+
     // In a copy, the references lead to the copies, and otherwise to where they did before
     let exported = run(&["export", &at(&plan, "/Bowling")]);
     let lines = String::from_utf8(exported.output).unwrap();

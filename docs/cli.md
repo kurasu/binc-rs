@@ -104,6 +104,7 @@ lists their ids.
 | `add`, `set`, `unset`, `mv`, `rm` | Edit nodes. Each command is one transaction, `-m` gives it a message. | |
 | `edit` | Read many edits from the input, as JSON, and make them one transaction | |
 | `comment` | Add, answer, resolve | |
+| `source` | List the other documents to which this one refers, or add one ([SP17](spec-proposals/sp17-references.md)) | |
 | `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
 | `watch` | Print changes as they happen | |
 | `export`, `import` | JSON in both directions, and XML only to import, as in the explorer | |
@@ -226,6 +227,7 @@ Known limits:
 | `a`, `A` | Add a node after the selected one, or in it. It gets the type of its neighbour. |
 | `e`, `t`, `#` | Change the name or the type. Add a tag, or take it away. |
 | `Tab` | To the values and comments on the right, and back. There, `Enter` changes the selected one, `a` adds a value, `x` removes it. |
+| `f` | Go to the node that the selected reference means, also in another document. `Enter` does the same, and `Esc` goes back to where one was. |
 | `c` | Write a comment. On a comment, `Enter` answers, `e` changes one of your own, `v` resolves it or opens it again. |
 | `m` | Pick up a node, go anywhere, also by searching, and put it below (`Enter`) or inside (`i`) the selected one |
 | `Shift` and an arrow | Move the node by one step |
@@ -238,6 +240,8 @@ Known limits:
 - **Values** are written as `minutes=40`. The type is the one that this attribute has elsewhere in the document. Otherwise `true`, `40` and `1.5` are a bool, an
   integer and a float, and everything else is text, also `007`. `minutes:u8=40` sets the type, and `photo:image=~/a.jpg` or `:binary=` reads a file. Arrays can't
   be changed in the terminal. The code for this is in `binc-view`, because the commands of step 4 need the same.
+- **References** are written as `who:reference=#/Soups/Leek`, or `who:reference=People#/Walter Sobchak` for a node of the source with that name. The other documents are at the root of the tree. One that is on another
+  server, or neither in the folder of the document nor below it, is only opened after a question, once. The names of nodes in other documents are those from when the reference was made.
 - **Text and comments** have a field with several lines, where `^S` saves. `^E` opens it in `$VISUAL` or `$EDITOR`. The file for that can only be read by
   the user, and is removed afterwards.
 - **Changes by others while somebody types:** if the same value was changed, the dialog says so and asks once. If the node is gone, the text stays in the dialog.
@@ -306,9 +310,11 @@ Known limits:
 - Integers with 64 bits are strings, and so are NaN and infinity. Binary data, images and arrays are Base64. `tree` and `cat` print only their sizes, and `export` and
   `cat DOCUMENT ATTRIBUTE` everything.
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
+- References ([SP17](spec-proposals/sp17-references.md)) are `{"type": "reference", "value": "People#2", "node": 2, "name": "Walter Sobchak", "source": {"id": 1, "document": …, "name": "People", "address": "people.binc"}}`,
+  without `source` for a node of the same document. To write one, the `value` is enough, also with names, such as `/Soups/Leek`, or the `node` with the `source`.
 - Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.
 - `export` prints one node on each line, parents first, because a tree can be deeper than a JSON parser allows. `import` gives the nodes new ids. The root goes into the node
-  where it is imported.
+  where it is imported. References to nodes of the export lead to the new ones. For others, the document that they are from becomes a source, so an export with references has the whole paths or addresses of documents.
 
 **Editing**
 - Each command is one transaction. Setting a value to what it is already changes nothing, and isn't in the history.
@@ -316,7 +322,9 @@ Known limits:
   fails, the exit code is 8.
 - Commands wait up to 3 seconds for a file that is open in another program, so several of them can run at the same time.
 - A file with a damaged end is not edited, since saving would remove what is after the damage. `repair` writes the rest to another file.
-- `edit` and `import` never read other files, whatever the JSON says. Only arguments such as `photo:image=a.jpg` do.
+- `edit` and `import` never read other files, whatever the JSON says. Only arguments such as `photo:image=a.jpg` do. The one exception is a reference such as `People#/Walter Sobchak` in `edit`, for which the source is read. It has to be
+  in the document already, not only in the same JSON.
+- A source that is elsewhere needs a yes. Adding it with `binc source` is one, and otherwise `binc source plan.binc --allow People`. The full-screen program has the same answers, which are in `binc/documents/sources`.
 - `cp` never replaces another document. Copying the same one again to a server is fine, because an answer may have been lost.
 
 **Completion** knows files, the servers that were used, documents on them, and nodes after `#/`. It gives up after 1.5 seconds, and doesn't read files with more than 20 MB. It was

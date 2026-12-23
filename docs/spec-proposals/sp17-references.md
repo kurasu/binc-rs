@@ -1,9 +1,10 @@
 # SP17: Sources and references
 
-Status: **proposed** 2026-12-23. To be decided by the spec owner. For the [draft of v2](binc-v2.md). Format change: two new operations. Not implemented.
+Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v2](binc-v2.md). Format change: two new operations.
+Implemented in binc-rs. What became clear while building it is [below](#details-from-building-it).
 
 A document can name other documents as its **sources,** and refer to their nodes. The idea is from the first drafts of binc, which had names for operations such as `AddSource` and `AddNodeFromSource`, but
-nothing that described them. This page explores it.
+nothing that described them. This page explored it first.
 
 ## What it is for
 
@@ -93,7 +94,21 @@ Node ids can be used for this, because a node keeps its id when it is moved, and
   folder and below it. For others it asks once, and remembers the answer on that computer, not in the document. **A document from a server never makes a program open a local file.**
 - **Copying nodes:** a reference to a node that is copied along points to the copy. If others go to another document, the old one becomes a source there.
 
-## What was tried
+## Details from building it
+
+These follow from the proposal, but it did not say them:
+
+- **If two people add the same source at the same time** with different names or addresses, the later one counts, as with any other change.
+- **An alias in a reference** (SP5) has to be one that the server knows: of a node that was added in the same submission, also if it was removed again since. Otherwise the submission is invalid. A node that was
+  removed before is meant by its id, as any other.
+- **A relative address never starts with `/`,** because that would mean different things in files and on servers. It can't lead out of a server with `..`, and `?` and `#` have to be percent-encoded.
+- **A link in the folder that leads elsewhere** counts as elsewhere.
+- **A document without a `binc.id` can't be a source.** The program doesn't write one into it, since sources are only read.
+- **A copy of a file at another place** has the same relative addresses, so it only finds sources that were copied along.
+
+**In `binc-repo`,** `open_source` opens one. A file is read without locking it, and looked at twice a second for changes by others. While it is only half written, or gone, the state before stays.
+
+## What was tried before
 
 On 2026-12-23, with `binc-server` and `binc-repo` as they are. The address of the source was an ordinary attribute, since the operations don't exist yet:
 
@@ -107,8 +122,8 @@ On 2026-12-23, with `binc-server` and `binc-repo` as they are. The address of th
 
 Everything was on one computer, so a real network adds its delay. So nothing in the protocol has to change for this.
 
-**One problem with local files:** a program locks each file that it opens. While a planning tool has `people.binc` open as a source, the address book could not save it. `binc-repo` needs a way to open a file only for reading, and to read it again when it
-has changed.
+**One problem with local files:** a program locks each file that it opens. While a planning tool has `people.binc` open as a source, the address book could not save it. So `binc-repo` needed a way to open a file only for reading, and to read it again when it
+has changed. It has that now.
 
 ## What it can't do
 
@@ -137,9 +152,9 @@ has changed.
 
 v1 readers skip both. Programs from before open such documents read-only. No file has to be converted: nothing has ever written the id 33.
 
-## To decide
+## Decided
 
-| # | Question | Suggested |
+| # | Question | Decision |
 |---|---|---|
 | 1 | A list of sources in the document, and references that use it? | Yes (B). Not an address in each reference. |
 | 2 | May operations use nodes of a source directly, such as adding something to them? | No (D). A node of our own that refers to it does the same, and the document stays complete on its own. |

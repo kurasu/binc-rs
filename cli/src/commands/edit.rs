@@ -19,10 +19,11 @@ use binc_view::changes::format_time;
 use binc_view::input::{Typed, parse_attribute, type_of};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// How long to try to get the connection back when it is lost in the middle of an edit
 const RETRY: Duration = Duration::from_secs(15);
@@ -113,6 +114,8 @@ pub struct Editing<'a, 'b> {
     author: String,
     context: &'a Context,
     pub location: Location,
+    /// Those that were there before. Only they are read, or JSON from anywhere could name a file to read.
+    sources: HashSet<Uuid>,
     pub added: Added,
 }
 
@@ -395,7 +398,13 @@ impl Editing<'_, '_> {
 
     /// The node that somebody means with a text such as `#/Soups/Tomato` or `People#2`
     fn find_reference(&self, text: &str) -> Result<AttributeValue> {
-        let find = |source: &Source| self.context.view_source(&self.location, source);
+        let find = |source: &Source| {
+            if !self.sources.contains(&source.document) {
+                let text = "a source that is new can only be used with the ids of its nodes";
+                return Err(Failure::usage(text));
+            }
+            self.context.view_source(&self.location, source)
+        };
         Ok(find_reference(self.tx.nodes(), &self.labels, text, find)?.into())
     }
 
@@ -505,8 +514,10 @@ impl Context {
         let mut is_same = false;
         let stop = || binc::error::Error::Io(std::io::ErrorKind::Other.into());
         let done = doc.transact_with(self.info(document, message), |tx| {
+            let sources = tx.nodes().sources().map(|(_, s)| s.document).collect();
             let mut editing = Editing {
                 tx,
+                sources,
                 labels: HashMap::new(),
                 known: HashMap::new(),
                 author: self.user(document),

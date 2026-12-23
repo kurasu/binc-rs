@@ -355,6 +355,8 @@ struct Peer {
     saved: Vec<Document>,
     /// The paths that this client has seen, also those of others
     paths: Vec<String>,
+    /// The documents of which it only knows the address any more, where there can be another one
+    forgotten: BTreeSet<usize>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -772,6 +774,7 @@ impl Simulation {
                 unclear: BTreeSet::new(),
                 saved: vec![Document::default(); paths.len()],
                 paths: PATHS.map(str::to_string).to_vec(),
+                forgotten: BTreeSet::new(),
             }
         });
         let peers = peers.collect();
@@ -1067,6 +1070,7 @@ impl Simulation {
             peer.client.connections(),
         );
         let mut documents = vec![];
+        let mut forgotten = peer.forgotten.clone();
         for (d, document) in peer.documents.iter().enumerate() {
             let replica = peer.client.replica(*document).unwrap();
             let mut unconfirmed = replica.unconfirmed();
@@ -1079,6 +1083,9 @@ impl Simulation {
                 _ => peer.saved[d].clone(),
             };
             let replica = Replica::resume(self.random.uuid(), saved, unconfirmed);
+            if replica.document_id().is_none() {
+                forgotten.insert(d);
+            }
             // Somebody may use an old address
             let path = match self.random.chance(50) && replica.document_id().is_some() {
                 true => PATHS[d],
@@ -1094,6 +1101,7 @@ impl Simulation {
         }
         let peer = &mut self.peers[i];
         peer.client = client;
+        peer.forgotten = forgotten;
         peer.documents = documents;
         // The ids may have been aliases
         peer.selected.fill(None);
@@ -1444,46 +1452,42 @@ impl Simulation {
 
     /// In the end, everyone knows what the others have selected
     fn check_people(&mut self) {
-        for d in 0..self.peers[0].documents.len() {
-            let mut all = vec![];
-            // It may be gone, and somebody may have found another one at an old path
-            let is_open = |peer: &Peer| {
-                let document = peer.documents[d];
-                let id = peer.client.replica(document).unwrap().document_id();
-                let status = peer.client.status(document);
-                status == Some(Status::Live) && id == Some(self.ids[d])
-            };
-            for peer in &self.peers {
-                if !is_open(peer) {
-                    all.push(None);
-                    continue;
-                }
-                let nodes = peer.client.replica(peer.documents[d]).unwrap().nodes();
-                let selected = peer.selected[d].as_ref().map(|selected| {
-                    let ids = selected.iter().map(|id| nodes.resolve(*id));
-                    let ids = ids.filter(|id| nodes.exists(*id) && id.index() < FIRST_ALIAS);
-                    ids.collect::<Vec<_>>()
-                });
-                all.push(selected);
-            }
+        for id in &self.ids {
+            // Somebody whose document is gone may have found another one at the old path, and have that open twice
+            let mut open = vec![];
             for (i, peer) in self.peers.iter().enumerate() {
-                if !is_open(peer) {
-                    continue;
-                }
-                let people = peer.client.people(peer.documents[d]).unwrap();
-                let mut people: Vec<_> = people.values().cloned().collect();
-                people.sort_by(|a, b| a.name.cmp(&b.name));
-                let mut expected = vec![];
-                for (j, nodes) in all.iter().enumerate() {
-                    if let Some(nodes) = nodes
-                        && j != i
-                        && all[i].is_some()
-                    {
-                        let (name, nodes) = (j.to_string(), nodes.clone());
-                        expected.push(Presence { name, nodes });
+                for (document, selected) in peer.documents.iter().zip(&peer.selected) {
+                    let replica = peer.client.replica(*document).unwrap();
+                    let status = peer.client.status(*document);
+                    if status != Some(Status::Live) || replica.document_id() != Some(*id) {
+                        continue;
                     }
+                    let nodes = replica.nodes();
+                    let selected = selected.as_ref().map(|selected| {
+                        let ids = selected.iter().map(|id| nodes.resolve(*id));
+                        let ids = ids.filter(|id| nodes.exists(*id) && id.index() < FIRST_ALIAS);
+                        ids.collect::<Vec<_>>()
+                    });
+                    open.push((i, *document, selected));
                 }
-                assert_eq!(people, expected, "client {i} sees other people");
+            }
+            let sorted = |mut people: Vec<Presence>| {
+                people.sort_by(|a, b| (&a.name, &a.nodes).cmp(&(&b.name, &b.nodes)));
+                people
+            };
+            for (i, document, selected) in &open {
+                let people = self.peers[*i].client.people(*document).unwrap();
+                let others = open.iter().filter(|(j, d, _)| (j, d) != (i, document));
+                let others = others.filter(|_| selected.is_some());
+                let expected = others.filter_map(|(j, _, nodes)| {
+                    let (name, nodes) = (j.to_string(), nodes.clone()?);
+                    Some(Presence { name, nodes })
+                });
+                assert_eq!(
+                    sorted(people.values().cloned().collect()),
+                    sorted(expected.collect()),
+                    "client {i} sees other people"
+                );
             }
         }
     }
@@ -1539,6 +1543,11 @@ impl Simulation {
             for (i, peer) in self.peers.iter_mut().enumerate() {
                 let document = peer.documents[d];
                 let replica = peer.client.replica(document).unwrap();
+                // Those who had nothing to lose have got another one that is there now, and changed that
+                if replica.document_id() != Some(self.ids[d]) {
+                    assert!(path.is_none() || peer.forgotten.contains(&d), "client {i}");
+                    continue;
+                }
                 // If the document is gone, changes that are not stored are still here
                 let mut left: Vec<Uuid> = vec![];
                 match path {
@@ -1551,8 +1560,6 @@ impl Simulation {
                         assert!(copy == *file, "client {i} has another document");
                         check_same(&view(replica.nodes()), &tree, &format!("client {i}"));
                     }
-                    // Those who had nothing to lose have got another one that is there now, and changed that
-                    None if replica.document_id() != Some(self.ids[d]) => continue,
                     None => {
                         assert_eq!(peer.client.status(document), Some(Status::Failed));
                         let drafts = replica.drafts().filter_map(|d| d.info.id);

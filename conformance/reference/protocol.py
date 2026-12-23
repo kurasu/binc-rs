@@ -64,6 +64,8 @@ CLIENT = {
     5: ("Submit", number, data, varints, later(number)),
     6: ("Close", number),
     7: ("Present", number, string, varints),
+    8: ("Move", string, uuid, string),
+    9: ("Delete", string, uuid),
 }
 SERVER = {
     65: ("Connected", number, string, number, varints),
@@ -72,8 +74,9 @@ SERVER = {
     68: ("Opened", number, uuid, number, number),
     69: ("Appended", number, number, digest, data),
     70: ("Accepted", number, boolean, string),
-    71: ("Error", number, string),
+    71: ("Error", number, string, later(lambda r: r.bytes(len(r.data) - r.position))),
     72: ("Person", number, number, boolean, string, varints),
+    73: ("Moved", number, string),
 }
 CLOSING = {1, 2, 3, 4}
 
@@ -131,6 +134,14 @@ def transactions(operations):
     return result
 
 
+def move(files, old, new):
+    """Give a file, or everything below a directory, another path, or remove it if that is empty"""
+    for file in [f for f in files if f == old or f.startswith(old + "/")]:
+        content = files.pop(file)
+        if new:
+            files[new + file[len(old) :]] = content
+
+
 def check(path):
     before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
     submitted, appended, ended = {}, {}, set()
@@ -169,6 +180,7 @@ def check(path):
             elif name == "Appended":
                 channel, revision, expected, operations = fields
                 copy = copies[first, channel]
+                assert copy.file, "a change of a document that is gone"
                 copy.append(operations)
                 assert len(copy.operations) == revision, "wrong revision"
                 assert copy.hash() == expected, "wrong hash"
@@ -190,10 +202,25 @@ def check(path):
                     people[key] = presence
                 else:
                     del people[key]
+            elif name == "Moved":
+                channel, new = fields
+                copy = copies[first, channel]
+                # The server tells everybody before it answers, so the first one tells what happened to the file
+                if copy.file in documents or copy.file in before:
+                    documents.setdefault(copy.file, before.pop(copy.file, None))
+                    move(documents, copy.file, new)
+                copy.file = new
             elif name == "Listing":
                 assert asked[0] == "List"
             elif name == "Done":
-                assert asked[0] in ("Create", "Close", "Present")
+                assert asked[0] in ("Create", "Close", "Present", "Move", "Delete")
+                if asked[0] == "Move":
+                    # If nobody has the file open
+                    move(before, asked[1][0], asked[1][2])
+                    move(documents, asked[1][0], asked[1][2])
+                if asked[0] == "Delete" and asked[1][0].startswith(".trash"):
+                    move(before, asked[1][0], "")
+                    move(documents, asked[1][0], "")
                 if asked[0] == "Present":
                     present[first, asked[1][0]] = asked[1][1:]
                 if asked[0] == "Create":

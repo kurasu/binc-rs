@@ -61,7 +61,9 @@ pub struct Config {
     pub max_connections: usize,
     /// Remove history from documents that is older than this. By default, everything is kept.
     pub keep_history: Option<Duration>,
-    /// How often to look for it in documents that are open
+    /// Remove documents for good that were deleted longer ago than this. By default, they stay in the trash.
+    pub keep_trash: Option<Duration>,
+    /// How often to look for old history in documents that are open, and into the trash
     pub compaction_interval: Duration,
     /// Web pages that may connect if there is no token, such as `https://example.com`. Those on this computer
     /// always can.
@@ -81,6 +83,7 @@ impl Config {
             max_array: DEFAULT_MAX_ARRAY_SIZE,
             max_connections: 1000,
             keep_history: None,
+            keep_trash: None,
             compaction_interval: Duration::from_secs(3600),
             origins: vec![],
         }
@@ -107,7 +110,7 @@ enum Input {
     Expired(ConnectionId),
     /// What is in a directory
     Listed(ListRequest, io::Result<Vec<Entry>>),
-    /// Look for old history
+    /// Look for old history, and into the trash
     Tick,
 }
 
@@ -422,7 +425,8 @@ pub fn start(config: Config) -> io::Result<Running> {
     storage.list_in_background(runtime.handle().clone(), inputs.downgrade());
     let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
         .with_max_array_size(config.max_array)
-        .with_history(config.keep_history.map(|keep| keep.as_millis() as u64));
+        .with_history(config.keep_history.map(|keep| keep.as_millis() as u64))
+        .with_trash(config.keep_trash.map(|keep| keep.as_millis() as u64));
     let login = config.login.clone().map(Login::new).transpose()?;
     if let Some(login) = &login {
         server = server.with_login(login.info());
@@ -444,14 +448,14 @@ pub fn start(config: Config) -> io::Result<Running> {
     let engine = std::thread::Builder::new()
         .name("engine".to_string())
         .spawn(move || run_engine(server, receiver, checker))?;
-    if config.keep_history.is_some() {
+    if config.keep_history.is_some() || config.keep_trash.is_some() {
         let (inputs, interval) = (inputs.clone(), config.compaction_interval);
         runtime.spawn(async move {
             loop {
-                tokio::time::sleep(interval).await;
                 if inputs.send(Input::Tick).await.is_err() {
                     return;
                 }
+                tokio::time::sleep(interval).await;
             }
         });
     }

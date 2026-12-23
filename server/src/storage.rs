@@ -3,7 +3,8 @@
 use crate::Input;
 use binc::summary::Summaries;
 use binc_protocol::directory;
-use binc_protocol::message::Entry;
+use binc_protocol::message::{Details, Entry, Kind};
+use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
 use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
@@ -16,6 +17,10 @@ use tokio::sync::mpsc::WeakSender;
 
 const LOCK_FILE: &str = ".binc-server.lock";
 const TEMPORARY_FILE: &str = ".binc-server.tmp";
+/// Has the moves in their order. In each line, there are the old path, a tab, and the new one.
+const MOVES_FILE: &str = ".binc-server.moves";
+/// What was removed for good, until that is done
+const REMOVED_DIRECTORY: &str = ".binc-server.removed";
 
 /// Only one server at a time can use a directory. Other programs can read the files. If one changes a file
 /// while a client has it open, then the next change by a client fails, and the clients get the file again.
@@ -29,6 +34,10 @@ pub struct FileStorage {
     changed: HashMap<String, Changed>,
     /// The directories in which files were replaced since then
     directories: HashSet<PathBuf>,
+    moves: Moves,
+    moves_file: File,
+    /// How many moves there were when those that lead to nothing were forgotten
+    checked_moves: usize,
     lists: Lists,
     /// Makes lists in the background
     background: Option<Background>,
@@ -48,6 +57,20 @@ struct Background {
     inputs: WeakSender<Input>,
     /// The number of lists that are being made
     running: Arc<AtomicUsize>,
+}
+
+/// The moves are only checked if there are more than twice this many
+const MIN_MOVES: usize = 500;
+
+/// Large directories take long. If this doesn't finish, the next start of the server goes on with it.
+fn remove_in_background(path: PathBuf) {
+    if fs::symlink_metadata(&path).is_ok() {
+        std::thread::spawn(move || {
+            if let Err(e) = fs::remove_dir_all(&path) {
+                log::warn!("can't remove {}: {e}", path.display());
+            }
+        });
+    }
 }
 
 /// If there are more, the engine makes them itself, and so everybody who asks has to wait
@@ -90,8 +113,42 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Names that clients can't use. The trash is the only one that starts with a dot and that they can.
 fn is_hidden(path: &str) -> bool {
+    let path = match path.strip_prefix(TRASH) {
+        Some("") => return false,
+        Some(rest) => rest.strip_prefix('/').unwrap_or(path),
+        None => path,
+    };
     path.split('/').any(|name| name.starts_with('.'))
+}
+
+/// Whether somebody can have a file with this name
+fn check_new(path: &str) -> io::Result<()> {
+    if is_hidden(path) || (cfg!(windows) && path.contains([':', '*', '?', '"', '<', '>', '|'])) {
+        let text = "this name is not allowed";
+        return Err(io::Error::new(ErrorKind::PermissionDenied, text));
+    }
+    Ok(())
+}
+
+/// The moves from a file, and how much of it is right. The server may have been stopped while it wrote the last one.
+fn read_moves(root: &Path, text: &str) -> (Moves, usize) {
+    let mut moves = Moves::default();
+    let length = text.rfind('\n').map_or(0, |end| end + 1);
+    let mut lines: Vec<_> = text[..length].lines().collect();
+    let mut length = length;
+    // Or between that and the move itself
+    if let Some((old, new)) = lines.last().and_then(|line| line.split_once('\t'))
+        && fs::symlink_metadata(root.join(old)).is_ok()
+        && fs::symlink_metadata(root.join(new)).is_err()
+    {
+        length -= lines.pop().map_or(0, str::len) + 1;
+    }
+    for (old, new) in lines.iter().filter_map(|line| line.split_once('\t')) {
+        moves.add(old, new);
+    }
+    (moves, length)
 }
 
 /// The path of something that exists. The name has to be exactly that on the disk, even if the file system
@@ -112,19 +169,79 @@ impl FileStorage {
         lock(&file, "another server uses this directory")?;
         // From a server that was stopped while it made a file
         let _ = fs::remove_file(root.join(TEMPORARY_FILE));
+        remove_in_background(root.join(REMOVED_DIRECTORY));
+
+        let mut options = OpenOptions::new();
+        let options = options.read(true).append(true).create(true);
+        let moves_file = options.open(root.join(MOVES_FILE))?;
+        let text = String::from_utf8_lossy(&fs::read(root.join(MOVES_FILE))?).into_owned();
+        let (moves, length) = read_moves(&root, &text);
+        moves_file.set_len(length as u64)?;
         let lists = Lists {
             root: root.clone(),
             known: Arc::default(),
         };
-        Ok(FileStorage {
+        let mut storage = FileStorage {
             root,
             _lock: file,
             sizes: HashMap::new(),
             changed: HashMap::new(),
             directories: HashSet::new(),
+            moves,
+            moves_file,
+            checked_moves: 0,
             lists,
             background: None,
-        })
+        };
+        storage.forget_moves()?;
+        Ok(storage)
+    }
+
+    /// Forget moves that lead to nothing any more, if there may be many of them
+    fn forget_moves(&mut self) -> io::Result<()> {
+        if self.moves.len() <= self.checked_moves * 2 {
+            return Ok(());
+        }
+        let count = self.moves.len();
+        let root = &self.root;
+        self.moves
+            .forget(|path| fs::symlink_metadata(root.join(path)).is_ok());
+        self.checked_moves = self.moves.len().max(MIN_MOVES);
+        if self.moves.len() == count {
+            return Ok(());
+        }
+        let lines = self
+            .moves
+            .iter()
+            .map(|(old, new)| format!("{old}\t{new}\n"));
+        let text: String = lines.collect();
+        self.write_new(&self.root.join(MOVES_FILE), text.as_bytes(), None)?;
+        sync_directory(&self.root)?;
+        let mut options = OpenOptions::new();
+        self.moves_file = options.append(true).open(self.root.join(MOVES_FILE))?;
+        Ok(())
+    }
+
+    /// Give a file or directory another name on the disk, and make sure that it keeps it after a crash
+    fn rename_on_disk(&self, old: &Path, new: &Path) -> io::Result<()> {
+        let parent = |path: &Path| path.parent().expect("it is in the root").to_path_buf();
+        fs::rename(old, new)?;
+        let result = sync_directory(&parent(new)).and_then(|()| sync_directory(&parent(old)));
+        if result.is_err() {
+            // Nobody knows which one it would have then
+            let _ = fs::rename(new, old);
+        }
+        result
+    }
+
+    /// Remove directories of the trash that are empty, beginning with this one
+    fn clean_trash(&self, directory: &Path) {
+        let trash = self.root.join(TRASH);
+        let mut directories = directory.ancestors();
+        // This fails if there is something
+        while let Some(directory) = directories.next().filter(|d| d.starts_with(&trash))
+            && fs::remove_dir(directory).is_ok()
+        {}
     }
 
     /// Make lists in the background from now on, and send them to the engine
@@ -220,13 +337,7 @@ impl Storage for FileStorage {
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        if is_hidden(path) || (cfg!(windows) && path.contains([':', '*', '?', '"', '<', '>', '|']))
-        {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "this name is not allowed",
-            ));
-        }
+        check_new(path)?;
         let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
         let directory = self.make_directories(directory)?;
         let full = directory.join(name);
@@ -320,12 +431,109 @@ impl Storage for FileStorage {
         self.sizes.insert(path.to_string(), length);
         Ok(())
     }
+
+    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+        let full = match self.existing(path) {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(None);
+            }
+            result => result?,
+        };
+        let metadata = fs::metadata(&full)?;
+        if metadata.is_dir() {
+            return Ok(Some(Kind::Unknown));
+        }
+        let summary = self.lists.known.get(&[(full, metadata)]).pop();
+        Ok(Some(match summary {
+            Some(Ok(Some(summary))) => Kind::Document {
+                id: summary.id,
+                document_type: summary.document_type,
+            },
+            Some(Ok(None)) => Kind::Other,
+            // It is there, but nobody can tell what it is
+            _ => Kind::Unknown,
+        }))
+    }
+
+    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
+        check_new(new)?;
+        let old_full = self.existing(path)?;
+        let (directory, name) = new.rsplit_once('/').unwrap_or(("", new));
+        let new_full = self.make_directories(directory)?.join(name);
+        // On a file system that doesn't distinguish them, only the case of the letters may be different
+        if fs::symlink_metadata(&new_full).is_ok()
+            && !fs::canonicalize(&new_full).is_ok_and(|found| found == old_full)
+        {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+
+        // If the server is stopped in between, `read_moves` finds out
+        let length = self.moves_file.metadata()?.len();
+        let line = format!("{path}\t{new}\n");
+        let result = (self.moves_file.write_all(line.as_bytes()))
+            .and_then(|()| self.moves_file.sync_data())
+            .and_then(|()| self.rename_on_disk(&old_full, &new_full));
+        if result.is_err() {
+            let _ = self.moves_file.set_len(length);
+            return result;
+        }
+        self.moves.add(path, new);
+        if is_in_trash(path) {
+            self.clean_trash(old_full.parent().expect("it is in the root"));
+        }
+        // Those that have not been synced are still open
+        let below = |p: &String| after_move(p, path, new);
+        let sizes = std::mem::take(&mut self.sizes).into_iter();
+        self.sizes = sizes.map(|(p, s)| (below(&p).unwrap_or(p), s)).collect();
+        let changed = std::mem::take(&mut self.changed).into_iter();
+        self.changed = changed.map(|(p, c)| (below(&p).unwrap_or(p), c)).collect();
+        // Files may have been replaced in one that has another name now, and that name has been synced
+        let old_directories = std::mem::take(&mut self.directories).into_iter();
+        let moved = |d: PathBuf| match d.strip_prefix(&old_full) {
+            Ok(rest) if rest.as_os_str().is_empty() => new_full.clone(),
+            Ok(rest) => new_full.join(rest),
+            Err(_) => d,
+        };
+        self.directories = old_directories.map(moved).collect();
+        self.forget_moves()
+            .unwrap_or_else(|e| log::warn!("can't write the list of moves again: {e}"));
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) -> io::Result<()> {
+        let full = self.existing(path)?;
+        // Out of the way first, which is fast also for a large directory
+        let removed = self.root.join(REMOVED_DIRECTORY);
+        fs::create_dir_all(&removed)?;
+        let mut names = (0..).map(|n: u64| removed.join(n.to_string()));
+        let target = names.find(|name| fs::symlink_metadata(name).is_err());
+        let target = target.expect("there is always another number");
+        self.rename_on_disk(&full, &target)?;
+        remove_in_background(target);
+        self.clean_trash(full.parent().expect("it is in the root"));
+        self.sizes.retain(|p, _| !is_below(p, path));
+        self.changed.retain(|p, _| !is_below(p, path));
+        self.directories.retain(|d| !d.starts_with(&full));
+        Ok(())
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    fn trash(&mut self) -> io::Result<Vec<String>> {
+        let request = ListRequest::new(TRASH, Details::NONE);
+        match self.lists.make(&request) {
+            Ok(entries) => Ok(entries.into_iter().map(|e| e.name).collect()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binc_protocol::message::Details;
 
     struct Folder(PathBuf);
 
@@ -429,6 +637,83 @@ mod tests {
         assert_eq!(kind(storage.read(LOCK_FILE)), ErrorKind::NotFound);
         assert!(storage.create(".hidden/a", b"").is_err());
         assert!(list(&mut storage, ".hidden").is_err());
+    }
+
+    #[test]
+    fn moves() {
+        let folder = Folder::new("moves");
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.create("a/b", b"12").unwrap();
+        storage.create("other", b"1").unwrap();
+        storage.append("a/b", b"3").unwrap();
+        storage.rename("a/b", "a/c/d").unwrap();
+        // It can still be changed before and after that is synced
+        storage.append("a/c/d", b"4").unwrap();
+        storage.sync().unwrap();
+        storage.replace("a/c/d", b"new").unwrap();
+        storage.rename("a", "x/y").unwrap();
+        storage.append("x/y/c/d", b"5").unwrap();
+        storage.sync().unwrap();
+        assert_eq!(storage.read("x/y/c/d").unwrap(), b"new5");
+        assert!(storage.moves().find("a/b").contains(&"x/y/c/d".to_string()));
+
+        let renamed = |storage: &mut FileStorage, old, new| kind(storage.rename(old, new));
+        let s = &mut storage;
+        assert_eq!(renamed(s, "x/y/c/d", "other"), ErrorKind::AlreadyExists);
+        assert_eq!(renamed(s, "x", "other"), ErrorKind::AlreadyExists);
+        assert_eq!(renamed(s, "a", "b"), ErrorKind::NotFound);
+        assert_eq!(renamed(s, "other", ".b"), ErrorKind::PermissionDenied);
+        assert_eq!(renamed(s, LOCK_FILE, "b"), ErrorKind::NotFound);
+        // Also where these are the same name
+        storage.rename("other", "Other").unwrap();
+        assert_eq!(kind(storage.read("other")), ErrorKind::NotFound);
+        assert_eq!(storage.read("Other").unwrap(), b"1");
+
+        storage.rename("Other", ".trash/1/Other").unwrap();
+        assert_eq!(storage.trash().unwrap(), ["1"]);
+        assert!(
+            !list(&mut storage, "")
+                .unwrap()
+                .iter()
+                .any(|e| e.name == TRASH)
+        );
+        assert_eq!(list(&mut storage, ".trash/1").unwrap()[0].name, "Other");
+        assert!(matches!(storage.find(".trash/1"), Ok(Some(Kind::Unknown))));
+        assert!(matches!(
+            storage.find(".trash/1/Other"),
+            Ok(Some(Kind::Other))
+        ));
+        assert!(matches!(storage.find("Other/x"), Ok(None)));
+
+        // They are still known after the server was stopped, also while it wrote another one
+        let file = folder.0.join(MOVES_FILE);
+        let text = fs::read_to_string(&file).unwrap();
+        for end in ["", "x\tz\n", "x\tz", "\u{1F600}"] {
+            drop(storage);
+            fs::write(&file, format!("{text}{end}")).unwrap();
+            storage = FileStorage::new(&folder.0).unwrap();
+            assert_eq!(storage.moves().find("other"), [".trash/1/Other"]);
+            assert!(storage.moves().find("a/b").contains(&"x/y/c/d".to_string()));
+            assert!(storage.moves().find("x").is_empty());
+            storage.rename("x", "z").unwrap();
+            assert!(storage.moves().find("a/b").contains(&"z/y/c/d".to_string()));
+            storage.rename("z", "x").unwrap();
+        }
+
+        storage.rename(".trash/1/Other", "Other").unwrap();
+        assert!(!folder.0.join(TRASH).exists());
+        storage.rename("x", ".trash/2/x").unwrap();
+        storage.read(".trash/2/x/y/c/d").unwrap();
+        storage.append(".trash/2/x/y/c/d", b"6").unwrap();
+        storage.remove(".trash/2/x").unwrap();
+        assert!(!folder.0.join(TRASH).exists());
+        assert!(storage.trash().unwrap().is_empty());
+        storage.sync().unwrap();
+        // Moves of what is gone are not kept for ever
+        drop(storage);
+        let storage = FileStorage::new(&folder.0).unwrap();
+        assert!(storage.moves().find("a/b").is_empty());
+        assert_eq!(storage.moves().find("other"), ["Other"]);
     }
 
     #[cfg(unix)]

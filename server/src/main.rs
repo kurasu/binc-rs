@@ -53,6 +53,11 @@ struct Arguments {
     /// that. By default, everything is kept.
     #[arg(long, value_name = "AGE", value_parser = age)]
     keep_history: Option<Duration>,
+
+    /// Remove documents for good that were deleted longer ago than this, such as 30d. By default, they stay in the trash
+    /// until somebody removes them there.
+    #[arg(long, value_name = "AGE", value_parser = age)]
+    keep_trash: Option<Duration>,
 }
 
 fn age(text: &str) -> Result<Duration, String> {
@@ -108,6 +113,7 @@ fn main() -> ExitCode {
     config.max_array = arguments.max_array.saturating_mul(1 << 20);
     config.max_connections = arguments.max_connections;
     config.keep_history = arguments.keep_history;
+    config.keep_trash = arguments.keep_trash;
     let directory = config.directory.display().to_string();
     match start(config) {
         Ok(server) => {

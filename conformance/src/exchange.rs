@@ -4,6 +4,7 @@ use crate::{Result, parse_hex};
 use binc::summary::Summary;
 use binc_protocol::frame;
 use binc_protocol::message::{Entry, FileInfo, Kind, ServerMessage};
+use binc_protocol::moves::{Deleted, Moves, TRASH, after_move, is_below};
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Server, Storage};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -61,7 +62,7 @@ impl Exchange {
 }
 
 #[derive(Default)]
-struct Memory(Files);
+struct Memory(Files, Moves);
 
 impl Memory {
     fn entries(&self, path: &str) -> io::Result<Vec<Entry>> {
@@ -145,12 +146,43 @@ impl Storage for Memory {
         file.truncate(usize::try_from(length).map_err(io::Error::other)?);
         Ok(())
     }
+
+    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+        let is_directory = || self.0.keys().any(|p| is_below(p, path));
+        let found = self.0.get(path).map(|data| kind(data));
+        Ok(found.or_else(|| is_directory().then_some(Kind::Unknown)))
+    }
+
+    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
+        if self.find(new)?.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let files = std::mem::take(&mut self.0).into_iter();
+        let renamed = files.map(|(p, data)| (after_move(&p, path, new).unwrap_or(p), data));
+        self.0 = renamed.collect();
+        self.1.add(path, new);
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) -> io::Result<()> {
+        self.0.retain(|p, _| !is_below(p, path));
+        Ok(())
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.1
+    }
+
+    fn trash(&mut self) -> io::Result<Vec<String>> {
+        let entries = self.entries(TRASH).unwrap_or_default();
+        Ok(entries.into_iter().map(|e| e.name).collect())
+    }
 }
 
 /// Let the server of binc-rs answer the messages of the clients. Returns everything that happens, and the
 /// files afterwards.
 pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
-    let storage = Memory(exchange.before.clone());
+    let storage = Memory(exchange.before.clone(), Moves::default());
     let mut server = Server::new(storage, "test", TOKEN, MAX_MESSAGE);
     let mut connections: BTreeMap<u64, ConnectionId> = BTreeMap::new();
     let mut steps = vec![];
@@ -247,7 +279,14 @@ fn describe(message: &[u8]) -> Result<String> {
             Some(reason) => format!("Accepted {count}, then rejected one: {reason}"),
             None => format!("Accepted {count}"),
         },
-        Some(ServerMessage::Error(e)) => format!("Error: {}", e.text),
+        Some(ServerMessage::Error(e)) => match e.moved {
+            Some(path) => format!("Error: {}, but it is {path} now", e.text),
+            None => format!("Error: {}", e.text),
+        },
+        Some(ServerMessage::Moved { channel, path }) => match path {
+            Some(path) => format!("Moved: channel {channel} is {path} now"),
+            None => format!("Moved: the document of channel {channel} is gone"),
+        },
         Some(ServerMessage::Person {
             channel,
             person,
@@ -261,7 +300,7 @@ fn describe(message: &[u8]) -> Result<String> {
 }
 
 /// Whether a message is what is expected. What servers may choose is left out: their name, the list of operations
-/// that they know, the times of files, and texts for users.
+/// that they know, the times of files and in the trash, and texts for users.
 fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
     let simplify = |message: &[u8]| -> Result<_> {
         let (request, message) = ServerMessage::decode(message)?;
@@ -276,7 +315,11 @@ fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
             ServerMessage::Accepted { rejected, .. } => {
                 rejected.iter_mut().for_each(String::clear);
             }
-            ServerMessage::Error(e) => e.text.clear(),
+            ServerMessage::Error(e) => {
+                e.text.clear();
+                e.moved.iter_mut().for_each(remove_time);
+            }
+            ServerMessage::Moved { path, .. } => path.iter_mut().for_each(remove_time),
             ServerMessage::Listing { entries, .. } => {
                 let files = entries.iter_mut().filter_map(|e| e.file.as_mut());
                 files.for_each(|file| file.time = 0);
@@ -286,6 +329,14 @@ fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
         Ok((request, message))
     };
     Ok(simplify(actual)? == simplify(expected)?)
+}
+
+/// Leave out when something was put into the trash
+fn remove_time(path: &mut String) {
+    let deleted = Deleted::read(path).map(|deleted| format!("{TRASH}/{}", deleted.path));
+    if let Some(deleted) = deleted {
+        *path = deleted;
+    }
 }
 
 /// Like `matches`, for a step

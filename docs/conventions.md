@@ -1,0 +1,210 @@
+# Conventions for data
+
+Status: **draft** of 2026-12-23, for the spec owner to decide. Nothing in it is accepted or built. The [questions](#to-decide) are at the end.
+
+## The idea
+
+Applications share data, and not only files. Two calendars work on the same events. A planning application shows the tasks of one program next to
+the people of another. For that, they have to agree on how a task, an event and a person are stored.
+
+```
+conventions   what a task, an event or a person looks like
+protocols     how programs exchange documents
+format        nodes, types, attributes, tags, history
+```
+
+Conventions only use the format. The format and the protocols never refer to them, so generic tools and servers need no change, and show such data as any other.
+
+A document for planning a party, with all three kinds, as `binc tree` prints it (without the ids of the nodes):
+
+```
+People
+  Anna Berg  binc.person  uid=a1  birthday=1980-05-01
+    binc.contact  kind=email  value=anna@example.com  label=work
+Spring party
+  Book a room  binc.task  [urgent]  uid=t1  due=2027-03-01
+    Anna Berg  binc.link  role=assignee  to=#a1
+    Ask for prices  binc.task  uid=t2  status=completed  com.example.color=red
+  Planning  binc.event  uid=e1  start=2027-01-11T18:00:00[Europe/Berlin]  duration=PT1H30M  repeat=FREQ=WEEKLY;COUNT=8
+    binc.event.change  of=2027-01-25T18:00:00  status=cancelled
+```
+
+## Rules for all conventions
+
+### 1. The type of a node says what it is
+
+`People` and `Spring party` have no type here, so they are only for order. An application looks for the types that it knows, anywhere in the tree, and doesn't
+depend on what is around them.
+
+A node has one type. Something that is a task and an event at once is two nodes, or a task with a `start`.
+
+### 2. Names tell who defines them
+
+| Name | Belongs to | Example |
+|---|---|---|
+| Without a dot | The application that `binc.type` names, for its own data. Nobody else knows what it means. | `note` |
+| `binc.` | The spec owner, as SP4 has reserved it | `binc.task` |
+| A domain in reverse, and a name | Whoever owns the domain | `com.example.recipe` |
+
+- This is for the names of types. **Attributes without a dot are defined by the type of the node:** `due` in a `binc.task` is what `binc.task` says.
+- **An application that adds something of its own to such a node uses a full name,** as `com.example.color` above. Otherwise it collides sooner or later. That has happened with
+  posts pinned to profiles in the [AT Protocol](https://atproto.com/blog/pinned-posts): several clients had added `pinnedPost` by themselves, and then the owner added a field with
+  the same name and another kind of value.
+- Long names cost nothing, because a file has each name only once.
+- Tools can show only the last part.
+
+### 3. Leave alone what you don't know
+
+An application changes only the attributes it knows. It keeps all others, also nodes in a task whose type it doesn't know, and moves them along. If a value is one it doesn't
+know, such as a new `status`, it shows it as it is, and doesn't correct it.
+
+It has to accept what others do. `binc-todo` never has an open item in one that is done, for example. That is a rule of that program and not of the convention, so
+another one can leave it that way.
+
+### 4. A convention only grows
+
+- Fields can be added, and are always optional. A program can't rely on one being there.
+- What a field means never changes. What would be read wrongly by older programs gets a new type, such as `binc.event2`.
+- So there are no version numbers. With several programs editing one document, there is no moment when all of them are new.
+- What changes the meaning of the rest has to be there from the start. `repeat` is in the first version for that reason: a program that doesn't know it would show a weekly
+  event once.
+
+### 5. One attribute for what belongs together
+
+Two people can edit at the same time, and the last one wins for each attribute. So a time and its time zone are one value. A list, such as the people who take part, is a node for each
+entry, so that two people can add one without losing either.
+
+### 6. Links
+
+What others can link to has a `uid`, a text that is unique everywhere. New ones are a UUID. Imported ones keep the one from their calendar or address book. **The id of
+a node isn't enough:** it is only valid in one document, and an import or a move to another document gives a new one. A copy that goes its own way gets a new `uid`. If two nodes have the
+same one anyway, the first in the tree counts.
+
+A link is a node of type `binc.link`, in the node that links:
+
+| | |
+|---|---|
+| Name | What it links to, as text, as it was when the link was made |
+| `to` | `#a1` in the same document. For another one, its `binc.id` comes first: `urn:uuid:818f28ae-f280-4315-9786-79a255ae4f2e#a1` |
+| `role` | What the link is for, such as `assignee` or `participant` |
+| `at` | Optional: an address where the other document was, such as `binc://host/people.binc` |
+
+- **If the other document is gone, or somebody can't read it,** they still see the name. The link stays.
+- The name can be out of date. A program that can follow the link shows the current one.
+- `at` is only a hint, and the `binc.id` of what is found there has to match. **A program never opens an address on another server by itself,** only when the user asks. Otherwise a document
+  could find out who reads it.
+- Links go in one direction. Finding everything that links to a person means to look through the documents.
+
+### 7. Fields that several types have
+
+| | Type of value | |
+|---|---|---|
+| Name of the node | | The title, or the name of a person. So generic tools show something useful. |
+| `uid` | String | See above |
+| `text` | String | A description, plain, with several lines |
+| Tags | | Labels that people choose, such as `urgent`. Never what a program needs to work, so that a label can't change the meaning. |
+| Order of nodes | | The order that people have chosen |
+| Comments | | Those of the format, [SP14](spec-proposals/sp14-comments.md) |
+
+Who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time.
+
+**Times** are of two kinds:
+
+- **What somebody has planned** is a string with the time on the clock there: `2027-03-20` for a whole day, `2027-01-11T18:00:00[Europe/Berlin]` with a time zone, or without one for the same time
+  everywhere. It isn't stored in UTC, because it would be wrong once a country changes its rules.
+- **What has happened** is a u64 in milliseconds since 1970, as in the rest of binc.
+
+The brackets are those of [RFC 9557](https://www.rfc-editor.org/rfc/rfc9557.html), without the offset, which would be the same mistake as UTC. Splitting at the bracket is enough to read it.
+
+## The first three
+
+The meaning comes from iCalendar and vCard, because everybody has data in those. Names are those of their newer forms in JSON,
+[JSCalendar](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendarbis/) and [JSContact](https://www.rfc-editor.org/rfc/rfc9553.html), where they are easier to understand.
+
+### `binc.task`
+
+| Field | Value | iCalendar |
+|---|---|---|
+| `status` | Missing or `needs-action`: open. `in-process`, `completed`, `cancelled`. | `STATUS` |
+| `completed` | u64: when. Only counts if the status is `completed`. | `COMPLETED` |
+| `due`, `start` | A planned time | `DUE`, `DTSTART` |
+| Links | `assignee` | `ATTENDEE` |
+| Nodes of type `binc.task` in it | Smaller tasks, to any depth | `RELATED-TO` |
+
+Tasks were in the first version of JSCalendar, [RFC 8984](https://www.rfc-editor.org/rfc/rfc8984.html). The current draft of the next one takes them out for now, and leaves them to later work. So the basis here is `VTODO` of
+iCalendar.
+
+### `binc.event`
+
+| Field | Value | iCalendar |
+|---|---|---|
+| `start` | A planned time. The only field that has to be there. | `DTSTART` |
+| `duration` | `PT1H30M`, or `P2D` for whole days. It isn't the end, so that moving an event changes one value. | `DURATION` |
+| `status` | Missing: `confirmed`. `tentative`, `cancelled`. | `STATUS` |
+| `location` | String | `LOCATION` |
+| `repeat` | A rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO`. Most languages have a library for it. | `RRULE` |
+| Links | `participant`, with `reply`: missing, `accepted`, `declined` or `tentative` | `ATTENDEE`, `PARTSTAT` |
+| Nodes of type `binc.event.change` | One time of a repeated event that is different: `of` is when it would have been, and the other fields are what changes. `cancelled` takes it out. | `RECURRENCE-ID`, `EXDATE` |
+
+If the start of a repeated event changes, `of` has to change with it, by the program that does it. iCalendar has the same problem.
+
+### `binc.person`
+
+| Field | Value | vCard |
+|---|---|---|
+| `organization`, `birthday` | String. A birthday without a year is `--05-01`. | `ORG`, `BDAY` |
+| `photo` | Image, [in the document](spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `PHOTO` |
+| Nodes of type `binc.contact` | `kind`: `email`, `phone`, `address` or `url`. `value`, and `label`, such as `work`. | `EMAIL`, `TEL`, `ADR`, `URL` |
+
+The name is one text. Splitting it into given name and family name doesn't work everywhere, and can be added later for sorting.
+
+**Not in it: who has which login.** The server writes a name as the author, which can change and doesn't have to be unique, and it doesn't tell the lasting id from the provider. So a program can't find out by
+itself which person somebody is, and has to ask once. More would need a change to the protocol.
+
+### Not now
+
+Reminders, tasks that repeat, attachments, priorities, groups of people, and calendars with a color. All of them can be added later without changing what is here.
+
+## Which documents an application may edit
+
+SP7 says that an application should not edit a document with a type it doesn't know. With conventions, that is too strict: a calendar has to be able to change the events in the document of a planning application.
+
+**Suggested:** an application may change nodes of types that it knows, in every document. New ones go next to others of the same type. It asks before it adds the first one to a document of
+another application. For documents that belong to no application, such as an address book, there is a type of its own, `https://github.com/kurasu/binc#data`, which means: whoever knows a type may add nodes of it anywhere.
+
+Rights are for whole documents. So what not everybody may see has to be in another document, and links point there.
+
+## How conventions are written down
+
+As text like this, with **example files** next to it: a document, and what a program should find in it, as in the [conformance suite](../conformance/README.md). There is no language for schemas, as
+decided in SP7. `binc export` shows such an example so that people can read it.
+
+One page for each convention, with its own number of changes. They don't belong to binc v2, so that neither has to wait for the other.
+
+## What was tried
+
+On 2026-12-23, with the commands of `binc` and a small program that isn't part of the repository:
+
+- **A document as above,** with two tasks, two events and a person, was turned into iCalendar and vCard and back. All fields were the same, also the changed and cancelled time of a repeated event, the smaller
+  task and the color of another application. Links and unknown attributes needed fields of our own (`X-`). Only that program read the files, **no real calendar was tried**, and an export for those also has to describe the time zones.
+- **Imported into a document with other nodes,** everything got new ids. The links still found the person, because they use the `uid`.
+- **Ids of removed nodes** are not used again, on files and on a server. For files, that was also tried after compaction. So they would be safe in one document, but not beyond.
+- **Full names** work in the command line, such as `binc add plan.binc --type binc.task com.example.color=red`.
+
+## What it would mean for binc-todo
+
+It is the natural first application, with a small change: `item` becomes `binc.task`, and the tag `done` becomes `status=completed`. `note`, its color, and the tags `pinned`, `archived` and `trashed` are its own data and stay. Any program that
+knows tasks could then show and finish what is in a note. Documents from before need a conversion.
+
+## To decide
+
+| # | Question | Suggested |
+|---|---|---|
+| 1 | How do names stay unique? | Dots: `binc.` for ours, a domain in reverse for others, and nothing for private ones. URIs as in SP7 would also work, but are long to type and look as if they could be opened. |
+| 2 | May an application edit what it knows in the documents of others? | Yes, as described, which changes SP7 |
+| 3 | How do links work? | `uid`, and nodes of type `binc.link` with the name as a fallback |
+| 4 | Versions? | None: conventions only grow, and get a new type otherwise |
+| 5 | Is `done` a tag or an attribute? | An attribute. Tags belong to people. |
+| 6 | Times as text with the time zone, or as numbers? | Text for what is planned, numbers for what has happened |
+| 7 | Are these fields right for tasks, events and people? | As few as possible at first |
+| 8 | Which comes first? | Tasks and people, in `binc-todo`, with somebody assigned to a task. Events after that, because repeating is most of the work. |

@@ -544,8 +544,22 @@ impl Tree {
         problem.map(|text| (text, true))
     }
 
+    fn is_offline(&self) -> bool {
+        matches!(
+            self.doc.location(),
+            Location::Server {
+                status: ServerStatus::Offline(_),
+                ..
+            }
+        )
+    }
+
     /// The most important keys, and what they do now
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        // The dialog has its own
+        if self.is_modal() {
+            return vec![];
+        }
         let mut keys = if self.moving.is_some() {
             vec![
                 ("↵", "put it below"),
@@ -577,6 +591,9 @@ impl Tree {
                 ("/", "search"),
             ]
         };
+        if self.is_offline() {
+            keys.insert(0, ("r", "connect now"));
+        }
         keys.extend([("?", "help"), ("q", "quit")]);
         keys
     }

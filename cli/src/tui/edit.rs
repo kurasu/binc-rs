@@ -153,7 +153,8 @@ impl Editor {
         } else if self.is_long {
             self.area.insert_str(text);
         } else {
-            self.area.insert_str(text.trim_matches('\n').replace('\n', " "));
+            self.area
+                .insert_str(text.trim_matches('\n').replace('\n', " "));
         }
     }
 

@@ -177,7 +177,7 @@ binc-cli ── commands      gui ── the explorer
 
 ### The trial
 
-`binc <place>` opens the full-screen program, for folders, servers and documents. It can only look, not edit. The other commands are still the old
+`binc <place>` opens the full-screen program, for folders, servers and documents. It shows and edits them. The other commands are still the old
 ones. Measured on a Mac, in a release build:
 
 | | Time |
@@ -211,7 +211,7 @@ What we learned:
   offered. Then it goes on with what somebody wanted to open.
 - **Search:** `/` filters a folder while typing. In a document it looks in names, types, tags, texts, numbers and comments, and goes to the first match.
   All words have to occur, in any order. It doesn't look inside of the documents of a folder, because all of them would have to be received.
-- **Comments** are below the attributes. They can't be written before step 3.
+- **Comments** are below the attributes.
 
 Searching in a tree with 101,001 nodes takes 10 ms for each key, at worst 12 ms, with drawing.
 
@@ -219,7 +219,42 @@ Known limits:
 - At the start, the program asks the terminal whether it can show pictures. What is typed in that moment, usually some milliseconds, is lost.
 - Servers from logins of older versions are only listed after the login is renewed, because the password store can't list them.
 
-If you would rather have scripts next, step 4 can come before step 3.
+### Live editing, as it is built
+
+| Keys | What they do |
+|---|---|
+| `a`, `A` | Add a node after the selected one, or in it. It gets the type of its neighbour. |
+| `e`, `t`, `#` | Change the name or the type. Add a tag, or take it away. |
+| `Tab` | To the values and comments on the right, and back. There, `Enter` changes the selected one, `a` adds a value, `x` removes it. |
+| `c` | Write a comment. On a comment, `Enter` answers, `e` changes one of your own, `v` resolves it or opens it again. |
+| `m` | Pick up a node, go anywhere, also by searching, and put it below (`Enter`) or inside (`i`) the selected one |
+| `Shift` and an arrow | Move the node by one step |
+| `x` | Remove |
+| `u`, `U` | Undo, and do it again. `^Z` and `^R` as well. |
+| `s`, `^S` | Mark a version with a name. Save a file, which also marks a version, as in the explorer. |
+| `r` | Connect now. Without it, the program tries again after a while, at most 30 seconds. |
+| `n` in a folder | Make a new document, here or on a server |
+
+- **Values** are written as `minutes=40`. The type is the one that this attribute has elsewhere in the document. Otherwise `true`, `40` and `1.5` are a bool, an
+  integer and a float, and everything else is text, also `007`. `minutes:u8=40` sets the type, and `photo:image=~/a.jpg` or `:binary=` reads a file. Arrays can't
+  be changed in the terminal. The code for this is in `binc-view`, because the commands of step 4 need the same.
+- **Text and comments** have a field with several lines, where `^S` saves. `^E` opens it in `$VISUAL` or `$EDITOR`. The file for that can only be read by
+  the user, and is removed afterwards.
+- **Changes by others while somebody types:** if the same value was changed, the dialog says so and asks once. If the node is gone, the text stays in the dialog.
+- **Pasting** only puts text into a field, and never means keys. Otherwise a text with an `x` in it could remove something.
+- **Without a connection** everything works, and the title says how many changes wait. Documents on servers that somebody opens are stored in `binc/documents`
+  in the folder for local data of the user, with what was not sent, so it is safe to quit. The program says that these changes are sent when the document is
+  opened again, and not before.
+- **Files with changes** are never closed without a question.
+
+Known limits:
+- Several moves of one node after each other are undone together, because they are one edit in the journal.
+- With the same document of a server open twice on one computer, only the first program stores changes without a connection. The other one asks before it
+  is closed with some.
+- Deleting and renaming documents isn't possible, because the protocol has no messages for it.
+- `:`, the list of everything that the program can do, is left for step 5. `?` shows the keys.
+
+If you would rather have the history next, step 5 can come before step 4.
 
 **Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
 The first frame should appear in less than 100 ms, before any answer from a server.

@@ -1,5 +1,7 @@
 //! Runs the real server program, with clients that use `binc_repo`
 
+mod proxy;
+
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
@@ -8,14 +10,15 @@ use binc_repo::{
     Details, DocHandle, Entry, Error, Event, Kind, Location, Notice, Repo, ServerStatus,
 };
 use binc_server::{Config, start};
+use proxy::Proxy;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -490,69 +493,6 @@ fn bad_clients_only_hurt_themselves() {
     assert_eq!(status(&doc), ServerStatus::Live);
     add(&doc, "a");
     doc.wait(LIMIT).unwrap();
-}
-
-/// Passes everything on between clients and a server, until it is told not to
-struct Proxy {
-    port: u16,
-    /// Nothing comes back from the server
-    is_mute: AtomicBool,
-    /// Nobody can connect, and the connections end
-    is_down: AtomicBool,
-}
-
-impl Proxy {
-    fn start(server: std::net::SocketAddr) -> Arc<Proxy> {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let proxy = Arc::new(Proxy {
-            port: listener.local_addr().unwrap().port(),
-            is_mute: AtomicBool::new(false),
-            is_down: AtomicBool::new(false),
-        });
-        let result = proxy.clone();
-        std::thread::spawn(move || {
-            for client in listener.incoming() {
-                let client = client.unwrap();
-                if proxy.is_down.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let server = TcpStream::connect(server).unwrap();
-                let streams = [
-                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
-                    (server, client),
-                ];
-                for (is_answer, (from, to)) in [false, true].into_iter().zip(streams) {
-                    let proxy = proxy.clone();
-                    std::thread::spawn(move || proxy.pass_on(from, to, is_answer));
-                }
-            }
-        });
-        result
-    }
-
-    fn pass_on(&self, mut from: TcpStream, mut to: TcpStream, is_answer: bool) {
-        from.set_read_timeout(Some(Duration::from_millis(10)))
-            .unwrap();
-        let mut buffer = [0; 4096];
-        while !self.is_down.load(Ordering::Relaxed) {
-            let count = match from.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => count,
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    continue;
-                }
-                Err(_) => break,
-            };
-            if is_answer && self.is_mute.load(Ordering::Relaxed) {
-                continue;
-            }
-            if to.write_all(&buffer[..count]).is_err() {
-                break;
-            }
-        }
-        let _ = to.shutdown(Shutdown::Both);
-        let _ = from.shutdown(Shutdown::Both);
-    }
 }
 
 /// The answer to a change is lost, and when the client comes back, the server has no history from before that. The

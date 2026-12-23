@@ -15,7 +15,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-repo` | `repo/` | What applications use: `Repo` and `DocHandle`, for files and for documents on a server. |
 | `binc-login` | `login/` | Logging in with OpenID Connect, for programs and web pages. |
 | `fake-provider` | `fake-provider/` | A provider for OpenID Connect, for tests and for trying logins by hand. |
-| `binc-view` | `view/` | What the explorer and the terminal both show, without drawing: rows of the tree, changes in words, values, search. |
+| `binc-view` | `view/` | What the explorer and the terminal both show, without drawing: rows of the tree, changes in words, values, search, typed values. |
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
@@ -175,8 +175,10 @@ cargo run -p binc-cli -- tree binc://localhost/name.binc
 
 Without a command, `binc <place>` is a full-screen program (Ratatui), in `tui/`. `mod.rs` has the loop: everything is an `Event` in one channel, which changes
 `App`, and drawing only reads it. Nothing there may wait for files or servers. `folder.rs` and `tree.rs` are the screens, `place.rs` is a folder or
-document here or on a server, or `Home`, the list of `recent.rs` with what was used last. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
-`BINC_LOGIN_DIR` to a temporary folder. Views are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
+document here or on a server, or `Home`, the list of `recent.rs` with what was used last. `tree/editing.rs` has the edits, each of which is one
+transaction, `edit.rs` the dialog for typing, and `tree/details.rs` the values next to the tree. Ids change when the server confirms a node, so `use_confirmed_ids` resolves
+all that are kept. `binc-view/input.rs` turns typed text into values. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
+`BINC_LOGIN_DIR` to a temporary folder. Opened documents of servers are stored below `HOME` as well. Views are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
 
 ```bash
 cargo run --release -p binc-cli -- binc://localhost
@@ -258,7 +260,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which steps 0 to 2 are built. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which steps 0 to 3 are built. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

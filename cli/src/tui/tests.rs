@@ -2,6 +2,10 @@ use super::*;
 use binc::node_id::NodeId;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[path = "../../../server/tests/proxy/mod.rs"]
+mod proxy;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -510,6 +514,8 @@ fn editing_together() {
     b.app = App::new(sources(&b.folder), true, sender);
     b.events = events;
     a.start_server();
+    assert!(a.screen().contains("r connect now"));
+    a.press(KeyCode::Char('r'));
     b.open("recipes/soups.binc");
     a.wait_for("Onions, red ones");
 }
@@ -632,4 +638,57 @@ fn pasting() {
         .handle(Event::Terminal(event::Event::Paste(" 2\n".into())));
     s.press(KeyCode::Enter);
     s.wait_for("• Tomato soup 2  recipe");
+}
+
+/// The answer of the server gets lost, and it has removed its history when the connection is back
+#[test]
+fn unclear_changes() {
+    let mut s = Setup::new("unclear");
+    s.server = None;
+    let documents = s.folder.join("server");
+    let mut config = binc_server::Config::new(documents, "127.0.0.1:0".parse().unwrap());
+    config.tcp_address = Some("127.0.0.1:0".parse().unwrap());
+    config.keep_history = Some(Duration::from_millis(1000));
+    config.compaction_interval = Duration::from_millis(100);
+    let server = binc_server::start(config).unwrap();
+    let proxy = proxy::Proxy::start(server.tcp_address.unwrap());
+    let other = Repo::new()
+        .open(format!("binc://{}/recipes/soups.binc", server.address))
+        .unwrap();
+    other.wait(LIMIT).unwrap();
+    s.top = format!("binc+tcp://127.0.0.1:{}", proxy.port);
+    s.server = Some(server);
+
+    s.open("recipes/soups.binc");
+    s.press(KeyCode::Down);
+    let set = |value: &AtomicBool, to| value.store(to, Ordering::Relaxed);
+    set(&proxy.is_mute, true);
+    s.press(KeyCode::Char('a'));
+    s.enter("Leek soup");
+    let has_leek = || other.view().nodes().len() == 3;
+    let end = Instant::now() + LIMIT;
+    while !has_leek() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    set(&proxy.is_down, true);
+    s.wait_for("○ no connection, 1 change waits");
+    // Until the history with it is gone
+    thread::sleep(Duration::from_millis(1500));
+    set(&proxy.is_mute, false);
+    set(&proxy.is_down, false);
+    s.wait_for("Changes by you");
+    assert!(
+        s.screen()
+            .contains("The connection was lost while a change was sent")
+    );
+    assert_eq!(s.screen().matches("• Leek soup").count(), 2);
+    s.press(KeyCode::Esc);
+    s.wait_for("Some changes wait for your decision. Press ! for that");
+    s.press(KeyCode::Char('!'));
+    s.wait_for("Changes by you");
+    s.press(KeyCode::Char('d'));
+    s.wait_until_sent();
+    assert_eq!(s.screen().matches("• Leek soup").count(), 1);
+    assert!(has_leek());
 }

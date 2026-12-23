@@ -25,7 +25,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen, enable_raw_mode};
 use ratatui::prelude::*;
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui_image::picker::Picker;
@@ -1032,6 +1032,7 @@ impl App {
             ("E  C", "Open and close all nodes"),
             ("J K", "Scroll the details"),
             ("L", "Log in, if the server asks for it"),
+            ("r", "Connect now, without a connection"),
         ];
         let keys = everywhere.iter();
         let keys = keys.chain(match self.document {
@@ -1175,9 +1176,11 @@ impl Keyboard {
         ratatui::try_restore()?;
         let result = run();
         enable_raw_mode()?;
-        execute!(stdout(), EnterAlternateScreen)?;
+        let everything = terminal::Clear(terminal::ClearType::All);
+        execute!(stdout(), EnterAlternateScreen, everything)?;
         start_modes()?;
-        terminal.clear()?;
+        // Draw all of the next frame. `Terminal::clear` would ask where the cursor is, and fail without an answer.
+        terminal.swap_buffers();
         *self.lock() = Reading::On;
         self.0.1.notify_all();
         Ok(result)

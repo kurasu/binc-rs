@@ -173,6 +173,7 @@ impl Tree {
             KeyCode::Char('n') => self.next_match(true),
             KeyCode::Char('N') => self.next_match(false),
             KeyCode::Char('!') => self.ask_about_unclear(),
+            KeyCode::Char('r') if self.is_offline() => self.doc.retry(),
             KeyCode::Char('u') => self.undo(),
             KeyCode::Char('U') => self.redo(),
             KeyCode::Char('L') => {

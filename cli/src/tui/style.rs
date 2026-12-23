@@ -136,6 +136,32 @@ pub fn scroll(top: usize, selected: usize, height: usize, count: usize) -> usize
     top.min(count.saturating_sub(height))
 }
 
+/// Break a text into lines that are not wider than this, between words if possible
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut line = String::new();
+    let mut line_width = 0;
+    for c in text.chars() {
+        let char_width = Span::raw(c.to_string()).width();
+        if line_width + char_width > width && !line.is_empty() {
+            let rest = match line.rfind(' ') {
+                Some(space) if c != ' ' => line.split_off(space + 1),
+                _ => String::new(),
+            };
+            line_width = Span::raw(rest.as_str()).width();
+            lines.push(std::mem::replace(&mut line, rest));
+            // The space between two words is where the line ends
+            if c == ' ' {
+                continue;
+            }
+        }
+        line.push(c);
+        line_width += char_width;
+    }
+    lines.push(line);
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,30 +189,4 @@ mod tests {
         assert_eq!(age(SystemTime::now() + Duration::from_secs(9)), "now");
         assert_eq!(age(SystemTime::now() - Duration::from_secs(7300)), "2h");
     }
-}
-
-/// Break a text into lines that are not wider than this, between words if possible
-pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![];
-    let mut line = String::new();
-    let mut line_width = 0;
-    for c in text.chars() {
-        let char_width = Span::raw(c.to_string()).width();
-        if line_width + char_width > width && !line.is_empty() {
-            let rest = match line.rfind(' ') {
-                Some(space) if c != ' ' => line.split_off(space + 1),
-                _ => String::new(),
-            };
-            line_width = Span::raw(rest.as_str()).width();
-            lines.push(std::mem::replace(&mut line, rest));
-            // The space between two words is where the line ends
-            if c == ' ' {
-                continue;
-            }
-        }
-        line.push(c);
-        line_width += char_width;
-    }
-    lines.push(line);
-    lines
 }

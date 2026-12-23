@@ -27,4 +27,4 @@ Cargo.lock
 .DS_Store
 
 # Written by trunk
-/gui/dist
+/explorer-egui/dist

@@ -263,7 +263,7 @@ user of `binc-repo` in a browser.
 | `binc-server` | Server binary and library: tokio and axum, one actor per document. | `binc`, `binc-protocol` |
 | `binc-cli` | `binc` tool (local paths and server URLs, both through `binc-repo`). | `binc-repo` |
 | `binc-conformance` | Test vectors (data only) and a runner. | `binc`, `binc-protocol` |
-| `binc-explorer` | Generic editor and developer tool. | `binc-repo` |
+| `binc-explorer` | Generic editor and developer tool, which also knows the types of the [conventions](conventions.md). It is written again with GPUI, in `explorer/`. The old one with egui is in `explorer-egui/` until then. | `binc-repo`, `binc-view` |
 | `examples/notes`, `examples/issues` | Example apps written only against `binc-repo`. | `binc-repo` |
 
 The old protocol is gone since the web client was moved to the new one, 2026-12-22. What a page still lacks is storage:

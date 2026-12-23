@@ -150,7 +150,7 @@ binc-cli ── commands      gui ── the explorer
     └─ tui ── screens
 ```
 
-- **`binc-view`** has what the explorer and the terminal both need, without drawing. Much of it is in `gui/src` already: `describe_operation` and
+- **`binc-view`** has what the explorer and the terminal both need, without drawing. Much of it is in `explorer-egui/src` already: `describe_operation` and
   `describe_difference` in `history.rs`, walking the tree in `app.rs`, and values. It is the `explorer-core` of the [roadmap](roadmap.md#9-the-explorer-and-the-example-apps).
 - **The screens** follow one pattern: an event changes the state, and drawing only reads it. Keys, changes to documents and answers from servers are all events in
   one channel. So a test sends events and compares the screen, without a terminal.

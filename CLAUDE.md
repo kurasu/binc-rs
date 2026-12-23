@@ -19,7 +19,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
-| `gui` | `gui/` | Lib `bincgui` + bins `binc-explorer`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
+| `explorer-egui` | `explorer-egui/` | The old explorer, until the new one with GPUI in `explorer/` replaces it. Lib `bincgui` + bins `binc-explorer-egui`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
 
 ## Core model (`binc/src`)
 
@@ -194,7 +194,7 @@ all that are kept. `binc-view/input.rs` turns typed text into values, and `binc-
 cargo run --release -p binc-cli -- binc://localhost
 ```
 
-## GUI (`gui/src`)
+## The old explorer (`explorer-egui/src`)
 
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
@@ -203,7 +203,7 @@ are the two tree views, `history.rs` the transactions and what they changed,
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
-cargo run -p gui --bin binc-explorer
+cargo run -p explorer-egui --bin binc-explorer-egui
 ```
 
 The explorer also runs in a browser, where nothing may block: `files.rs` has the dialogs for both, and results arrive
@@ -211,7 +211,7 @@ as `Tasks`. Errors go through `Application::report`, never a dialog that waits. 
 so add new ones to the test `symbols_are_in_the_font`.
 
 ```bash
-cd gui && trunk serve
+cd explorer-egui && trunk serve
 ```
 
 ## Build and test
@@ -270,7 +270,7 @@ cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D wa
 ```
 
 ```bash
-cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p explorer-egui --lib --bin binc-explorer-egui -- -D warnings
 ```
 
 ## Plans

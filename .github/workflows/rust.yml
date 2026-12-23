@@ -24,7 +24,7 @@ jobs:
       run: |
         rustup target add wasm32-unknown-unknown
         cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D warnings
-        cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer -- -D warnings
+        cargo clippy --target wasm32-unknown-unknown -p explorer-egui --lib --bin binc-explorer-egui -- -D warnings
     - name: Build
       run: cargo build --verbose
     - name: Run tests

@@ -1,11 +1,7 @@
-use binc::error::Error;
 use binc::node_id::NodeId;
-use binc::transaction::Transaction;
 use binc_repo::DocHandle;
-use std::io;
+use binc_view::xml::add_xml;
 use std::io::Read;
-use xml::EventReader;
-use xml::reader::XmlEvent;
 
 pub const IMPORTERS: [Importer; 1] = [Importer::Xml];
 
@@ -41,36 +37,7 @@ impl Import for Importer {
 }
 
 fn import_xml<R: Read>(reader: &mut R, doc: &DocHandle) -> Result<(), binc_repo::Error> {
-    doc.transact(|tx| import_events(tx, EventReader::new(reader)))
-}
-
-fn import_events<R: Read>(tx: &mut Transaction, parser: EventReader<R>) -> Result<(), Error> {
-    let mut parents = vec![NodeId::ROOT_NODE];
-
-    for event in parser {
-        let event = event.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let parent = *parents.last().expect("StartElement/EndElement mismatch");
-        match event {
-            XmlEvent::StartElement {
-                name, attributes, ..
-            } => {
-                let node = tx.add_node(&name.local_name, parent)?;
-                for attr in attributes {
-                    tx.set_string(node, &attr.name.local_name, &attr.value)?;
-                }
-                parents.push(node);
-            }
-            XmlEvent::Characters(text) => {
-                tx.add_node("", parent)?;
-                tx.set_string(parent, "text", &text)?;
-            }
-            XmlEvent::EndElement { .. } => {
-                parents.pop();
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    doc.transact(|tx| add_xml(tx, reader, NodeId::ROOT_NODE))
 }
 
 #[cfg(test)]

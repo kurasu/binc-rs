@@ -145,6 +145,11 @@ impl AttributeValue {
         (value == value_again).then_some(AttributeValue::I24([bytes[1], bytes[2], bytes[3]]))
     }
 
+    /// Whether this has the same type and the same bytes as another value. NaN is the same as itself.
+    pub fn is_same(&self, other: &AttributeValue) -> bool {
+        crate::reverse::is_same_value(Some(self), Some(other))
+    }
+
     pub(crate) fn too_long_for_display(&self) -> bool {
         match self {
             AttributeValue::String(s) => s.len() > 100,

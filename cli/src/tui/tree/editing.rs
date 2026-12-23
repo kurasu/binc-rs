@@ -6,7 +6,8 @@ use crate::tui::edit::{Answer, Editor, LONGEST, Target};
 use crate::tui::place::Place;
 use crate::tui::style::short;
 use crate::tui::{Event, is_control};
-use binc::attributes::{AttributeValue, Image};
+use crate::values::{now, read_value, typed_path};
+use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::operation::TransactionInfo;
 use binc::transaction::Transaction;
@@ -15,7 +16,6 @@ use binc_view::input::{Typed, parse_attribute, parse_like};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::SystemTime;
 
 /// Where somebody goes who leaves a document
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,38 +56,6 @@ enum Step {
     In,
     /// Out of its parent
     Out,
-}
-
-fn now() -> u64 {
-    let time = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    time.as_millis() as u64
-}
-
-/// A path as somebody types it
-fn typed_path(text: &str) -> PathBuf {
-    let text = text.trim();
-    match (text.strip_prefix('~'), dirs::home_dir()) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            home.join(rest.trim_start_matches('/'))
-        }
-        _ => PathBuf::from(text),
-    }
-}
-
-fn read_value(typed: Typed) -> Result<AttributeValue, String> {
-    let read = |path: &str| {
-        let path = typed_path(path);
-        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    match typed {
-        Typed::Value(value) => Ok(value),
-        Typed::Binary(path) => Ok(read(&path)?.into()),
-        Typed::Image(path) => {
-            let image = Image::new(read(&path)?);
-            let error = "The file is not a PNG, JPEG, GIF or WebP image";
-            Ok(image.ok_or(error)?.into())
-        }
-    }
 }
 
 impl Tree {

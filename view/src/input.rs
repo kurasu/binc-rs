@@ -64,7 +64,7 @@ fn is_type(name: &str) -> bool {
 }
 
 /// The type for values like this one, or `None` if they can't be typed
-fn type_of(value: &AttributeValue) -> Option<&'static str> {
+pub fn type_of(value: &AttributeValue) -> Option<&'static str> {
     Some(match value {
         AttributeValue::String(_) => "string",
         AttributeValue::Bool(_) => "bool",
@@ -87,7 +87,8 @@ fn type_of(value: &AttributeValue) -> Option<&'static str> {
     })
 }
 
-fn parse_as(type_name: &str, text: &str) -> Result<Typed, String> {
+/// A text as a value of one of `TYPES`
+pub fn parse_as(type_name: &str, text: &str) -> Result<Typed, String> {
     fn number<T: FromStr + Into<AttributeValue>>(text: &str, what: &str) -> Result<Typed, String>
     where
         T::Err: Display,

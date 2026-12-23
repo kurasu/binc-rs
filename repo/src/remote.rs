@@ -68,7 +68,7 @@ pub(crate) struct State {
     pub client: Client,
     pub id: DocumentId,
     connection: Connection,
-    failure: Option<String>,
+    failure: Option<RemoteError>,
     access: Access,
     /// Who made the changes that have not been sent, if it is known
     person: String,
@@ -93,7 +93,7 @@ impl State {
         match (&self.connection, &self.failure) {
             (Connection::Refused(reason), _) => ServerStatus::Failed(reason.clone()),
             (Connection::LoginNeeded(login), _) => ServerStatus::LoginNeeded(login.clone()),
-            (_, Some(reason)) => ServerStatus::Failed(reason.clone()),
+            (_, Some(error)) => ServerStatus::Failed(error.text.clone()),
             (Connection::Lost(reason), _) => ServerStatus::Offline(reason.clone()),
             (Connection::Trying, _) => ServerStatus::Opening,
             (Connection::Connected, _) => match self.client.status(self.id) {
@@ -150,7 +150,7 @@ impl State {
                 }
                 client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
-                client::Event::Failed { error, .. } => self.failure = Some(error.text),
+                client::Event::Failed { error, .. } => self.failure = Some(error),
                 _ => {}
             }
         }
@@ -321,12 +321,14 @@ impl Remote {
             .wait_timeout_while(state, limit, is_waiting);
         let (state, result) = result.unwrap_or_else(|e| e.into_inner());
         match state.status() {
-            ServerStatus::Offline(reason) | ServerStatus::Failed(reason) => {
-                Err(Error::Server(reason))
-            }
+            ServerStatus::Offline(reason) => Err(Error::NoConnection(reason)),
+            ServerStatus::Failed(reason) => Err(match &state.failure {
+                Some(error) => refused(error.clone()),
+                None => Error::Server(reason),
+            }),
             ServerStatus::LoginNeeded(login) => Err(Error::LoginNeeded(login)),
             _ if state.replica().unclear() > 0 => Err(Error::Unclear),
-            _ if result.timed_out() => Err(Error::Server("the server doesn't answer".into())),
+            _ if result.timed_out() => Err(no_connection("the server doesn't answer")),
             _ => Ok(()),
         }
     }
@@ -661,13 +663,14 @@ impl Worker {
     }
 }
 
-pub(crate) fn server_error(e: impl ToString) -> Error {
-    Error::Server(e.to_string())
+pub(crate) fn no_connection(e: impl ToString) -> Error {
+    Error::NoConnection(e.to_string())
 }
 
-fn refused(e: RemoteError) -> Error {
+pub(crate) fn refused(e: RemoteError) -> Error {
     match e.login {
         Some(login) => Error::LoginNeeded(login),
+        None if e.code == ErrorCode::NotFound => Error::NotFound(e.text),
         None => Error::Server(e.text),
     }
 }
@@ -681,12 +684,12 @@ pub(crate) struct Session {
 
 impl Session {
     pub async fn open(url: &DocumentUrl, access: &Access) -> Result<Session, Error> {
-        let token = access.token(url, None).await.map_err(server_error)?;
+        let token = access.token(url, None).await.map_err(no_connection)?;
         match Session::with_token(url, &token).await {
             // It may have expired
             Err(Error::LoginNeeded(_)) if !token.text.is_empty() && access.fixed.is_empty() => {
                 let token = access.token(url, Some(token.text)).await;
-                Session::with_token(url, &token.map_err(server_error)?).await
+                Session::with_token(url, &token.map_err(no_connection)?).await
             }
             result => result,
         }
@@ -694,8 +697,8 @@ impl Session {
 
     async fn with_token(url: &DocumentUrl, token: &Token) -> Result<Session, Error> {
         let connection = timeout(PATIENCE, transport::connect(url)).await;
-        let connection = connection.map_err(|_| server_error("the server doesn't answer"))?;
-        let (reader, writer) = connection.map_err(server_error)?;
+        let connection = connection.map_err(|_| no_connection("the server doesn't answer"))?;
+        let (reader, writer) = connection.map_err(no_connection)?;
         let mut client = Client::new(NAME, &token.text, Uuid::new_v4());
         client.connected();
         let mut session = Session {
@@ -714,7 +717,7 @@ impl Session {
                 return Ok(event);
             }
             let received = timeout(SILENCE, self.receive()).await;
-            received.map_err(|_| server_error("the server doesn't answer"))??;
+            received.map_err(|_| no_connection("the server doesn't answer"))??;
         }
     }
 
@@ -722,21 +725,21 @@ impl Session {
     pub async fn send(&mut self) -> Result<(), Error> {
         while let Some(message) = self.client.next_message() {
             let sent = timeout(PATIENCE, self.writer.send(message)).await;
-            let sent = sent.map_err(|_| server_error("the connection is stuck"))?;
-            sent.map_err(server_error)?;
+            let sent = sent.map_err(|_| no_connection("the connection is stuck"))?;
+            sent.map_err(no_connection)?;
         }
         Ok(())
     }
 
     /// Wait for one message. Nothing is lost if this is dropped before it is done.
     pub async fn receive(&mut self) -> Result<(), Error> {
-        match self.reader.receive().await.map_err(server_error)? {
-            None => Err(server_error("the server closed the connection")),
+        match self.reader.receive().await.map_err(no_connection)? {
+            None => Err(no_connection("the server closed the connection")),
             Some(Received::Ping) => Ok(()),
             Some(Received::Message(message)) => {
                 self.client.receive(&message).map_err(|e| match e {
                     client::ConnectionError::Refused(e) => refused(e),
-                    e => server_error(e),
+                    e => no_connection(e),
                 })
             }
         }
@@ -783,7 +786,7 @@ pub(crate) async fn list(url: DocumentUrl, access: Access) -> Result<Vec<Entry>,
         Ok(())
     };
     request(url, access, start, |event| match event {
-        client::Event::Listing { result, .. } => Some(result.map_err(|e| Error::Server(e.text))),
+        client::Event::Listing { result, .. } => Some(result.map_err(refused)),
         _ => None,
     })
     .await
@@ -804,7 +807,7 @@ pub(crate) async fn upload(
             ErrorCode::AlreadyExists => {
                 Error::Server("there is already another document with this name".to_string())
             }
-            _ => Error::Server(e.text),
+            _ => refused(e),
         })),
         _ => None,
     })

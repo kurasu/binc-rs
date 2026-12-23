@@ -11,7 +11,6 @@ binc-view = { path = "../view" }
 egui_extras = "0.31.0"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 rfd = "0.15.2"
-xml = "0.8.20"
 log = "0.4.25"
 web-time = "1.1"
 

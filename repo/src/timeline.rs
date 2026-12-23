@@ -25,7 +25,7 @@ pub struct LogEntry {
     /// Whether the history starts here, because what was before it has been removed. The edits only make the document
     /// as it was then.
     pub is_beginning: bool,
-    /// The number of edits
+    /// The number of edits. Definitions of names only count if there is nothing else.
     pub count: usize,
     /// The first edit
     pub first: Option<Operation>,
@@ -38,13 +38,26 @@ impl LogEntry {
             [Operation::Snapshot { info }, edits @ ..] => (info.clone(), edits, true),
             edits => (TransactionInfo::default(), edits, false),
         };
+        let is_definition = |operation: &&Operation| {
+            matches!(
+                operation,
+                Operation::DefineTypeName { .. }
+                    | Operation::DefineAttributeName { .. }
+                    | Operation::DefineTagName { .. }
+            )
+        };
+        let definitions = edits.iter().filter(is_definition).count();
+        let mut edits_only = edits.iter().filter(|o| !is_definition(o));
         LogEntry {
             range,
             info,
             is_snapshot,
             is_beginning: false,
-            count: edits.len(),
-            first: edits.first().cloned(),
+            count: match edits.len() - definitions {
+                0 => definitions,
+                count => count,
+            },
+            first: edits_only.next().or(edits.first()).cloned(),
         }
     }
 }

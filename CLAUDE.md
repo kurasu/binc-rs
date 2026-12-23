@@ -111,7 +111,7 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 
 `handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
-this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `timeline.rs` has the history: `log` lists
+this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `Error::Server` means that the server refused something, and `NotFound`, `NoConnection` and `LoginNeeded` are separate. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
@@ -165,9 +165,13 @@ cargo run -p binc-server -- some/directory
 
 ## CLI (`cli/src`)
 
-`main.rs` (clap): `list`, `create`, `copy`, `history`, `tree`, `login`, `logout`, `validate`, `repair`, `compact`, `conformance`.
-Documents are paths or addresses. **Text from documents and servers must go through `text::safe` before it is printed,** or it could control
-the terminal. A token in `BINC_TOKEN` is used instead of a login.
+`main.rs` has the arguments (clap), and `commands/` what they do: `read.rs`, `edit.rs` (`Edit` is also the JSON for `binc edit`), `files.rs`, `transfer.rs` (export and
+import), `watch.rs`, `login.rs`. Documents are paths or addresses, with a node after `#` (`address.rs`).
+All output goes through `Output` and every error is a `Failure` with a `Kind` (`output.rs`), which has the exit code. Those codes, the kinds and the fields in `json.rs` are for
+scripts: only add to them, and list new ones in the help and in `docs/cli.md`.
+**Text from documents and servers must go through `text::safe` before it is printed,** or it could control
+the terminal. JSON from outside must never be able to read files. `completion.rs` answers shells. A token in `BINC_TOKEN` is used instead of a login.
+`tests/scripts.rs` runs the program as a script would, on files and on a server.
 
 ```bash
 cargo run -p binc-cli -- tree binc://localhost/name.binc
@@ -179,7 +183,7 @@ document here or on a server, or `Home`, the list of `recent.rs` with what was u
 transaction, `edit.rs` the dialog for typing, and `tree/details.rs` the values next to the tree. `tree/history.rs` shows earlier states, which a thread
 finds with `binc-view/past.rs`. Drawing uses `Tree::view`, which is the state that is shown, and edits are refused while that is an earlier one. **New keys
 have to be added to `menu.rs`,** the list of all commands, which is also the help. Ids change when the server confirms a node, so `use_confirmed_ids` resolves
-all that are kept. `binc-view/input.rs` turns typed text into values. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
+all that are kept. `binc-view/input.rs` turns typed text into values, and `binc-view/xml.rs` imports XML. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
 `BINC_LOGIN_DIR` to a temporary folder. Opened documents of servers are stored below `HOME` as well. Views of the current state are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
 
 ```bash
@@ -191,7 +195,7 @@ cargo run --release -p binc-cli -- binc://localhost
 `app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
 `process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
 are the two tree views, `history.rs` the transactions and what they changed,
-`comments.rs` the comments on the selected node, with the texts that were not sent yet in `UiState::drafts`, `login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document. "Connect…" opens or uploads a document by its address. Ids change when the
+`comments.rs` the comments on the selected node, with the texts that were not sent yet in `UiState::drafts`, `login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document, with `binc-view`. "Connect…" opens or uploads a document by its address. Ids change when the
 server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
 
 ```bash
@@ -262,7 +266,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which steps 0 to 3 and 5 are built. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

@@ -816,7 +816,7 @@ fn lists_with_details() {
         }
     });
     let missing = repo.list_with(server.url("missing"), Details::ALL);
-    assert!(matches!(missing, Err(Error::Server(_))));
+    assert!(matches!(missing, Err(Error::NotFound(_))));
     // The connection is lost, and there is a new one
     server.kill();
     assert!(repo.list(&url).is_err());

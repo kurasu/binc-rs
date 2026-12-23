@@ -9,3 +9,4 @@ pub mod past;
 pub mod search;
 pub mod tree;
 pub mod values;
+pub mod xml;

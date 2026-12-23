@@ -1,0 +1,677 @@
+//! What a script does with the program: each step is a process of its own
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+struct Script {
+    folder: PathBuf,
+}
+
+struct Ran {
+    code: i32,
+    output: Vec<u8>,
+    error: String,
+}
+
+impl Ran {
+    fn text(&self) -> &str {
+        assert_eq!(self.code, 0, "{}", self.error);
+        assert_eq!(self.error, "");
+        std::str::from_utf8(&self.output).unwrap()
+    }
+
+    fn json(&self) -> Vec<Value> {
+        let lines = self
+            .text()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap());
+        let lines: Vec<Value> = lines.collect();
+        assert!(lines.iter().all(|l| l["version"] == 1), "{lines:?}");
+        lines
+    }
+
+    /// The exit code and the kind of the error
+    fn failed(&self) -> (i32, String) {
+        let error: Value = serde_json::from_str(&self.error).unwrap_or_default();
+        let output = String::from_utf8_lossy(&self.output);
+        assert!(output.is_empty(), "{output}");
+        (
+            self.code,
+            error["error"]["kind"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+}
+
+impl Script {
+    fn new(name: &str) -> Script {
+        let folder =
+            std::env::temp_dir().join(format!("binc-script-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("server")).unwrap();
+        Script { folder }
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_binc"));
+        command.args(arguments).current_dir(&self.folder);
+        // Never those of whoever runs the tests
+        command
+            .env("HOME", &self.folder)
+            .env("BINC_LOGIN_DIR", self.folder.join("logins"));
+        command.env_remove("BINC_TOKEN");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run_with(&self, arguments: &[&str], input: &str) -> Ran {
+        let mut process = self
+            .command(arguments)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = process.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = process.wait_with_output().unwrap();
+        Ran {
+            code: output.status.code().unwrap(),
+            output: output.stdout,
+            error: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    fn run(&self, arguments: &[&str]) -> Ran {
+        self.run_with(arguments, "")
+    }
+
+    fn server(&self) -> (binc_server::Running, String) {
+        let address = ([127, 0, 0, 1], 0).into();
+        let mut config = binc_server::Config::new(self.folder.join("server"), address);
+        config.tcp_address = Some(address);
+        let server = binc_server::start(config).unwrap();
+        let url = format!("binc://{}/recipes.binc", server.address);
+        (server, url)
+    }
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Everything that a script does with one document, which works the same everywhere
+fn make_edit_and_compare(s: &Script, doc: &str) {
+    let at = |node: &str| format!("{doc}#{node}");
+    let run = |arguments: &[&str]| s.run(arguments);
+    assert_eq!(
+        run(&["new", doc, "--type", "https://example.com/recipes"]).text(),
+        ""
+    );
+    assert_eq!(run(&["add", doc, "--name", "Soups"]).text(), "#1\n");
+    let added = run(&[
+        "add",
+        &at("/Soups"),
+        "--name=Tomato",
+        "--type=recipe",
+        "--tag=cheap",
+        "minutes:u8=25",
+        "text=Fry it\nslowly",
+        "-m",
+        "The first one",
+    ]);
+    assert_eq!(added.text(), "#2\n");
+    let added = run(&[
+        "add",
+        &at("/Soups"),
+        "--name",
+        "Leek",
+        "minutes=40",
+        "--first",
+        "--json",
+    ]);
+    assert_eq!(added.json()[0]["nodes"], json!([{"id": 3}]));
+
+    // Single values are for other programs
+    assert_eq!(
+        run(&["cat", &at("/Soups/Tomato"), "text"]).text(),
+        "Fry it\nslowly\n"
+    );
+    let node = &run(&["cat", &at("2"), "--json"]).json()[0];
+    assert_eq!(node["path"], "/Soups/Tomato");
+    assert_eq!(node["tags"], json!(["cheap"]));
+    // It got the type that the attribute has elsewhere
+    let minutes = run(&["cat", &at("/Soups/Leek"), "minutes", "--json"]);
+    assert_eq!(
+        minutes.json()[0],
+        json!({"version": 1, "type": "u8", "value": 40})
+    );
+    assert!(
+        run(&["cat", &at("2")])
+            .text()
+            .contains("text     Fry it\n         slowly")
+    );
+
+    assert_eq!(run(&["snapshot", doc, "Draft"]).text(), "");
+    assert_eq!(run(&["diff", doc]).text(), "");
+    // Setting it to what it is changes nothing
+    let count = run(&["log", doc]).text().lines().count();
+    assert_eq!(run(&["set", &at("/Soups/Tomato"), "minutes=25"]).text(), "");
+    let again = [
+        "set",
+        &at("2"),
+        "--name=Tomato",
+        "--type=recipe",
+        "--tag=cheap",
+    ];
+    assert_eq!(run(&again).text(), "");
+    assert_eq!(
+        run(&["unset", &at("2"), "nothing", "--tag=none"]).text(),
+        ""
+    );
+    assert_eq!(run(&["mv", &at("3"), "--first"]).text(), "");
+    assert_eq!(run(&["mv", &at("2"), "/Soups"]).text(), "");
+    assert_eq!(run(&["log", doc]).text().lines().count(), count);
+
+    // Many edits are one transaction, or none
+    let edits = r#"
+        {"op": "add", "parent": "/", "name": "Bread", "as": "bread"}
+        [{"op": "add", "parent": "$bread", "name": "Rye", "attributes": {"minutes": 90, "big": 1e300}},
+         {"op": "set", "node": "/Soups/Tomato", "attributes": {"photo": {"type": "binary", "value": "AP8="}}}]
+        {"op": "move", "node": "/Soups/Leek", "after": 2}
+        {"op": "unset", "node": 2, "attributes": ["text"], "tags": ["cheap"]}
+        {"op": "comment", "node": "$bread", "text": "Good?"}
+    "#;
+    let made = run_edit(s, doc, edits);
+    let expected =
+        json!({"version": 1, "nodes": [{"id": 4, "as": "bread"}, {"id": 5}], "comments": [1]});
+    assert_eq!(made.json(), [expected]);
+    assert_eq!(run(&["log", doc]).text().lines().count(), count + 1);
+    let wrong = format!("{edits} {{\"op\": \"remove\", \"node\": \"/Nothing\"}}");
+    assert_eq!(
+        run_edit(s, doc, &wrong).failed(),
+        (3, "not_found".to_string())
+    );
+    let error = run_edit(s, doc, &wrong).error;
+    assert!(error.contains("edit 7"), "{error}");
+    assert_eq!(run(&["log", doc]).text().lines().count(), count + 1);
+    let photo = run(&["cat", &at("2"), "photo"]);
+    assert_eq!((photo.code, photo.output), (0, vec![0, 255]));
+
+    assert_eq!(
+        run(&["comment", doc, "Very", "--answer", "1"]).text(),
+        "2\n"
+    );
+    assert_eq!(run(&["comment", doc, "--resolve", "1"]).text(), "");
+    let comments = run(&["comment", doc, "--json"]).json();
+    let texts: Vec<_> = comments.iter().map(|c| &c["text"]).collect();
+    assert_eq!(texts, ["Good?", "Very"]);
+    assert_eq!(
+        (&comments[0]["resolved"], &comments[1]["answers"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(comments[1]["node"], 4);
+
+    // What has changed since the snapshot
+    let changes = run(&["diff", doc, "--from", "Draft", "--json"]).json();
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|c| (c["change"].as_str().unwrap(), c["node"].as_u64().unwrap()))
+        .collect();
+    for change in [
+        ("added", 4),
+        ("added", 5),
+        ("moved", 2),
+        ("attribute", 2),
+        ("tag", 2),
+    ] {
+        // Either of the two that changed places may be the one that moved
+        let is_there =
+            changes.contains(&change) || change.0 == "moved" && changes.contains(&("moved", 3));
+        assert!(is_there, "{change:?} {changes:?}");
+    }
+    assert_eq!(run(&["diff", doc, "--from", "now"]).text(), "");
+    let before = run(&["tree", &at("/Soups"), "--at", "Draft", "--json"]).json();
+    let names: Vec<_> = before.iter().map(|n| n["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Soups", "Leek", "Tomato"]);
+    let log = run(&["log", doc, "--json", "--edits"]).json();
+    let first = log
+        .iter()
+        .find(|e| e["message"] == "The first one")
+        .unwrap();
+    assert!(first["time"].as_u64().unwrap() > 0 && first["author"] != "");
+    assert_eq!(
+        first["changes"][0],
+        json!({"node": 2, "text": "Added “Tomato”"})
+    );
+    let snapshot = log.iter().find(|e| e["kind"] == "snapshot").unwrap();
+    let revision = snapshot["revision"].to_string();
+    assert_eq!(
+        run(&["tree", doc, "--at", &revision]).text(),
+        run(&["tree", doc, "--at", "Draft"]).text()
+    );
+
+    assert_eq!(
+        run(&["mv", &at("/Soups/Leek"), "/Bread", "--before", "/Bread/Rye"]).text(),
+        ""
+    );
+    assert_eq!(run(&["rm", &at("/Bread/Leek"), "/Soups/Tomato"]).text(), "");
+    let names = run(&["tree", doc, "--json"]).json();
+    let names: Vec<_> = names
+        .iter()
+        .map(|n| n["name"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(names, ["", "Soups", "Bread", "Rye"]);
+    let top = run(&["tree", doc, "--depth", "1"]);
+    assert_eq!(top.text().lines().count(), 3);
+
+    // Scripts can tell why something didn't work
+    for (arguments, expected) in [
+        (vec!["cat", &at("/Nothing")], (3, "not_found")),
+        (vec!["cat", &at("99")], (3, "not_found")),
+        (vec!["cat", doc, "nothing"], (3, "not_found")),
+        (vec!["tree", doc, "--at", "Nothing"], (3, "not_found")),
+        (vec!["tree", doc, "--at", "99999"], (3, "not_found")),
+        (vec!["comment", doc, "--resolve", "9"], (3, "not_found")),
+        (vec!["cat", &at("Soups")], (2, "usage")),
+        (vec!["rm", doc], (2, "usage")),
+        (vec!["rm", &at("0")], (6, "refused")),
+        (vec!["mv", &at("4"), "5"], (6, "refused")),
+        (vec!["mv", &at("4")], (2, "usage")),
+        (vec!["mv", &at("4"), "--after", "4"], (2, "usage")),
+        (vec!["set", &at("4"), "minutes=many"], (2, "usage")),
+        (vec!["set", &at("4"), "minutes"], (2, "usage")),
+        (vec!["log", &at("4")], (2, "usage")),
+        (vec!["nonsense"], (2, "usage")),
+    ] {
+        let ran = run(&[&arguments[..], &["--json"]].concat());
+        assert_eq!(
+            ran.failed(),
+            (expected.0, expected.1.to_string()),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(run(&["add", doc, "--name", "Bread"]).text(), "#6\n");
+    assert_eq!(
+        run(&["cat", &at("/Bread"), "--json"]).failed(),
+        (3, "ambiguous".to_string())
+    );
+    // Only one of them has it
+    assert!(run(&["cat", &at("/Bread/Rye")]).text().contains("#5"));
+}
+
+fn run_edit(s: &Script, doc: &str, edits: &str) -> Ran {
+    s.run_with(&["edit", doc, "-m", "Many", "--json"], edits)
+}
+
+#[test]
+fn a_script_with_a_file() {
+    let s = Script::new("file");
+    make_edit_and_compare(&s, "a.binc");
+    assert!(s.run(&["check", "a.binc"]).text().contains("No problems"));
+    let list = &s.run(&["ls", "-l", "--json"]).json()[0];
+    assert_eq!(
+        (&list["name"], &list["type"]),
+        (&json!("a.binc"), &json!("https://example.com/recipes"))
+    );
+
+    // Several at the same time wait for each other
+    let add = |i: usize| {
+        s.command(&["add", "a.binc#/Soups", &format!("i={i}")])
+            .spawn()
+            .unwrap()
+    };
+    let processes: Vec<_> = (0..8).map(add).collect();
+    for process in processes {
+        let output = process.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{:?}",
+            String::from_utf8(output.stderr)
+        );
+    }
+    assert_eq!(s.run(&["tree", "a.binc#/Soups"]).text().lines().count(), 9);
+
+    // But not for ever
+    let doc = binc_repo::Repo::new()
+        .open(s.folder.join("a.binc"))
+        .unwrap();
+    let ran = s.run(&["set", "a.binc", "a=1", "--json"]);
+    assert_eq!(ran.failed(), (1, "in_use".to_string()));
+    assert_eq!(s.run(&["tree", "a.binc", "--depth", "0"]).code, 0);
+    drop(doc);
+
+    // A damaged file is shown as far as possible, and not changed
+    let path = s.folder.join("a.binc");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle..].fill(0xFF);
+    std::fs::write(&path, &bytes).unwrap();
+    let ran = s.run(&["set", "a.binc", "a=1", "--json"]);
+    assert_eq!(ran.failed(), (7, "damaged".to_string()));
+    assert_eq!(s.run(&["check", "a.binc"]).code, 7);
+    let shown = s.run(&["tree", "a.binc"]);
+    assert!(
+        shown.code == 0 && shown.error.contains("Warning"),
+        "{}",
+        shown.error
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    // The rest can be saved to another file
+    s.run(&["repair", "a.binc", "repaired.binc"]).text();
+    s.run(&["add", "repaired.binc", "--name=New"]).text();
+    std::fs::write(&path, "text").unwrap();
+    assert_eq!(
+        s.run(&["tree", "a.binc", "--json"]).failed(),
+        (7, "damaged".to_string())
+    );
+    let ran = s.run(&["tree", "missing.binc", "--json"]);
+    assert_eq!(ran.failed(), (3, "not_found".to_string()));
+}
+
+#[test]
+fn a_script_with_a_server() {
+    let s = Script::new("server");
+    let (server, url) = s.server();
+    make_edit_and_compare(&s, &url);
+    let folder = format!("binc://{}/", server.address);
+    let list = &s.run(&["ls", "--long", &folder, "--json"]).json()[0];
+    assert_eq!(list["name"], "recipes.binc");
+    let missing = s.run(&["tree", &format!("{folder}missing"), "--json"]);
+    assert_eq!(missing.failed(), (3, "not_found".to_string()));
+    let missing = s.run(&["ls", &format!("{folder}missing/"), "--json"]);
+    assert_eq!(missing.failed(), (3, "not_found".to_string()));
+
+    // Copies in both directions, into a folder
+    std::fs::create_dir(s.folder.join("copies")).unwrap();
+    s.run(&["cp", &url, "copies"]).text();
+    std::fs::rename(
+        s.folder.join("copies/recipes.binc"),
+        s.folder.join("copies/a b.binc"),
+    )
+    .unwrap();
+    s.run(&["cp", "copies/a b.binc", &folder]).text();
+    let copy = format!("{folder}a%20b.binc");
+    let names = |doc: &str| s.run(&["tree", doc, "--json"]).json().len();
+    assert_eq!(names(&copy), names(&url));
+    // The same one again is no problem, because the answer may have been lost. Another one is.
+    s.run(&["cp", "copies/a b.binc", &folder]).text();
+    s.run(&["new", "other.binc"]).text();
+    let other = s.run(&["cp", "other.binc", &copy, "--json"]);
+    assert_eq!(other.failed(), (6, "refused".to_string()));
+    s.run(&["cp", &copy, "."]).text();
+    assert!(s.folder.join("a b.binc").exists());
+
+    // Both have the same nodes, and only the id of the document is different
+    let changes = s.run(&["diff", &url, "a b.binc", "--json"]).json();
+    assert!(
+        changes.len() == 1 && changes[0]["attribute"] == "binc.id",
+        "{changes:?}"
+    );
+
+    drop(server);
+    for arguments in [["tree", &url], ["rm", &format!("{url}#1")], ["ls", &folder]] {
+        let ran = s.run(&[&arguments[..], &["--json"]].concat());
+        assert_eq!(
+            ran.failed(),
+            (4, "no_connection".to_string()),
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
+fn watching() {
+    let s = Script::new("watch");
+    let (_server, url) = s.server();
+    s.run(&["new", &url]).text();
+    let mut process = s
+        .command(&["watch", &url, "-n", "2", "--json"])
+        .spawn()
+        .unwrap();
+    let mut notes = BufReader::new(process.stderr.take().unwrap()).lines();
+    assert!(notes.next().unwrap().unwrap().contains("Watching"));
+    let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+    for (name, id) in [("Tomato", 1), ("Leek", 2)] {
+        s.run(&["add", &url, "--name", name, "-m", name]).text();
+        // At once, and not only at the end
+        let line: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (&line["message"], &line["kind"]),
+            (&json!(name), &json!("transaction"))
+        );
+        assert_eq!(
+            line["changes"][0],
+            json!({"node": id, "text": format!("Added “{name}”")})
+        );
+    }
+    assert!(lines.next().is_none());
+    assert!(process.wait().unwrap().success());
+    std::fs::write(s.folder.join("a.binc"), "").unwrap();
+    assert_eq!(s.run(&["watch", "a.binc"]).code, 2);
+}
+
+#[test]
+fn export_and_import() {
+    let s = Script::new("export");
+    s.run(&["new", "a.binc"]).text();
+    let edits = json!([
+        {"op": "set", "node": 0, "name": "Everything", "attributes": {"a": 1}},
+        {"op": "add", "name": "A", "type": "t", "as": "a", "tags": ["x", "y"], "attributes": {
+            "u8": {"type": "u8", "value": 200}, "i64": {"type": "i64", "value": "-9223372036854775808"},
+            "f32": {"type": "f32", "value": 0.1}, "nan": {"type": "f64", "value": "NaN"},
+            "id": {"type": "uuid", "value": "67e55044-10b1-426f-9247-bb680e5fe0c8"},
+            "image": {"type": "image", "value": "R0lGODlh"},
+            "array": {"type": "array", "element": "u16", "shape": [2], "value": "AAEAAg=="}}},
+        {"op": "add", "parent": "$a", "name": "\u{1b}[31m \u{9b}\u{202e} \"quoted\"\n"},
+        {"op": "comment", "node": "$a", "text": "One"},
+        {"op": "comment", "answers": 1, "text": "Two"},
+        {"op": "resolve", "comment": 1},
+    ]);
+    assert_eq!(run_edit(&s, "a.binc", &edits.to_string()).code, 0);
+    let export = s.run(&["export", "a.binc"]);
+    export.json();
+    // Nothing in it controls a terminal
+    let is_safe = |c: char| c == '\n' || !c.is_control() && c != '\u{202e}';
+    assert!(export.text().chars().all(is_safe));
+
+    s.run(&["new", "b.binc"]).text();
+    let imported = s.run_with(&["import", "-", "b.binc"], export.text());
+    assert_eq!(imported.text(), "#1\n");
+    let changes = s.run(&["diff", "a.binc", "b.binc", "--json"]).json();
+    assert!(
+        changes.len() == 1 && changes[0]["attribute"] == "binc.id",
+        "{changes:?}"
+    );
+    // Without the id, everything is the same
+    let lines = |doc: &str| {
+        let mut lines = s.run(&["export", doc]).json();
+        lines[0]["attributes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("binc.id")
+            .unwrap();
+        lines
+    };
+    assert_eq!(lines("a.binc"), lines("b.binc"));
+
+    // A part of a document, into another node
+    let part = s.run(&["export", "a.binc#/A"]);
+    let imported = s.run_with(&["import", "-", "b.binc#/A"], part.text());
+    assert_eq!(imported.text(), "#3\n");
+    assert_eq!(s.run(&["cat", "b.binc#/A/A", "u8"]).text(), "200\n");
+
+    // What cat prints has no contents, so nothing can get lost without a word
+    let sizes = s.run(&["cat", "a.binc#/A", "--json"]);
+    let ran = s.run_with(&["import", "-", "b.binc", "--json"], sizes.text());
+    assert_eq!(ran.failed(), (2, "usage".to_string()));
+    for wrong in [r#"{"name": 5}"#, "{", r#"{"id":1} {"id":2,"parent":7}"#] {
+        let ran = s.run_with(&["import", "-", "b.binc", "--json"], wrong);
+        assert_eq!(ran.failed(), (2, "usage".to_string()), "{wrong}");
+    }
+
+    std::fs::write(
+        s.folder.join("a.xml"),
+        r#"<list><item name="x">Text</item></list>"#,
+    )
+    .unwrap();
+    s.run(&["new", "c.binc"]).text();
+    s.run(&["import", "a.xml", "c.binc"]).text();
+    assert_eq!(s.run(&["cat", "c.binc#2", "text"]).text(), "Text\n");
+    std::fs::write(s.folder.join("a.xml"), "<list>").unwrap();
+    assert_eq!(
+        s.run(&["import", "a.xml", "c.binc", "--json"]).failed().0,
+        2
+    );
+}
+
+#[test]
+fn output_that_nobody_reads() {
+    let s = Script::new("closed");
+    s.run(&["new", "a.binc"]).text();
+    let many: Vec<_> = (0..20_000)
+        .map(|i| json!({"op": "add", "name": i.to_string()}))
+        .collect();
+    assert_eq!(run_edit(&s, "a.binc", &json!(many).to_string()).code, 0);
+    let mut process = s.command(&["tree", "a.binc"]).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(process.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn completion() {
+    let s = Script::new("completion");
+    let (server, url) = s.server();
+    s.run(&["new", &url]).text();
+    s.run(&["add", &url, "--name", "Soups"]).text();
+    let complete = |words: &[&str]| {
+        let mut command = s.command(&[&["--", "binc"], words].concat());
+        // What the script for fish does
+        let output = command.env("BINC_COMPLETE", "fish").output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let first = |line: &str| line.split('\t').next().unwrap().to_string();
+        text.lines().map(first).collect::<Vec<_>>()
+    };
+    assert_eq!(complete(&["snap"]), ["snapshot"]);
+    let folder = format!("binc://{}/", server.address);
+    assert_eq!(complete(&["ls", &folder]), std::slice::from_ref(&url));
+    assert_eq!(
+        complete(&["cat", &format!("{url}#/")]),
+        [format!("{url}#/Soups")]
+    );
+    // The scripts are changed, which only works while they are as expected
+    let fish = s.run(&["completions", "fish"]);
+    assert!(fish.text().contains("string unescape"));
+    let zsh = s.run(&["completions", "zsh"]);
+    assert!(zsh.text().contains("(Q)words") && !zsh.text().contains("*:*"));
+    for shell in ["bash", "fish", "zsh", "elvish", "powershell"] {
+        assert!(
+            s.run(&["completions", shell])
+                .text()
+                .contains("BINC_COMPLETE")
+        );
+    }
+}
+
+/// Pass everything on to a server, until a change with this message was sent to it. Then the connection breaks, so
+/// that nobody hears whether the change was made. Returns the address, and whether that has happened.
+fn unreliable(
+    server: SocketAddr,
+    message: &'static str,
+    returns: bool,
+) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Messages can be read there, and not on WebSocket connections
+    let url = format!("binc+tcp://{}/recipes.binc", listener.local_addr().unwrap());
+    let is_broken = Arc::new(AtomicBool::new(false));
+    let broken = is_broken.clone();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            if broken.load(Ordering::SeqCst) && !returns {
+                continue;
+            }
+            let mut server = TcpStream::connect(server).unwrap();
+            let (mut to_client, mut from_server) =
+                (client.try_clone().unwrap(), server.try_clone().unwrap());
+            let broken = broken.clone();
+            let is_cut = Arc::new(AtomicBool::new(false));
+            let cut = is_cut.clone();
+            thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(count @ 1..) = from_server.read(&mut buffer) {
+                    if !cut.load(Ordering::SeqCst) && to_client.write_all(&buffer[..count]).is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = to_client.shutdown(Shutdown::Both);
+            });
+            thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(count @ 1..) = client.read(&mut buffer) {
+                    let bytes = &buffer[..count];
+                    let has_message = bytes
+                        .windows(message.len())
+                        .any(|w| w == message.as_bytes());
+                    let is_first = has_message && !broken.swap(true, Ordering::SeqCst);
+                    is_cut.store(is_first, Ordering::SeqCst);
+                    server.write_all(bytes).unwrap();
+                    if is_first {
+                        // The server gets it, and answers
+                        thread::sleep(std::time::Duration::from_millis(300));
+                        break;
+                    }
+                }
+                let _ = client.shutdown(Shutdown::Both);
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (url, is_broken)
+}
+
+#[test]
+fn the_connection_breaks_after_an_edit_was_sent() {
+    let s = Script::new("broken");
+    let (server, url) = s.server();
+    s.run(&["new", &url]).text();
+    let names = || s.run(&["tree", &url, "--json"]).json().split_off(1);
+
+    // It connects again and finds out that the server has the change, so it isn't made twice
+    let (through, is_broken) = unreliable(server.tcp_address.unwrap(), "Sent once", true);
+    let ran = s.run(&["add", &through, "--name=Leek", "-m", "Sent once"]);
+    assert_eq!(ran.text(), "#1\n");
+    assert!(is_broken.load(Ordering::SeqCst));
+    assert_eq!(names().len(), 1);
+
+    // Without a connection, nobody can tell
+    let (through, is_broken) = unreliable(server.tcp_address.unwrap(), "Sent and gone", false);
+    let ran = s.run(&[
+        "add",
+        &through,
+        "--name=Salt",
+        "-m",
+        "Sent and gone",
+        "--json",
+    ]);
+    assert_eq!(ran.failed(), (8, "unclear".to_string()), "{}", ran.error);
+    assert!(is_broken.load(Ordering::SeqCst));
+    assert_eq!(names().len(), 2);
+}

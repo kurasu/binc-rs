@@ -1,6 +1,6 @@
 # A new command line for binc
 
-Status: **accepted** by the owner on 2026-12-22. Steps 0 to 2, the [trial](#the-trial) and [browsing](#browsing-as-it-is-built), are built. The versions of libraries were looked up on that day.
+Status: **accepted** by the owner on 2026-12-22. Steps 0 to 5 are built, and only the installation is left. The commands are described [below](#commands-as-they-are-built). The versions of libraries were looked up on that day.
 
 ## Why
 
@@ -38,7 +38,7 @@ What goes with it:
 | `nucleo-matcher` | 0.3 | Fuzzy search, as in the Helix editor. **Not used:** words are easier to predict, and need no library. |
 | `tachyonfx` | 0.25 | Short effects, such as a glow on what others have just changed |
 | `clap`, `clap_complete` | 4.6 | Commands, and completion that knows documents on the server |
-| `indicatif` | 0.18 | Progress of uploads and downloads |
+| `indicatif` | 0.18 | Progress of uploads and downloads. **Not used:** `binc-repo` doesn't report any yet. |
 | `insta` | 1.49 | Tests that compare whole screens |
 
 Not `tui-tree-widget`: it needs an item for every node, and our trees can have more than 100,000, and be deeper than the stack. The explorer
@@ -96,7 +96,7 @@ Opening a document:
 A node is written after `#`, as an id or as names: `soups.binc#12`, or `soups.binc#/Soups/Tomato`. If several nodes have that name, the command fails and
 lists their ids.
 
-| Command | What it does | Today |
+| Command | What it does | Before |
 |---|---|---|
 | `binc [place]` | The program above. In a pipe, it prints the help instead. | |
 | `ls`, `tree`, `cat` | A folder, the nodes, or one node with everything in it. `ls -l` shows the details of SP15. | `list`, `tree` |
@@ -106,7 +106,7 @@ lists their ids.
 | `comment` | Add, answer, resolve | |
 | `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
 | `watch` | Print changes as they happen | |
-| `export`, `import` | JSON, and XML as in the explorer | |
+| `export`, `import` | JSON in both directions, and XML only to import, as in the explorer | |
 | `check`, `repair`, `compact` | Care for files | `validate`, `repair`, `compact` |
 | `login`, `logout`, `servers` | Servers that you use, and as whom | `login`, `logout` |
 | `completions` | For the shell | |
@@ -177,8 +177,8 @@ binc-cli ── commands      gui ── the explorer
 
 ### The trial
 
-`binc <place>` opens the full-screen program, for folders, servers and documents. It shows and edits them. The other commands are still the old
-ones. Measured on a Mac, in a release build:
+`binc <place>` opens the full-screen program, for folders, servers and documents. It shows and edits them. Measured
+on a Mac, in a release build:
 
 | | Time |
 |---|---|
@@ -279,6 +279,55 @@ frame takes at most 10 ms meanwhile.
 Known limits:
 - Differences are listed up to the first 1000, and counted beyond that.
 - Pictures: for a terminal that answers as Kitty does, the program sends the right pixels, and Sixel to one that has it. **Real ones were still not tried.**
+
+### Commands, as they are built
+
+`binc help <command>` has the details. `binc help edit` shows every edit, and `binc --help` the exit codes:
+
+| Code | Meaning | `kind` in JSON |
+|---|---|---|
+| 0 | Done | |
+| 1 | Something else went wrong | `failed`, `in_use`, `exists` |
+| 2 | Wrong use, or a yes is needed | `usage`, `needs_yes` |
+| 3 | There is no such file, document, node or version, or several nodes have that name | `not_found`, `ambiguous` |
+| 4 | No connection | `no_connection` |
+| 5 | A login is needed | `login_needed` |
+| 6 | Refused, by the server or by the rules for documents | `refused` |
+| 7 | The file is damaged | `damaged` |
+| 8 | Nobody can tell whether the server has made the change | `unclear` |
+
+**JSON.** Every object has `"version": 1`. An error is `{"error": {"kind": …, "message": …}}` on the error output. A node:
+
+```json
+{"id": 2, "parent": 1, "type": "recipe", "name": "Tomato", "tags": ["cheap"],
+ "attributes": {"minutes": {"type": "u8", "value": 25}}, "comments": [], "children": []}
+```
+
+- Integers with 64 bits are strings, and so are NaN and infinity. Binary data, images and arrays are Base64. `tree` and `cat` print only their sizes, and `export` and
+  `cat DOCUMENT ATTRIBUTE` everything.
+- Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.
+- `export` prints one node on each line, parents first, because a tree can be deeper than a JSON parser allows. `import` gives the nodes new ids. The root goes into the node
+  where it is imported.
+
+**Editing**
+- Each command is one transaction. Setting a value to what it is already changes nothing, and isn't in the history.
+- If the connection breaks after an edit was sent, the program connects again, for up to 15 seconds, and finds out whether the server has it. So an edit is never made twice. If that
+  fails, the exit code is 8.
+- Commands wait up to 3 seconds for a file that is open in another program, so several of them can run at the same time.
+- A file with a damaged end is not edited, since saving would remove what is after the damage. `repair` writes the rest to another file.
+- `edit` and `import` never read other files, whatever the JSON says. Only arguments such as `photo:image=a.jpg` do.
+- `cp` never replaces another document. Copying the same one again to a server is fine, because an answer may have been lost.
+
+**Completion** knows files, the servers that were used, documents on them, and nodes after `#/`. It gives up after 1.5 seconds, and doesn't read files with more than 20 MB. It was
+tried with zsh, fish 3.6 and bash 3.2. `binc help completions` says how to turn it on.
+
+Measured with a file of 11 MB, which has 200,000 nodes: adding a node takes 0.15 s, printing the tree 0.28 s, exporting 0.67 s, and importing that 0.56 s.
+
+Known limits:
+- `watch` is only for documents on servers.
+- `diff` ends with 0 also if there are differences.
+- Arrays can be exported and imported, but no command changes a part of one.
+- After completing a node or document, zsh adds a space, as it does for files. If a node has others in it, it doesn't.
 
 **Tests:** screens with `insta`, the real server with two clients as in `server/tests/live.rs`, and the time to draw the first frame and to scroll a large tree.
 The first frame should appear in less than 100 ms, before any answer from a server.

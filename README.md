@@ -15,6 +15,12 @@ others:
 cargo run --release -p binc-cli -- binc://localhost
 ```
 
+Scripts can use commands such as these, on files and on servers, and get JSON with `--json`:
+
+```bash
+cargo run --release -p binc-cli -- add soups.binc --name "Leek and potato" --type recipe minutes=40
+```
+
 The [plan](docs/cli.md) for it has the details, and the [roadmap](docs/roadmap.md) the rest.
 
 There are also couple of gui apps (using egui) to try out things including binc explorer which is supposed to become

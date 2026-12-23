@@ -268,7 +268,7 @@ impl App {
         self.opening = Some((place.clone(), Instant::now()));
         self.spawn(move |Sources { documents, .. }| {
             let doc = documents.create();
-            if let Err(e) = crate::set_new_id(&doc) {
+            if let Err(e) = crate::commands::files::set_new_id(&doc) {
                 return Event::Opened(place, Err(e.into()));
             }
             let result = match &place {
@@ -1036,6 +1036,23 @@ fn describe_found((index, count): (Option<usize>, usize)) -> String {
         (Some(index), count) => format!("{} of {count} ", index + 1),
         (None, count) => format!("{count} found "),
     }
+}
+
+/// The addresses of the servers that were used last, or that have a login
+pub fn servers(logins: &Logins) -> Vec<String> {
+    let recent = recent::Recent::of_user().load().into_iter();
+    let logins = logins.servers().into_iter();
+    let logins = logins.filter_map(|server| Place::parse(&server).ok());
+    let mut servers: Vec<String> = vec![];
+    for place in recent.chain(logins) {
+        if let Place::Server(url) = place {
+            let server = url.server().to_string();
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+    }
+    servers
 }
 
 /// Load one preview after the other. While somebody moves through a list, most of them aren't needed any more.

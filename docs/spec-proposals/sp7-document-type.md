@@ -37,7 +37,7 @@ v1 readers see an ordinary attribute. Names starting with `binc.` are already re
 
 ## In binc-rs
 
-`View::document_type` reads it, the explorer shows it for the root node, and `binc validate` prints it. Notes and
+`View::document_type` reads it, the explorer shows it for the root node, and `binc check` prints it. Notes and
 issues set it in new documents, and warn when a document has another type.
 
 ## Decisions

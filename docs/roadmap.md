@@ -291,7 +291,7 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. **Done 2026-12-22.** | The simulator compacts at random moments, and no change is lost or made twice. |
 | **11. Comments** | [SP14](spec-proposals/sp14-comments.md), see [below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. **Done 2026-12-22.** | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
 
-**In progress:** a [new command line](cli.md) with interactive browsing of servers, of which all but the commands for scripts and the installation is built: it finds, shows and edits documents, live with others, and shows their history. [SP15](spec-proposals/sp15-document-lists.md), which it needs for that, is built as well.
+**In progress:** a [new command line](cli.md) with interactive browsing of servers, of which all but the installation is built: it finds, shows and edits documents, live with others, and shows their history, and has commands with JSON for scripts. [SP15](spec-proposals/sp15-document-lists.md), which it needs for that, is built as well.
 
 ### Comments
 

@@ -2,7 +2,7 @@
 //! through many directories doesn't connect and log in every time.
 
 use crate::Error;
-use crate::remote::{Session, server_error};
+use crate::remote::{Session, no_connection, refused};
 use crate::tokens::Access;
 use binc_protocol::client;
 use binc_protocol::message::{Details, Entry};
@@ -54,7 +54,11 @@ impl Lists {
             details,
             reply,
         });
-        let stopped = || Err(server_error("the request failed because of a bug"));
+        let stopped = || {
+            Err(Error::Server(
+                "the request failed because of a bug".to_string(),
+            ))
+        };
         result.recv().unwrap_or_else(|_| stopped())
     }
 }
@@ -93,6 +97,7 @@ fn fail(waiting: &mut VecDeque<Job>, jobs: &mut UnboundedReceiver<Job>, error: E
     for job in waiting.drain(..) {
         let error = match &error {
             Error::LoginNeeded(login) => Error::LoginNeeded(login.clone()),
+            Error::NoConnection(reason) => Error::NoConnection(reason.clone()),
             other => Error::Server(other.to_string()),
         };
         let _ = job.reply.send(Err(error));
@@ -127,7 +132,7 @@ async fn follow(
             let is_same = |job: &Job| job.path == path && job.details == details;
             if let Some(job) = waiting.iter().position(is_same) {
                 let job = waiting.remove(job).expect("it was just found");
-                let result = result.map_err(|e| Error::Server(e.text));
+                let result = result.map_err(refused);
                 let _ = job.reply.send(result);
                 was_answered = true;
             }
@@ -158,7 +163,7 @@ async fn follow(
                 Err(e) => return (Some(e), was_answered),
             },
             () = sleep_until(deadline) => {
-                let silent = || server_error("the server doesn't answer");
+                let silent = || no_connection("the server doesn't answer");
                 return ((!waiting.is_empty()).then(silent), false);
             }
         }

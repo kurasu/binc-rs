@@ -65,8 +65,12 @@ pub enum Error {
     ChangedOnDisk,
     /// The address of a document on a server is invalid
     Address(String),
-    /// What the server said, or why there is no connection
+    /// The server refused something, for this reason
     Server(String),
+    /// There is no such document or directory on the server. This is what it said.
+    NotFound(String),
+    /// The server can't be reached, for this reason
+    NoConnection(String),
     /// The server only lets people in who have logged in here
     LoginNeeded(Box<LoginInfo>),
     /// The document has not been received from the server yet, so it can't be edited or copied
@@ -88,7 +92,10 @@ impl Display for Error {
                 f,
                 "another program has changed the file, so saving would lose those changes"
             ),
-            Error::Address(text) | Error::Server(text) => write!(f, "{text}"),
+            Error::Address(text)
+            | Error::Server(text)
+            | Error::NotFound(text)
+            | Error::NoConnection(text) => write!(f, "{text}"),
             Error::LoginNeeded(_) => write!(f, "you have to log in to use this server"),
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")

@@ -702,6 +702,101 @@ fn unclear_changes() {
     assert!(has_leek());
 }
 
+/// Documents are renamed, deleted, put back and removed for good, here and by others (SP18)
+#[test]
+fn renaming_and_deleting() {
+    let mut s = Setup::new("moving");
+    let host = s.host();
+    let at = |s: &Setup, path: &str| format!("{}/{path}", s.top);
+    let other = Repo::new();
+    s.app.start(Place::parse(&s.top).unwrap());
+    s.wait_for("▸ recipes/");
+    s.press(KeyCode::Enter);
+    s.wait_for("   soups.binc");
+    s.press(KeyCode::Char('R'));
+    assert!(s.screen().contains("New name, or a path: soups.binc"));
+    (0..5).for_each(|_| s.press(KeyCode::Backspace));
+    s.enter("-old.binc");
+    s.wait_for("It is recipes › soups-old.binc now");
+    s.wait_for("   soups-old.binc");
+
+    // Somebody else moves it while it is open
+    s.press(KeyCode::Enter);
+    s.wait_for("● live");
+    let (old, new) = (at(&s, "recipes/soups-old.binc"), at(&s, "all/s.binc"));
+    other.move_to(&old, None, &new).unwrap();
+    s.wait_for(&format!("{host} › all › s.binc"));
+    let recent = s.app.sources.recent.clone();
+    let wanted = Place::parse(&new).unwrap();
+    let end = Instant::now() + LIMIT;
+    while recent.load().first() != Some(&wanted) {
+        assert!(Instant::now() < end, "{:?}", recent.load());
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!recent.load().contains(&Place::parse(&old).unwrap()));
+
+    // And deletes it, which doesn't stop anybody
+    other.delete(&new, None).unwrap();
+    s.wait_for("It is in the trash, and b puts it back");
+    s.wait_for(&format!("{host} › trash › all › s.binc"));
+    s.press(KeyCode::Down);
+    s.press(KeyCode::Char('e'));
+    s.enter(" 2");
+    s.wait_for("Tomato soup 2");
+    s.press(KeyCode::Char('b'));
+    assert!(s.screen().contains("Put it back as: /all/s.binc"));
+    s.enter("");
+    s.wait_for(&format!("{host} › all › s.binc"));
+
+    // An address from before leads there as well
+    s.press(KeyCode::Char('p'));
+    s.wait_for("Places");
+    s.app
+        .start(Place::parse(&at(&s, "recipes/soups.binc")).unwrap());
+    s.wait_for("● live");
+    s.wait_for(&format!("{host} › all › s.binc"));
+
+    // Gone for good, but not here
+    other.delete(&new, None).unwrap();
+    other.delete(&at(&s, ".trash"), None).unwrap();
+    s.wait_for("discard it");
+    s.press(KeyCode::Esc);
+    s.wait_for("Press ! to decide");
+    s.press(KeyCode::Char('!'));
+    s.press(KeyCode::Char('b'));
+    s.enter("");
+    s.wait_for("● live");
+    s.wait_for("Tomato soup 2");
+
+    // The trash of the server
+    s.press(KeyCode::Char('p'));
+    s.wait_for("Places");
+    s.app.start(Place::parse(&at(&s, "all")).unwrap());
+    s.wait_for("1 item");
+    s.press(KeyCode::Char('x'));
+    assert!(
+        s.screen()
+            .contains("Put s.binc into the trash of the server? y/n")
+    );
+    s.press(KeyCode::Char('n'));
+    s.press(KeyCode::Char('x'));
+    s.press(KeyCode::Char('y'));
+    s.wait_for("s.binc is in the trash. T shows it");
+    s.wait_for("Nothing is here yet");
+    s.press(KeyCode::Char('T'));
+    s.wait_for("   all/s.binc");
+    s.wait_for("Tomato soup 2");
+    s.press(KeyCode::Char('x'));
+    assert!(s.screen().contains("Remove s.binc for good?"));
+    s.press(KeyCode::Esc);
+    s.press(KeyCode::Char('b'));
+    s.enter("");
+    s.wait_for("It is all › s.binc now");
+    s.wait_for("Nothing is here yet");
+    s.press(KeyCode::Esc);
+    s.wait_for("notes.txt");
+}
+
 #[test]
 fn all_commands() {
     let mut s = Setup::new("commands");

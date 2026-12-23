@@ -3,6 +3,7 @@
 use super::Event;
 use super::edit::Editor;
 use super::picture::Picture;
+use super::place::Place;
 use super::style::{self, accent, dim, panel, scroll, short, wrap};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
@@ -215,6 +216,20 @@ impl Tree {
         tree
     }
 
+    pub fn document(&self) -> &DocHandle {
+        &self.doc
+    }
+
+    /// Where the document is now, if that is not this place any more
+    pub fn moved_from(&mut self, place: &Place) -> Option<Place> {
+        let Location::Server { url, .. } = self.doc.location() else {
+            return None;
+        };
+        let new = Place::parse(&url).ok().filter(|new| new != place)?;
+        self.title = short(&new.name(), 100);
+        Some(new)
+    }
+
     /// Look at what happened to the document
     pub fn update(&mut self) {
         self.update_document();
@@ -231,6 +246,9 @@ impl Tree {
                     self.message = Some(format!("The server didn't accept a change: {reason}"));
                 }
                 binc_repo::Event::Unclear => self.ask_about_unclear(),
+                binc_repo::Event::Status if self.doc.is_gone() => {
+                    self.question = Some(Question::Gone);
+                }
                 _ => {}
             }
         }
@@ -553,6 +571,9 @@ impl Tree {
             ServerStatus::Offline(reason) if !self.is_received => {
                 Some(format!("{reason}. Trying again"))
             }
+            ServerStatus::Failed(_) if self.doc.is_gone() => Some(
+                "Somebody has removed this document from the server. Press ! to decide".to_string(),
+            ),
             ServerStatus::Failed(reason) => Some(reason),
             ServerStatus::LoginNeeded(_) => {
                 Some("The server wants you to log in. Press L for that".to_string())
@@ -561,6 +582,10 @@ impl Tree {
             _ if self.message.is_none() && self.doc.unclear() > 0 => {
                 Some("Some changes wait for your decision. Press ! for that".to_string())
             }
+            _ if self.message.is_none() && self.doc.is_in_trash() => Some(
+                "Somebody has deleted this document. It is in the trash, and b puts it back"
+                    .to_string(),
+            ),
             _ => self.message.clone(),
         };
         problem.map(|text| (text, true))
@@ -667,6 +692,9 @@ impl Tree {
                 (format!("{spinner} opening"), Color::Yellow, true)
             }
             ServerStatus::Offline(_) => (format!("○ no connection{waiting}"), Color::Yellow, false),
+            ServerStatus::Failed(_) if self.doc.is_gone() => {
+                (format!("○ gone{waiting}"), Color::Red, false)
+            }
             ServerStatus::Failed(_) => ("○ failed".to_string(), Color::Red, false),
             ServerStatus::LoginNeeded(_) => ("○ login needed".to_string(), Color::Red, false),
         })
@@ -932,6 +960,17 @@ fn draw_question(frame: &mut Frame, area: Rect, question: Question, following: O
             let keys = vec![("↵", "open it, and don't ask again"), ("Esc", "stay")];
             ("Another document", text, keys)
         }
+        Question::Gone => (
+            "Gone",
+            "Somebody has removed this document from the server for good. What you see is your copy, with everything that \
+             you did."
+                .to_string(),
+            vec![
+                ("b", "put it back"),
+                ("d", "discard it"),
+                ("Esc", "decide later"),
+            ],
+        ),
         Question::Unclear(count) => {
             let what = match count {
                 1 => "a change was".to_string(),

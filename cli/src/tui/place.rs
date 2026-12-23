@@ -2,11 +2,15 @@
 
 use super::recent::Recent;
 use binc_login::Logins;
-use binc_repo::{Details, DocumentUrl, Entry, Error, Kind, Repo};
+use binc_repo::{
+    Deleted, Details, DocumentUrl, Entry, Error, Kind, Repo, TRASH, Trashed, is_in_trash,
+};
 use std::fmt::{Display, Formatter};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use uuid::Uuid;
+
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Where a folder or a document is
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,17 @@ impl Item {
         }
     }
 
+    /// Something in the trash, with the name and the time when it was deleted
+    fn deleted(trashed: Trashed) -> Item {
+        let time = trashed.time.map(Duration::from_millis);
+        Item {
+            name: trashed.url.without_trash().path,
+            target: Some(Place::Server(trashed.url)),
+            time: time.and_then(|time| SystemTime::UNIX_EPOCH.checked_add(time)),
+            ..Item::new(trashed.entry)
+        }
+    }
+
     fn shortcut(target: Place, is_directory: bool, about: &str) -> Item {
         Item {
             name: target.name(),
@@ -61,6 +76,14 @@ impl Item {
             size: None,
             time: None,
             kind: Kind::Unknown,
+        }
+    }
+
+    /// The `binc.id` of a document
+    pub fn id(&self) -> Option<Uuid> {
+        match self.kind {
+            Kind::Document { id, .. } => id,
+            _ => None,
         }
     }
 
@@ -126,6 +149,27 @@ impl Place {
         matches!(self, Place::Server(url) if url.path.is_empty())
     }
 
+    /// The trash of the server that this is on
+    pub fn trash(&self) -> Option<Place> {
+        match self {
+            Place::Server(url) => Some(Place::Server(DocumentUrl {
+                path: TRASH.to_string(),
+                ..url.clone()
+            })),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the trash of a server
+    pub fn is_trash(&self) -> bool {
+        matches!(self, Place::Server(url) if url.path == TRASH)
+    }
+
+    /// Whether this is something that was deleted
+    pub fn is_deleted(&self) -> bool {
+        matches!(self, Place::Server(url) if Deleted::read(&url.path).is_some())
+    }
+
     /// The folder that this is in
     pub fn parent(&self) -> Option<Place> {
         match self {
@@ -137,6 +181,9 @@ impl Place {
             Place::Server(url) if url.path.is_empty() => Some(Place::Home),
             Place::Server(url) => {
                 let parent = url.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+                // The folders with the time are only there for the trash itself
+                let is_inside = is_in_trash(parent) && Deleted::read(parent).is_none();
+                let parent = if is_inside { TRASH } else { parent };
                 Some(Place::Server(DocumentUrl {
                     path: parent.to_string(),
                     ..url.clone()
@@ -194,12 +241,14 @@ impl Place {
                 if !matches!(url.port, 2525 | 443) {
                     parts[0] += &format!(":{}", url.port);
                 }
-                parts.extend(
-                    url.path
-                        .split('/')
-                        .filter(|p| !p.is_empty())
-                        .map(Into::into),
-                );
+                let path = match is_in_trash(&url.path) {
+                    true => {
+                        parts.push("trash".to_string());
+                        Deleted::read(&url.path).map_or("", |deleted| deleted.path)
+                    }
+                    false => &url.path,
+                };
+                parts.extend(path.split('/').filter(|p| !p.is_empty()).map(Into::into));
                 parts
             }
         }
@@ -209,6 +258,11 @@ impl Place {
     pub fn list(&self, sources: &Sources) -> Result<Vec<Item>, Error> {
         let entries = match self {
             Place::Home => return Ok(sources.home()),
+            Place::Server(url) if self.is_trash() => {
+                let trash = sources.repo.trash(&url.to_string())?;
+                // The newest is the first
+                return Ok(trash.into_iter().map(Item::deleted).collect());
+            }
             Place::Server(url) => sources.repo.list_with(url.to_string(), Details::ALL)?,
             Place::Local(path) => sources.repo.list_with(path, Details::ALL)?,
         };
@@ -230,12 +284,28 @@ impl Place {
             path: parent.to_string(),
             ..url.clone()
         };
+        if self.is_trash() {
+            return Ok(true);
+        }
+        // Also without a connection, and if it is gone, because the copy can have changes that are nowhere else
+        if sources.documents.has_copy(&url.to_string()) {
+            return Ok(false);
+        }
         // No details, because those of a large folder can take long
-        let mut entries = sources.repo.list(&parent.to_string())?.into_iter();
-        let entry = entries.find(|e| e.name == name);
-        let not_found =
-            || io::Error::new(io::ErrorKind::NotFound, "there is nothing with this name");
-        Ok(entry.ok_or_else(not_found)?.is_directory)
+        let entries = match sources.repo.list(&parent.to_string()) {
+            Err(Error::NotFound(_)) => vec![],
+            result => result?,
+        };
+        if let Some(entry) = entries.into_iter().find(|e| e.name == name) {
+            return Ok(entry.is_directory);
+        }
+        // The server may know where it is now. A folder is known by `Error::Moved`.
+        let doc = sources.repo.open(url.to_string())?;
+        match doc.wait(PATIENCE) {
+            Err(Error::NotFound(_)) => {}
+            result => return result.map(|()| false),
+        }
+        sources.repo.list(&url.to_string()).map(|_| true)
     }
 }
 

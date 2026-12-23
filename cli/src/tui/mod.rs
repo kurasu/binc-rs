@@ -8,6 +8,7 @@ mod edit;
 mod folder;
 mod login;
 mod menu;
+mod moving;
 mod picture;
 mod place;
 mod recent;
@@ -20,6 +21,7 @@ use binc_view::search::Query;
 use folder::{Folder, Preview, draw_places};
 use login::{Cancel, LoginDialog, Progress};
 use menu::{At, Menu};
+use moving::Target;
 use picture::Picture;
 use place::{Item, Place, Sources};
 pub use place::{storage, storage_path};
@@ -62,6 +64,8 @@ pub enum Event {
     Failed(String),
     /// The document was saved, or not, and then somebody wants to go somewhere
     Saved(Result<(), String>, Option<Exit>),
+    /// Something on a server was renamed, deleted or put back, with a text about it
+    Moved(Result<String, Problem>),
 }
 
 /// Why something didn't work
@@ -69,20 +73,26 @@ pub struct Problem {
     pub text: String,
     /// Somebody has to log in first
     login: Option<Box<LoginInfo>>,
+    /// The address where it is now
+    moved: Option<String>,
 }
 
 impl From<Error> for Problem {
     fn from(error: Error) -> Problem {
+        let mut problem = Problem {
+            text: error.to_string(),
+            login: None,
+            moved: None,
+        };
         match error {
-            Error::LoginNeeded(login) => Problem {
-                text: "This server wants you to log in".to_string(),
-                login: Some(login),
-            },
-            error => Problem {
-                text: error.to_string(),
-                login: None,
-            },
+            Error::LoginNeeded(login) => {
+                problem.text = "This server wants you to log in".to_string();
+                problem.login = Some(login);
+            }
+            Error::Moved(url) => problem.moved = Some(url),
+            _ => {}
         }
+        problem
     }
 }
 
@@ -99,12 +109,24 @@ enum Input {
     Address(String),
     /// The name of a new document in a folder
     NewDocument(String),
+    /// A new name, or a path
+    Rename(String, Target),
+    Restore(String, Target),
+    /// Only a yes or a no
+    Delete(Target),
 }
 
 impl Input {
-    fn text(&mut self) -> &mut String {
-        let (Input::Search(text) | Input::Address(text) | Input::NewDocument(text)) = self;
-        text
+    /// What is typed, if it is a text
+    fn text(&mut self) -> Option<&mut String> {
+        match self {
+            Input::Search(text)
+            | Input::Address(text)
+            | Input::NewDocument(text)
+            | Input::Rename(text, _)
+            | Input::Restore(text, _) => Some(text),
+            Input::Delete(_) => None,
+        }
     }
 }
 
@@ -152,6 +174,8 @@ struct App {
     /// What is on its way, and since when
     opening: Option<(Place, Instant)>,
     error: Option<String>,
+    /// What was done, until the next key
+    info: Option<String>,
     /// The places that were used last, which are next to a folder if there is space
     places: Vec<Item>,
     places_area: Rect,
@@ -194,6 +218,7 @@ impl App {
             document: None,
             opening: None,
             error: None,
+            info: None,
             places: vec![],
             places_area: Rect::ZERO,
             remembered: HashSet::new(),
@@ -546,7 +571,10 @@ impl App {
                 match result {
                     Ok(true) => self.open_folder(place, None),
                     Ok(false) => self.open_document(place),
-                    Err(e) => self.cannot_open(&place, e),
+                    Err(e) => match e.moved.as_deref().map(Place::parse) {
+                        Some(Ok(new)) => self.start(new),
+                        _ => self.cannot_open(&place, e),
+                    },
                 }
             }
             Event::Listed(place, result) => {
@@ -599,7 +627,9 @@ impl App {
                 if let Some((_, tree)) = &mut self.document {
                     tree.update();
                 }
+                self.follow_document();
             }
+            Event::Moved(result) => self.moved(result),
             Event::Picture(picture) => {
                 if let Some((_, tree)) = &mut self.document {
                     tree.set_picture(picture);
@@ -684,6 +714,7 @@ impl App {
         match (&self.document, &self.folder) {
             (Some((_, tree)), _) if tree.is_in_history() => At::Past,
             (Some(_), _) => At::Document,
+            (None, Some(folder)) if folder.place.is_trash() => At::Trash,
             (None, Some(folder)) if folder.place != Place::Home => At::Folder,
             _ => At::Places,
         }
@@ -705,9 +736,10 @@ impl App {
             let mut text: String = text.trim().chars().take(10_000).map(clean).collect();
             // Only one search, for all of it
             let Some(last) = text.pop() else { return };
-            if let Some(input) = &mut self.input {
-                input.text().push_str(&text);
-            }
+            let Some(typed) = self.input.as_mut().and_then(Input::text) else {
+                return;
+            };
+            typed.push_str(&text);
             self.type_key(KeyCode::Char(last));
         } else if let Some((_, tree)) = &mut self.document {
             tree.paste(text);
@@ -717,7 +749,10 @@ impl App {
     /// Something was typed in the line at the bottom
     fn type_key(&mut self, code: KeyCode) {
         let Some(input) = &mut self.input else { return };
-        let text = input.text();
+        let Some(text) = input.text() else {
+            let is_yes = matches!(code, KeyCode::Enter | KeyCode::Char('y' | 'Y'));
+            return self.end_input(is_yes);
+        };
         match code {
             KeyCode::Char(c) => text.push(c),
             // Nothing is left to delete
@@ -768,6 +803,12 @@ impl App {
                 }
             }
             Some(Input::NewDocument(name)) if is_accepted => self.new_document(name.trim()),
+            Some(Input::Rename(text, target) | Input::Restore(text, target))
+                if is_accepted && !text.trim().is_empty() =>
+            {
+                self.move_to(target, text.trim());
+            }
+            Some(Input::Delete(target)) if is_accepted => self.delete(target),
             _ => {}
         }
     }
@@ -824,6 +865,7 @@ impl App {
         }
         // Somebody stayed
         self.next = None;
+        self.info = None;
         if self.document.is_some() {
             self.wanted = None;
         }
@@ -862,14 +904,18 @@ impl App {
             KeyCode::PageDown => self.go(page),
             KeyCode::PageUp => self.go(-page),
             KeyCode::Esc | KeyCode::Backspace => _ = self.go_up(),
+            KeyCode::Char('R') if self.at() != At::Places => self.start_renaming(),
+            KeyCode::Char('b') if self.at() != At::Places => self.start_restoring(),
             _ if self.document.is_some() => self.key_for_document(key),
             KeyCode::Home | KeyCode::Char('g') => self.go(isize::MIN),
             KeyCode::End | KeyCode::Char('G') => self.go(isize::MAX),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_selected(),
             KeyCode::Left | KeyCode::Char('h') => _ = self.go_up(),
             KeyCode::Char(' ') => self.load_preview(true),
-            KeyCode::Char('x') => self.forget_selected(),
-            KeyCode::Char('n') if self.folder.as_ref().is_some_and(|f| f.place != Place::Home) => {
+            KeyCode::Char('x') if self.at() == At::Places => self.forget_selected(),
+            KeyCode::Char('x') | KeyCode::Delete => self.start_deleting(),
+            KeyCode::Char('T') => self.open_trash(),
+            KeyCode::Char('n') if self.at() == At::Folder => {
                 self.error = None;
                 self.input = Some(Input::NewDocument(String::new()));
             }
@@ -899,6 +945,7 @@ impl App {
             Wish::Nothing => {}
             Wish::GoUp => _ = self.go_up(),
             Wish::Leave(exit) => self.leave_now(exit),
+            Wish::Restore => self.start_restoring(),
             Wish::Program(text) => self.text_for_program = Some(text),
             Wish::Follow(following) => {
                 self.next = Some(following.place.clone());
@@ -1003,11 +1050,15 @@ impl App {
             Input::Search(text) => (" / ", text),
             Input::Address(text) => (" Open a server, or a path: ", text),
             Input::NewDocument(text) => (" Name of the new document: ", text),
+            Input::Rename(text, _) => (" New name, or a path: ", text),
+            Input::Restore(text, _) => (" Put it back as: ", text),
+            Input::Delete(target) => return draw_delete(frame, area, target),
         };
         let found = match (input, &self.document, &self.folder) {
-            (Input::Address(_) | Input::NewDocument(_), ..) => String::new(),
-            (_, Some((_, tree)), _) => tree.found().map_or(String::new(), describe_found),
-            (_, None, Some(folder)) => {
+            (Input::Search(_), Some((_, tree)), _) => {
+                tree.found().map_or(String::new(), describe_found)
+            }
+            (Input::Search(_), None, Some(folder)) => {
                 let (shown, all) = folder.counts();
                 format!("{shown} of {all} ")
             }
@@ -1032,6 +1083,9 @@ impl App {
         }
         let message = self.document.as_ref().and_then(|(_, t)| t.message());
         let error = self.error.clone().map(|text| (text, true));
+        // What happened to the document since then is more important
+        let info = self.info.clone().map(|text| (text, false));
+        let message = message.clone().filter(|m| m.1).or(info).or(message);
         if let Some((message, is_problem)) = error.or(message) {
             let color = if is_problem { Color::Red } else { Color::Green };
             let text = Line::styled(format!(" {}", short(&message, 500)), color);
@@ -1045,6 +1099,15 @@ impl App {
                 ("o", "open an address"),
                 ("/", "search"),
                 ("x", "forget"),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+            (None, Some(folder)) if folder.place.is_trash() => vec![
+                ("↵", "open"),
+                ("←", "up"),
+                ("b", "put back"),
+                ("x", "remove for good"),
+                ("/", "search"),
                 ("?", "help"),
                 ("q", "quit"),
             ],
@@ -1083,6 +1146,17 @@ impl App {
             frame.render_widget(Line::styled(found, dim()).right_aligned(), area);
         }
     }
+}
+
+/// The question before something is deleted
+fn draw_delete(frame: &mut Frame, area: Rect, target: &Target) {
+    let name = short(&target.name(), 60);
+    let text = match Place::Server(target.url.clone()).is_deleted() {
+        true => format!(" Remove {name} for good? Nobody can undo this. "),
+        false => format!(" Put {name} into the trash of the server? "),
+    };
+    let spans = vec![Span::raw(text), Span::styled("y/n", accent())];
+    frame.render_widget(Line::from(spans), area);
 }
 
 /// Which match is selected, and how many there are

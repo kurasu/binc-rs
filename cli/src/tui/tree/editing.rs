@@ -34,6 +34,8 @@ pub enum Question {
     Leave { exit: Exit, can_save: bool },
     /// Changes of which nobody can tell whether the server has them (SP11)
     Unclear(usize),
+    /// The server doesn't have the document any more (SP18)
+    Gone,
     /// Whether to open a source that is elsewhere (SP17)
     Follow,
 }
@@ -46,6 +48,8 @@ pub enum Wish {
     /// Leave without asking again
     Leave(Exit),
     Login(Box<LoginInfo>),
+    /// Put the document back on the server
+    Restore,
     /// Open another document, and go to a node there
     Follow(Following),
     /// Open this text in the program that the user prefers
@@ -148,6 +152,7 @@ impl Tree {
             KeyCode::Char('K') => self.scroll_details(-1),
             KeyCode::Char('n') => self.next_match(true),
             KeyCode::Char('N') => self.next_match(false),
+            KeyCode::Char('!') if self.doc.is_gone() => self.question = Some(Question::Gone),
             KeyCode::Char('!') => self.ask_about_unclear(),
             KeyCode::Char('r') if self.is_offline() => self.doc.retry(),
             KeyCode::Char('H') if self.moving.is_none() => self.open_history(),
@@ -817,6 +822,15 @@ impl Tree {
                 self.question = None;
                 self.doc.discard_unclear();
             }
+            (Question::Gone, KeyCode::Char('b')) => {
+                self.question = None;
+                return Wish::Restore;
+            }
+            (Question::Gone, KeyCode::Char('d')) => {
+                self.question = None;
+                self.doc.discard();
+                return Wish::GoUp;
+            }
             (Question::Follow, KeyCode::Enter) => return self.allow_following(),
             (_, KeyCode::Esc) => {
                 self.question = None;
@@ -850,10 +864,16 @@ impl Tree {
             1 => "One change is".to_string(),
             n => format!("{n} changes are"),
         };
-        let text = format!(
-            "{what} only on this computer, and will be sent when you open {} again",
-            self.title
-        );
+        let text = match self.doc.is_gone() {
+            true => format!(
+                "{what} only on this computer, in the copy of {}",
+                self.title
+            ),
+            false => format!(
+                "{what} only on this computer, and will be sent when you open {} again",
+                self.title
+            ),
+        };
         (self.doc, Some(text))
     }
 }

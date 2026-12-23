@@ -11,6 +11,8 @@ pub enum At {
     Everywhere,
     Places,
     Folder,
+    /// What was deleted on a server
+    Trash,
     Document,
     /// An earlier state of a document
     Past,
@@ -65,9 +67,9 @@ const fn hint(keys: &'static str, text: &'static str, at: &'static [At]) -> Comm
     }
 }
 
-use At::{Document, Everywhere, Folder, Past, Places};
+use At::{Document, Everywhere, Folder, Past, Places, Trash};
 
-const LISTS: &[At] = &[Places, Folder];
+const LISTS: &[At] = &[Places, Folder, Trash];
 const NOW: &[At] = &[Document];
 const TREES: &[At] = &[Document, Past];
 
@@ -166,6 +168,16 @@ pub const COMMANDS: &[Command] = &[
     key(' ', "space", "Look inside, without opening", LISTS),
     key('r', "r", "Read the folder again", LISTS),
     key('x', "x", "Forget one of the places", &[Places]),
+    key(
+        'R',
+        "R",
+        "Rename or move it, on a server",
+        &[Folder, Document],
+    ),
+    key('x', "x", "Put it into the trash of the server", &[Folder]),
+    key('T', "T", "Show the trash of the server", &[Folder]),
+    key('b', "b", "Put back what was deleted", &[Trash, Document]),
+    key('x', "x", "Remove it for good", &[Trash]),
     key('/', "/", "Search", &[Everywhere]),
     key('n', "n", "To the next match", NOW),
     key('N', "N", "To the previous match", NOW),
@@ -174,13 +186,17 @@ pub const COMMANDS: &[Command] = &[
     code(KeyCode::Esc, "Esc", "Back", &[Everywhere]),
     key('q', "q", "Quit", &[Everywhere]),
     hint("↑ ↓ k j", "Move", &[Everywhere]),
-    hint("← → h l", "Close and open", &[Places, Folder, Document]),
+    hint(
+        "← → h l",
+        "Close and open",
+        &[Places, Folder, Trash, Document],
+    ),
     hint(
         "PgUp PgDn ^U ^D",
         "Move by a page, or by half of one",
         &[Everywhere],
     ),
-    hint("g G", "First and last", &[Places, Folder, Document]),
+    hint("g G", "First and last", &[Places, Folder, Trash, Document]),
 ];
 
 /// What a key means for the menu

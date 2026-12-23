@@ -4,6 +4,7 @@ use crate::message::{
     ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage,
 };
+use crate::moves::is_in_trash;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
@@ -49,6 +50,19 @@ pub enum Event {
         result: Result<Vec<Entry>, RemoteError>,
     },
     Created {
+        path: String,
+        result: Result<(), RemoteError>,
+    },
+    /// The document has another path now, see `Client::path`, which can be in the trash. Nothing else has changed.
+    Moved(DocumentId),
+    /// The answer to `Client::move_to`
+    MovedTo {
+        path: String,
+        new_path: String,
+        result: Result<(), RemoteError>,
+    },
+    /// The answer to `Client::delete`
+    Deleted {
         path: String,
         result: Result<(), RemoteError>,
     },
@@ -99,6 +113,15 @@ enum State {
     Failed,
 }
 
+impl State {
+    fn is_channel(self, channel: u64) -> bool {
+        match self {
+            State::CatchingUp { channel: c, .. } | State::Live { channel: c } => c == channel,
+            _ => false,
+        }
+    }
+}
+
 struct OpenDocument {
     path: String,
     replica: Replica,
@@ -107,6 +130,8 @@ struct OpenDocument {
     submitted: Option<(usize, usize)>,
     /// How many times in a row this client couldn't make sense of the document
     failures: usize,
+    /// How many times in a row the server said that it is somewhere else
+    hops: usize,
     /// What to tell others about this client, if anything
     presence: Option<Presence>,
     /// What the server knows of it
@@ -141,10 +166,16 @@ impl OpenDocument {
 /// doesn't help: the server and this client disagree about what is valid.
 const MAX_FAILURES: usize = 2;
 
+/// Then the server sends this client in circles
+const MAX_HOPS: usize = 10;
+
 enum Request {
     Connect,
     List(String, Details),
     Create(String),
+    /// The old path and the new one
+    Move(String, String),
+    Delete(String),
     Open(DocumentId),
     /// The channel is that of the document when it was submitted
     Submit(DocumentId, u64),
@@ -287,6 +318,15 @@ impl Client {
                     path,
                     result: Err(lost()),
                 },
+                Request::Move(path, new_path) => Event::MovedTo {
+                    path,
+                    new_path,
+                    result: Err(lost()),
+                },
+                Request::Delete(path) => Event::Deleted {
+                    path,
+                    result: Err(lost()),
+                },
                 _ => continue,
             };
             self.events.push_back(event);
@@ -297,6 +337,7 @@ impl Client {
                 _ => State::Offline,
             };
             open.submitted = None;
+            open.hops = 0;
             if !open.people.is_empty() {
                 self.events.push_back(Event::People(*id));
             }
@@ -339,6 +380,29 @@ impl Client {
         Ok(true)
     }
 
+    /// Give a document or a directory another path (SP18). With an id, only if it is still that document. If the answer is
+    /// lost, it can be tried again. Only possible with a connection; returns whether there is one.
+    pub fn move_to(&mut self, path: &str, id: Option<Uuid>, new_path: &str) -> bool {
+        let (path, new_path) = (path.to_string(), new_path.to_string());
+        let message = ClientMessage::Move {
+            path: path.clone(),
+            id,
+            new_path: new_path.clone(),
+        };
+        self.request_if_ready(message, Request::Move(path, new_path))
+    }
+
+    /// Move a document or a directory to the trash, or remove it for good if it is there already. Otherwise like
+    /// `move_to`.
+    pub fn delete(&mut self, path: &str, id: Option<Uuid>) -> bool {
+        let path = path.to_string();
+        let message = ClientMessage::Delete {
+            path: path.clone(),
+            id,
+        };
+        self.request_if_ready(message, Request::Delete(path))
+    }
+
     fn request_if_ready(&mut self, message: ClientMessage, request: Request) -> bool {
         let is_ready = matches!(self.connection, Connection::Ready { .. });
         if is_ready {
@@ -365,6 +429,7 @@ impl Client {
             state: State::Offline,
             submitted: None,
             failures: 0,
+            hops: 0,
             presence: None,
             sent_presence: None,
             is_presence_waiting: false,
@@ -395,6 +460,16 @@ impl Client {
         }
     }
 
+    /// Forget the copy of a document and all changes that the server doesn't have, and open what is at its path now. This
+    /// is for a document that is gone, if nobody wants it any more.
+    pub fn discard(&mut self, id: DocumentId, session: Uuid) {
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.replica = Replica::new(session);
+            self.events.push_back(Event::Changed(id));
+            self.retry(id);
+        }
+    }
+
     /// Send the changes again of which nobody knows whether the server has them, see `Event::Unclear`
     pub fn send_again(&mut self, id: DocumentId) {
         if let Some(open) = self.documents.get_mut(&id) {
@@ -411,6 +486,26 @@ impl Client {
             open.replica.discard_unclear();
             self.events.push_back(Event::Changed(id));
             self.submit(id);
+        }
+    }
+
+    /// Where the document is on the server. This changes when it is moved.
+    pub fn path(&self, id: DocumentId) -> Option<&str> {
+        self.documents.get(&id).map(|open| open.path.as_str())
+    }
+
+    /// Whether somebody has deleted the document, but not for good
+    pub fn is_in_trash(&self, id: DocumentId) -> bool {
+        self.path(id).is_some_and(is_in_trash)
+    }
+
+    /// Look for the document somewhere else on the server, such as after it was put back there
+    pub fn set_path(&mut self, id: DocumentId, path: &str) {
+        if let Some(open) = self.documents.get_mut(&id)
+            && open.path != path
+        {
+            open.path = path.to_string();
+            self.events.push_back(Event::Moved(id));
         }
     }
 
@@ -643,6 +738,10 @@ impl Client {
                     self.person(channel, person, presence);
                     Ok(())
                 }
+                ServerMessage::Moved { channel, path } => {
+                    self.moved(channel, path);
+                    Ok(())
+                }
                 ServerMessage::Error(e) => Err(ConnectionError::Refused(e)),
                 _ => Ok(()),
             };
@@ -701,8 +800,43 @@ impl Client {
                     current,
                 },
             ) => return self.opened(document, channel, id, start, current),
+            (Request::Move(path, new_path), ServerMessage::Done) => {
+                let result = Ok(());
+                self.events.push_back(Event::MovedTo {
+                    path,
+                    new_path,
+                    result,
+                });
+            }
+            (Request::Move(path, new_path), ServerMessage::Error(e)) => {
+                // Then this was done before, but the answer was lost
+                let is_done = e.moved.as_ref() == Some(&new_path);
+                let result = if is_done { Ok(()) } else { Err(e) };
+                self.events.push_back(Event::MovedTo {
+                    path,
+                    new_path,
+                    result,
+                });
+            }
+            (Request::Delete(path), ServerMessage::Done) => {
+                let result = Ok(());
+                self.events.push_back(Event::Deleted { path, result });
+            }
+            (Request::Delete(path), ServerMessage::Error(e)) => {
+                let is_done = !is_in_trash(&path) && e.moved.as_deref().is_some_and(is_in_trash);
+                let result = if is_done { Ok(()) } else { Err(e) };
+                self.events.push_back(Event::Deleted { path, result });
+            }
             (Request::Open(document), ServerMessage::Error(error)) => {
-                if let Some(open) = self.documents.get_mut(&document) {
+                if let Some(open) = self.documents.get_mut(&document)
+                    && let Some(path) = &error.moved
+                    && open.hops < MAX_HOPS
+                {
+                    open.hops += 1;
+                    let path = path.clone();
+                    self.set_path(document, &path);
+                    self.send_open(document);
+                } else if let Some(open) = self.documents.get_mut(&document) {
                     open.state = State::Failed;
                     self.events.push_back(Event::Failed { document, error });
                 }
@@ -710,6 +844,9 @@ impl Client {
             (Request::Submit(id, channel), ServerMessage::Accepted { count, rejected }) => {
                 self.accepted(id, channel, count, rejected);
             }
+            // The document was removed before that arrived, so nothing was stored. `Moved` has told about it.
+            (Request::Submit(..) | Request::Present(..), ServerMessage::Error(e))
+                if e.code == ErrorCode::NotFound => {}
             (Request::Present(..), ServerMessage::Error(e)) if e.code == ErrorCode::Unsupported => {
                 self.has_presence = false;
             }
@@ -741,21 +878,21 @@ impl Client {
             self.request(ClientMessage::Close { channel }, Request::Close);
             return Ok(());
         };
+        open.hops = 0;
         let replica = &mut open.replica;
+        let old_id = replica.document_id();
+        if old_id.is_some() && old_id != id && replica.drafts().len() > 0 {
+            // The user has to decide what happens to these changes
+            open.state = State::Failed;
+            let text = "there is another document at this address now";
+            let error = RemoteError::new(ErrorCode::NotFound, text);
+            self.events.push_back(Event::Failed { document, error });
+            self.request(ClientMessage::Close { channel }, Request::Close);
+            return Ok(());
+        }
         if start != replica.revision() as u64 {
             if start != 0 {
                 return protocol_error("the document starts at the wrong revision");
-            }
-            let old_id = replica.document_id();
-            if old_id.is_some() && old_id != id {
-                // These were made for another document
-                while let Some(draft) = replica.reject_first() {
-                    self.events.push_back(Event::Rejected {
-                        document,
-                        draft,
-                        reason: "the document has been replaced by another one".to_string(),
-                    });
-                }
             }
             replica.restart();
         }
@@ -763,6 +900,27 @@ impl Client {
         open.state = State::CatchingUp { channel, revision };
         self.check_live(document);
         Ok(())
+    }
+
+    /// The document of a channel has another path, or was removed for good
+    fn moved(&mut self, channel: u64, path: Option<String>) {
+        let mut documents = self.documents.iter_mut();
+        let Some((&id, open)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
+            // It was closed in the meantime
+            return;
+        };
+        if let Some(path) = path {
+            return self.set_path(id, &path);
+        }
+        open.state = State::Failed;
+        open.submitted = None;
+        if !open.people.is_empty() {
+            self.events.push_back(Event::People(id));
+        }
+        open.forget_people();
+        let error = RemoteError::new(ErrorCode::NotFound, "the document was deleted");
+        let document = id;
+        self.events.push_back(Event::Failed { document, error });
     }
 
     fn person(&mut self, channel: u64, person: u64, presence: Option<Presence>) {
@@ -800,11 +958,8 @@ impl Client {
         operations: &[u8],
         hash: [u8; 32],
     ) -> Outcome {
-        let is_channel = |state: State| match state {
-            State::CatchingUp { channel: c, .. } | State::Live { channel: c } => c == channel,
-            _ => false,
-        };
-        let open = self.documents.iter_mut().find(|(_, o)| is_channel(o.state));
+        let mut documents = self.documents.iter_mut();
+        let open = documents.find(|(_, o)| o.state.is_channel(channel));
         let Some((&id, open)) = open else {
             // It was closed in the meantime
             return Ok(());

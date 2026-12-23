@@ -1,5 +1,5 @@
 //! Runs a server and eight clients in a simulated network, where messages are late, connections break, the server and
-//! the clients crash, and the server removes old history. Everything depends on a seed only, so a failure can be repeated:
+//! the clients crash, documents are moved, deleted and restored, and the server removes old history. Everything depends on a seed only, so a failure can be repeated:
 //!
 //! ```bash
 //! BINC_SEED=1234 cargo test --release -p binc-protocol --test simulation
@@ -20,9 +20,10 @@ use binc::source::Reference;
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
+    ClientMessage, Entry, ErrorCode, Kind, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage,
 };
+use binc_protocol::moves::{Moves, after_move, is_below, is_in_trash};
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -81,17 +82,25 @@ impl Random {
 /// A disk that sometimes fails while writing
 #[derive(Default, Clone)]
 struct Disk {
-    files: BTreeMap<String, Vec<u8>>,
-    /// How much of each file survives a crash
-    synced: BTreeMap<String, usize>,
-    /// The old contents of files that were replaced since the last `sync`, which can come back after a crash
-    replaced: BTreeMap<String, Vec<u8>>,
-    /// The transactions whose history was removed since the last `sync`, and before
-    removing: BTreeMap<String, Vec<Stored>>,
-    removed: BTreeMap<String, Vec<Stored>>,
+    files: BTreeMap<String, StoredFile>,
+    /// Those that were removed for good
+    gone: Vec<StoredFile>,
+    moves: Moves,
     /// If set, the next time that something is written, or synced if this is odd, fails, and only this part of the
     /// data is there, in percent
     failure: Rc<Cell<Option<usize>>>,
+}
+
+#[derive(Default, Clone)]
+struct StoredFile {
+    data: Vec<u8>,
+    /// How much of it survives a crash
+    synced: usize,
+    /// The old contents, if it was replaced since the last `sync`, which can come back after a crash
+    replaced: Option<Vec<u8>>,
+    /// The transactions whose history was removed since the last `sync`, and before
+    removing: Vec<Stored>,
+    removed: Vec<Stored>,
 }
 
 /// The id and the author of a transaction
@@ -112,23 +121,55 @@ fn stored(file: &[u8]) -> Vec<Stored> {
     ids.collect()
 }
 
+impl StoredFile {
+    fn lose(&mut self, percent: usize) {
+        let old = self.replaced.take();
+        let removing = std::mem::take(&mut self.removing);
+        if let Some(old) = old.filter(|_| percent < 50) {
+            self.synced = old.len();
+            self.data = old;
+            return;
+        }
+        self.removed.extend(removing);
+        let length = self.synced + (self.data.len() - self.synced) * percent / 100;
+        self.data.truncate(length);
+        self.synced = length;
+    }
+
+    fn is_changed(&self) -> bool {
+        self.synced < self.data.len() || self.replaced.is_some()
+    }
+
+    fn id(&self) -> Uuid {
+        let document = Document::load(&mut self.data.as_slice()).unwrap().document;
+        document.id().unwrap()
+    }
+}
+
 impl Disk {
     /// Any part of what was not synced can be there after a crash
     fn lose(&mut self, percent: usize) {
-        for (path, file) in &mut self.files {
-            let old = self.replaced.remove(path);
-            let removing = self.removing.remove(path).unwrap_or_default();
-            if let Some(old) = old.filter(|_| percent < 50) {
-                self.synced.insert(path.clone(), old.len());
-                *file = old;
-                continue;
-            }
-            let removed = self.removed.entry(path.clone());
-            removed.or_default().extend(removing);
-            let synced = self.synced[path];
-            file.truncate(synced + (file.len() - synced) * percent / 100);
-            self.synced.insert(path.clone(), file.len());
+        for file in self.files.values_mut().chain(&mut self.gone) {
+            file.lose(percent);
         }
+    }
+
+    fn file(&mut self, path: &str) -> &mut StoredFile {
+        self.files.get_mut(path).unwrap()
+    }
+
+    /// Whether writing something else than data fails now
+    fn fails(&mut self) -> io::Result<()> {
+        if self.failure.get().is_some_and(|percent| percent % 2 == 0) {
+            self.failure.set(None);
+            return Err(io::Error::other("the disk is full"));
+        }
+        Ok(())
+    }
+
+    fn below(&self, path: &str) -> Vec<String> {
+        let paths = self.files.keys().filter(|p| is_below(p, path));
+        paths.cloned().collect()
     }
 }
 
@@ -138,15 +179,22 @@ impl Storage for Disk {
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        assert!(!self.files.contains_key(path));
-        self.files.insert(path.to_string(), data.to_vec());
-        self.synced.insert(path.to_string(), data.len());
+        if self.files.contains_key(path) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let file = StoredFile {
+            data: data.to_vec(),
+            synced: data.len(),
+            ..StoredFile::default()
+        };
+        self.files.insert(path.to_string(), file);
         Ok(())
     }
 
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let file = self.files.get(path);
-        file.cloned().ok_or(io::ErrorKind::NotFound.into())
+        let file = file.map(|file| file.data.clone());
+        file.ok_or(io::ErrorKind::NotFound.into())
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -155,8 +203,7 @@ impl Storage for Disk {
             self.failure.set(None);
         }
         let length = data.len() * part.unwrap_or(100) / 100;
-        let file = self.files.get_mut(path).unwrap();
-        file.extend(&data[..length]);
+        self.file(path).data.extend(&data[..length]);
         match part {
             None => Ok(()),
             Some(_) => Err(io::Error::other("the disk is full")),
@@ -164,10 +211,9 @@ impl Storage for Disk {
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        let is_changed = |(path, file): (&String, &Vec<u8>)| self.synced[path] < file.len();
         let failure = self.failure.get().filter(|percent| percent % 2 == 1);
         if let Some(percent) = failure
-            && (self.files.iter().any(is_changed) || !self.replaced.is_empty())
+            && self.files.values().any(StoredFile::is_changed)
         {
             self.failure.set(None);
             self.lose(percent);
@@ -178,31 +224,72 @@ impl Storage for Disk {
     }
 
     fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        let part = self.failure.get().filter(|percent| percent % 2 == 0);
-        if part.is_some() {
-            self.failure.set(None);
-            return Err(io::Error::other("the disk is full"));
-        }
-        // The first time since the last `sync`
-        let old = || self.files[path][..self.synced[path]].to_vec();
-        if !self.replaced.contains_key(path) {
-            self.replaced.insert(path.to_string(), old());
-        }
+        self.fails()?;
         let new: BTreeSet<_> = stored(data).into_iter().collect();
-        let gone = stored(&self.files[path]).into_iter();
-        let gone = gone.filter(|stored| !new.contains(stored));
-        let removing = self.removing.entry(path.to_string());
-        removing.or_default().extend(gone);
-        self.files.insert(path.to_string(), data.to_vec());
-        self.synced.insert(path.to_string(), data.len());
+        let file = self.file(path);
+        // The first time since the last `sync`
+        if file.replaced.is_none() {
+            file.replaced = Some(file.data[..file.synced].to_vec());
+        }
+        let gone = stored(&file.data).into_iter();
+        file.removing
+            .extend(gone.filter(|stored| !new.contains(stored)));
+        file.data = data.to_vec();
+        file.synced = data.len();
         Ok(())
     }
 
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
-        let file = self.files.get_mut(path).unwrap();
-        file.truncate(length as usize);
-        self.synced.insert(path.to_string(), file.len());
+        let file = self.file(path);
+        file.data.truncate(length as usize);
+        file.synced = file.data.len();
         Ok(())
+    }
+
+    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+        if let Some(file) = self.files.get(path) {
+            let id = Some(file.id());
+            let document_type = None;
+            return Ok(Some(Kind::Document { id, document_type }));
+        }
+        let is_directory = !self.below(path).is_empty();
+        Ok(is_directory.then_some(Kind::Unknown))
+    }
+
+    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
+        self.fails()?;
+        if !self.below(new).is_empty() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        for old in self.below(path) {
+            let new = after_move(&old, path, new).unwrap();
+            let file = self.files.remove(&old).unwrap();
+            self.files.insert(new, file);
+        }
+        self.moves.add(path, new);
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) -> io::Result<()> {
+        self.fails()?;
+        for old in self.below(path) {
+            self.gone.push(self.files.remove(&old).unwrap());
+        }
+        let files = &self.files;
+        self.moves
+            .forget(|path| files.keys().any(|p| is_below(p, path)));
+        Ok(())
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    fn trash(&mut self) -> io::Result<Vec<String>> {
+        let names = self.files.keys().filter_map(|p| p.strip_prefix(".trash/"));
+        let names = names.filter_map(|p| p.split('/').next());
+        let names: BTreeSet<_> = names.map(str::to_string).collect();
+        Ok(names.into_iter().collect())
     }
 }
 
@@ -229,6 +316,8 @@ enum What {
     Restart(usize),
     /// A user decides whether changes are sent again, of which nobody knows if they are stored
     Decide(usize, usize),
+    /// A user moves, deletes or restores a document or a folder, or puts another one at an old path
+    Move(usize),
     /// The server stores what it has received until then, and answers
     Sync,
 }
@@ -264,6 +353,8 @@ struct Peer {
     unclear: BTreeSet<Uuid>,
     /// The copies that it has stored
     saved: Vec<Document>,
+    /// The paths that this client has seen, also those of others
+    paths: Vec<String>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -279,6 +370,9 @@ struct Statistics {
     unclear: u64,
     restarts: u64,
     old_positions: u64,
+    moves: u64,
+    in_trash: u64,
+    gone: u64,
 }
 
 struct Simulation {
@@ -295,6 +389,10 @@ struct Simulation {
     max_size: usize,
     /// Whether clients have their own tokens, which are checked and can expire
     has_login: bool,
+    /// The ids of the documents, in the order of `PATHS`
+    ids: Vec<Uuid>,
+    /// Whether documents can be removed for good
+    has_removals: bool,
     links: Vec<Link>,
     peers: Vec<Peer>,
     faults: usize,
@@ -638,10 +736,13 @@ impl Simulation {
         };
         server.receive(connection, &connect.encode(1));
         let paths = &PATHS[..1 + random.below(PATHS.len())];
+        let has_moves = random.chance(50);
+        let has_removals = random.chance(30);
+        let mut ids = vec![];
         for path in paths {
             let path = path.to_string();
             let mut document = Document::default();
-            document.get_or_assign_id().unwrap();
+            ids.push(document.get_or_assign_id().unwrap());
             let mut operations = vec![];
             let range = 0..document.num_operations();
             let journal = &document.journal;
@@ -670,10 +771,12 @@ impl Simulation {
                 rejected: BTreeSet::new(),
                 unclear: BTreeSet::new(),
                 saved: vec![Document::default(); paths.len()],
+                paths: PATHS.map(str::to_string).to_vec(),
             }
         });
         let peers = peers.collect();
         let faults = random.pick(&[0, 1, 5, 30]);
+        let random_count = random.pick(&[2, 10, 40]);
         let mut simulation = Simulation {
             random,
             now: 0,
@@ -685,6 +788,8 @@ impl Simulation {
             sync_delay,
             max_size,
             has_login,
+            ids,
+            has_removals,
             links: vec![],
             peers,
             faults,
@@ -703,6 +808,13 @@ impl Simulation {
             if faults > 0 && simulation.random.chance(30) {
                 let time = simulation.random.time(END);
                 simulation.after(time, What::Restart(i));
+            }
+        }
+        if has_moves {
+            for _ in 0..random_count {
+                let time = END / 4 + simulation.random.time(END * 3 / 4);
+                let i = simulation.random.below(CLIENTS);
+                simulation.after(time, What::Move(i));
             }
         }
         if keep.is_some() {
@@ -853,6 +965,7 @@ impl Simulation {
                 }
             }
             What::Restart(i) => self.restart(i),
+            What::Move(i) => self.move_something(i),
             What::Decide(i, d) => {
                 let peer = &mut self.peers[i];
                 let document = peer.documents[d];
@@ -966,7 +1079,12 @@ impl Simulation {
                 _ => peer.saved[d].clone(),
             };
             let replica = Replica::resume(self.random.uuid(), saved, unconfirmed);
-            documents.push(client.open_replica(PATHS[d], replica));
+            // Somebody may use an old address
+            let path = match self.random.chance(50) && replica.document_id().is_some() {
+                true => PATHS[d],
+                false => peer.client.path(*document).unwrap(),
+            };
+            documents.push(client.open_replica(path, replica));
         }
         if let Some(link) = peer.link {
             if !self.links[link].is_broken {
@@ -979,6 +1097,65 @@ impl Simulation {
         peer.documents = documents;
         // The ids may have been aliases
         peer.selected.fill(None);
+    }
+
+    /// It doesn't matter whether this is possible, nor whether the answer arrives
+    fn move_something(&mut self, i: usize) {
+        if self.now >= END {
+            return;
+        }
+        let d = self.random.below(self.ids.len());
+        let everybody_knows = self.peers.iter().all(|peer| {
+            let replica = |d: &DocumentId| peer.client.replica(*d).unwrap();
+            peer.documents
+                .iter()
+                .all(|d| replica(d).document_id().is_some())
+        });
+        // Those who only know an address get what is there now, which can be the other document
+        if !everybody_knows {
+            return self.after(500, What::Move(i));
+        }
+        let paths = [
+            "a.binc",
+            "folder/b.binc",
+            "folder/c.binc",
+            "other/a.binc",
+            "x",
+            "folder",
+        ];
+        let mut new = self.random.pick(&paths).to_string();
+        let kind = self.random.below(10);
+        let peer = &mut self.peers[i];
+        let path = match self.random.chance(20) {
+            true => peer.paths[self.random.below(peer.paths.len())].clone(),
+            false => peer.client.path(peer.documents[d]).unwrap().to_string(),
+        };
+        let id = self.random.chance(70).then_some(self.ids[d]);
+        let is_in_trash = is_in_trash(&path);
+        let folder = path.rsplit_once('/').map(|(folder, _)| folder.to_string());
+        match kind {
+            0..=2 => _ = peer.client.move_to(&path, id, &new),
+            3 => {
+                if let Some(folder) = folder {
+                    if self.random.chance(50) {
+                        new = "folder2/folder".to_string();
+                    }
+                    peer.client.move_to(&folder, None, &new);
+                }
+            }
+            4..=5 if !is_in_trash || self.has_removals => _ = peer.client.delete(&path, id),
+            6 if !is_in_trash => {
+                if let Some(folder) = folder {
+                    peer.client.delete(&folder, None);
+                }
+            }
+            7 => {
+                peer.client.create(&new, &mut Document::default()).unwrap();
+            }
+            _ => _ = peer.client.move_to(&path, id, PATHS[d]),
+        }
+        self.events(i);
+        self.send(i);
     }
 
     fn close_client(&mut self, link: usize) {
@@ -1154,7 +1331,28 @@ impl Simulation {
                     let is_new = self.peers[i].rejected.insert(draft.info.id.unwrap());
                     assert!(is_new, "rejected twice");
                 }
-                Event::Failed { error, .. } => panic!("can't open: {error}"),
+                Event::Failed { document, error } => {
+                    let mut documents = self.peers[i].documents.iter();
+                    let d = documents.position(|d| *d == document).unwrap();
+                    let disk = self.server.storage();
+                    assert_eq!(error.code, ErrorCode::NotFound, "{error}");
+                    let is_gone = disk.gone.iter().any(|f| f.id() == self.ids[d]);
+                    assert!(
+                        is_gone,
+                        "client {i} can't find {d} at {}: {:?} {:?}",
+                        self.now,
+                        disk.files.keys(),
+                        disk.moves
+                    );
+                }
+                Event::Moved(document) => {
+                    let peer = &mut self.peers[i];
+                    let path = peer.client.path(document).unwrap().to_string();
+                    if !peer.paths.contains(&path) {
+                        peer.paths.push(path);
+                    }
+                    self.statistics.moves += 1;
+                }
                 Event::Unclear(id) => {
                     let mut documents = self.peers[i].documents.iter();
                     let d = documents.position(|d| *d == id).unwrap();
@@ -1248,7 +1446,18 @@ impl Simulation {
     fn check_people(&mut self) {
         for d in 0..self.peers[0].documents.len() {
             let mut all = vec![];
+            // It may be gone, and somebody may have found another one at an old path
+            let is_open = |peer: &Peer| {
+                let document = peer.documents[d];
+                let id = peer.client.replica(document).unwrap().document_id();
+                let status = peer.client.status(document);
+                status == Some(Status::Live) && id == Some(self.ids[d])
+            };
             for peer in &self.peers {
+                if !is_open(peer) {
+                    all.push(None);
+                    continue;
+                }
                 let nodes = peer.client.replica(peer.documents[d]).unwrap().nodes();
                 let selected = peer.selected[d].as_ref().map(|selected| {
                     let ids = selected.iter().map(|id| nodes.resolve(*id));
@@ -1258,6 +1467,9 @@ impl Simulation {
                 all.push(selected);
             }
             for (i, peer) in self.peers.iter().enumerate() {
+                if !is_open(peer) {
+                    continue;
+                }
                 let people = peer.client.people(peer.documents[d]).unwrap();
                 let mut people: Vec<_> = people.values().cloned().collect();
                 people.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1283,9 +1495,22 @@ impl Simulation {
             ..self.statistics
         };
         let disk = self.server.storage();
-        for (path, file) in &disk.files {
-            let d = PATHS.iter().position(|p| p == path).unwrap();
-            let stored = Document::read(&mut file.as_slice()).unwrap();
+        let files = disk.files.iter().map(|(path, file)| (Some(path), file));
+        let files = files.chain(disk.gone.iter().map(|file| (None, file)));
+        let mut checked = BTreeSet::new();
+        for (path, stored_file) in files {
+            // Others were only put in the way
+            let Some(d) = self.ids.iter().position(|id| *id == stored_file.id()) else {
+                continue;
+            };
+            assert!(checked.insert(d), "there are two");
+            statistics.in_trash += u64::from(path.is_some_and(|p| is_in_trash(p)));
+            statistics.gone += u64::from(path.is_none());
+            let file = &stored_file.data;
+            let loaded = Document::load(&mut file.as_slice()).unwrap();
+            // Nobody may have opened it since a crash
+            assert!(loaded.problem.is_none() || path.is_none());
+            let stored = loaded.document;
             let tree = view(&stored.nodes);
             statistics.operations += stored.num_operations() as u64;
             let is_checkpoint = |o: &&Operation| matches!(o, Operation::Checkpoint { .. });
@@ -1305,7 +1530,7 @@ impl Simulation {
                 }
             }
             // Everything that was ever stored
-            let mut all = disk.removed.get(path).cloned().unwrap_or_default();
+            let mut all = stored_file.removed.clone();
             all.extend(self::stored(file));
             let ids: Vec<_> = all.iter().map(|(id, _)| *id).collect();
             let authors: BTreeMap<_, _> = all.into_iter().collect();
@@ -1313,21 +1538,37 @@ impl Simulation {
 
             for (i, peer) in self.peers.iter_mut().enumerate() {
                 let document = peer.documents[d];
-                assert_eq!(peer.client.status(document), Some(Status::Live));
                 let replica = peer.client.replica(document).unwrap();
-                assert_eq!(replica.drafts().len(), 0, "client {i} has something left");
-                let mut copy = vec![];
-                replica.confirmed().write(&mut copy).unwrap();
-                assert!(copy == *file, "client {i} has another document");
-                check_same(&view(replica.nodes()), &tree, &format!("client {i}"));
+                // If the document is gone, changes that are not stored are still here
+                let mut left: Vec<Uuid> = vec![];
+                match path {
+                    Some(path) => {
+                        assert_eq!(peer.client.status(document), Some(Status::Live));
+                        assert_eq!(peer.client.path(document), Some(path.as_str()));
+                        assert_eq!(replica.drafts().len(), 0, "client {i} has something left");
+                        let mut copy = vec![];
+                        replica.confirmed().write(&mut copy).unwrap();
+                        assert!(copy == *file, "client {i} has another document");
+                        check_same(&view(replica.nodes()), &tree, &format!("client {i}"));
+                    }
+                    // Those who had nothing to lose have got another one that is there now, and changed that
+                    None if replica.document_id() != Some(self.ids[d]) => continue,
+                    None => {
+                        assert_eq!(peer.client.status(document), Some(Status::Failed));
+                        let drafts = replica.drafts().filter_map(|d| d.info.id);
+                        // The answer may have got lost
+                        left.extend(drafts.filter(|id| !ids.contains(id)));
+                    }
+                }
 
                 // Everything is stored once and in order, unless the user was told that it isn't
                 let made = &peer.made[d];
                 let is_clear = |id: &&Uuid| !peer.unclear.contains(id);
                 let own: Vec<_> = ids.iter().filter(|id| made.contains(id)).collect();
                 let expected = made.iter().filter(|id| !peer.rejected.contains(id));
+                let own_or_left = own.iter().copied().chain(&left);
                 assert_eq!(
-                    own.iter().copied().filter(is_clear).collect::<Vec<_>>(),
+                    own_or_left.filter(is_clear).collect::<Vec<_>>(),
                     expected.filter(is_clear).collect::<Vec<_>>(),
                     "client {i}"
                 );
@@ -1342,6 +1583,7 @@ impl Simulation {
                 statistics.rejected += rejected.count() as u64;
             }
         }
+        assert_eq!(checked.len(), self.ids.len(), "a document is lost");
         statistics
     }
 }
@@ -1381,6 +1623,9 @@ fn clients_converge() {
                             total.unclear += s.unclear;
                             total.restarts += s.restarts;
                             total.old_positions += s.old_positions;
+                            total.moves += s.moves;
+                            total.in_trash += s.in_trash;
+                            total.gone += s.gone;
                         }
                         Err(_) => failed.lock().unwrap().push(seed),
                     }
@@ -1390,7 +1635,7 @@ fn clients_converge() {
     });
     let total = total.into_inner().unwrap();
     println!(
-        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints, {} snapshots, {} comments, {} compacted documents, {} unclear, {} restarts, {} old positions",
+        "{count} seeds: {} transactions, {} rejected, {} connections, {} operations, {} checkpoints, {} snapshots, {} comments, {} compacted documents, {} unclear, {} restarts, {} old positions, {} moves seen, {} documents in the trash, {} gone",
         total.made,
         total.rejected,
         total.connections,
@@ -1401,7 +1646,10 @@ fn clients_converge() {
         total.compactions,
         total.unclear,
         total.restarts,
-        total.old_positions
+        total.old_positions,
+        total.moves,
+        total.in_trash,
+        total.gone
     );
     let mut failed = failed.into_inner().unwrap();
     failed.sort();

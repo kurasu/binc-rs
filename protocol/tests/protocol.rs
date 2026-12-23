@@ -15,6 +15,7 @@ use binc_protocol::message::{
     ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
     Presence, RemoteError, ServerMessage,
 };
+use binc_protocol::moves::{Moves, after_move, is_below};
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::collections::BTreeMap;
 use std::io;
@@ -23,7 +24,14 @@ use uuid::Uuid;
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
 #[derive(Default)]
-struct Memory(BTreeMap<String, Vec<u8>>);
+struct Memory(BTreeMap<String, Vec<u8>>, Moves);
+
+impl Memory {
+    fn below(&self, path: &str) -> Vec<String> {
+        let paths = self.0.keys().filter(|p| is_below(p, path));
+        paths.cloned().collect()
+    }
+}
 
 /// Keeps the last request for a list
 struct Recorder<'a>(&'a mut Option<ListRequest>);
@@ -49,6 +57,21 @@ impl Storage for Recorder<'_> {
         unreachable!()
     }
     fn truncate(&mut self, _: &str, _: u64) -> io::Result<()> {
+        unreachable!()
+    }
+    fn find(&mut self, _: &str) -> io::Result<Option<Kind>> {
+        unreachable!()
+    }
+    fn rename(&mut self, _: &str, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+    fn remove(&mut self, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+    fn moves(&self) -> &Moves {
+        unreachable!()
+    }
+    fn trash(&mut self) -> io::Result<Vec<String>> {
         unreachable!()
     }
 }
@@ -100,6 +123,46 @@ impl Storage for Memory {
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
         self.0.get_mut(path).unwrap().truncate(length as usize);
         Ok(())
+    }
+
+    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+        Ok(match self.0.get(path) {
+            Some(data) => match Document::read(&mut data.as_slice()) {
+                Ok(document) => Some(Kind::Document {
+                    id: document.id(),
+                    document_type: None,
+                }),
+                Err(_) => Some(Kind::Other),
+            },
+            None => (!self.below(path).is_empty()).then_some(Kind::Unknown),
+        })
+    }
+
+    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
+        if !self.below(new).is_empty() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        for old in self.below(path) {
+            let data = self.0.remove(&old).unwrap();
+            self.0.insert(after_move(&old, path, new).unwrap(), data);
+        }
+        self.1.add(path, new);
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) -> io::Result<()> {
+        self.0.retain(|p, _| !is_below(p, path));
+        Ok(())
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.1
+    }
+
+    fn trash(&mut self) -> io::Result<Vec<String>> {
+        let names = self.0.keys().filter_map(|p| p.strip_prefix(".trash/"));
+        let names = names.filter_map(|p| p.split('/').next());
+        Ok(names.map(str::to_string).collect())
     }
 }
 
@@ -1021,6 +1084,15 @@ fn messages_can_be_read_again() {
             channel: 1,
             presence: presence(),
         },
+        ClientMessage::Move {
+            path: text(),
+            id,
+            new_path: "new".to_string(),
+        },
+        ClientMessage::Delete {
+            path: text(),
+            id: None,
+        },
     ];
     for message in client {
         let mut bytes = message.encode(1000);
@@ -1092,7 +1164,16 @@ fn messages_can_be_read_again() {
             code: ErrorCode::Token,
             text: text(),
             login: Some(Box::new(login())),
+            moved: None,
         }),
+        ServerMessage::Moved {
+            channel: 300,
+            path: Some(text()),
+        },
+        ServerMessage::Moved {
+            channel: 1,
+            path: None,
+        },
         ServerMessage::Error(RemoteError::new(ErrorCode::NotAllowed, text())),
         ServerMessage::Error(RemoteError::new(ErrorCode::Other(1000), text())),
         ServerMessage::Person {
@@ -1764,4 +1845,208 @@ fn changes_from_a_later_revision() {
     assert!(reason.is_some());
     assert_eq!(setup.stored().nodes.root().get_name(), Some("name"));
     assert_eq!(setup.clients[0].0.status(document), Some(Status::Live));
+}
+
+/// The results of moving and deleting
+fn answers(events: Vec<Event>) -> Vec<Result<(), RemoteError>> {
+    let answers = events.into_iter().filter_map(|event| match event {
+        Event::MovedTo { result, .. } | Event::Deleted { result, .. } => Some(result),
+        _ => None,
+    });
+    answers.collect()
+}
+
+#[test]
+fn moving_and_deleting() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.server.set_time(1_798_045_262_123);
+    let id = setup.stored().id();
+    let path = |setup: &Setup, i: usize| {
+        let path = setup.clients[i].0.path(documents[i]);
+        path.unwrap().to_string()
+    };
+    let is_moved = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Moved(_)));
+
+    // The other client changes the document at the same time
+    assert!(setup.clients[0].0.move_to("doc.binc", id, "a/b.binc"));
+    setup.edit(1, documents[1], |tx| tx.add_node("one", ROOT));
+    setup.deliver_all();
+    assert_eq!(answers(setup.events(0)), [Ok(())]);
+    assert!(is_moved(&setup.events(1)));
+    assert_eq!(
+        (path(&setup, 0), path(&setup, 1)),
+        ("a/b.binc".into(), "a/b.binc".into())
+    );
+
+    // The answer got lost, and it is tried again
+    setup.clients[0].0.move_to("doc.binc", id, "a/b.binc");
+    setup.clients[0].0.move_to("doc.binc", None, "a/b.binc");
+    setup.deliver_all();
+    assert_eq!(answers(setup.events(0)), [Ok(()), Ok(())]);
+
+    // A folder, while somebody edits
+    setup.clients[0].0.delete("a", None);
+    setup.deliver_to_server();
+    setup.edit(1, documents[1], |tx| tx.add_node("two", ROOT));
+    setup.deliver_all();
+    let trash = ".trash/20261223T170102Z/a/b.binc";
+    assert_eq!(
+        (path(&setup, 0), path(&setup, 1)),
+        (trash.into(), trash.into())
+    );
+    assert!(setup.clients[1].0.is_in_trash(documents[1]));
+    assert_eq!(answers(setup.events(0)), [Ok(())]);
+
+    // Whoever comes later finds it, and changes are still accepted
+    let mut late = Client::new("test", "secret", Uuid::from_u128(9));
+    late.connected();
+    let connection = setup.server.connect();
+    setup.clients.push((late, connection));
+    let late = setup.clients[2].0.open("doc.binc");
+    setup.deliver_all();
+    assert_eq!(setup.clients[2].0.path(late), Some(trash));
+    setup.edit(2, late, |tx| tx.add_node("three", ROOT));
+    setup.deliver_all();
+    let stored = Document::read(&mut setup.server.storage().0[trash].as_slice()).unwrap();
+    assert_eq!(names(&stored).len(), 3);
+
+    // Another one at the first path, which is only found without the id
+    let create = |setup: &mut Setup, path: &str| {
+        let client = &mut setup.clients[0].0;
+        client.create(path, &mut Document::default()).unwrap();
+        setup.deliver_all();
+        let events = setup.events(0);
+        let mut results = events.into_iter().filter_map(|e| match e {
+            Event::Created { result, .. } => Some(result.map_err(|e| e.code)),
+            _ => None,
+        });
+        results.next().unwrap()
+    };
+    assert_eq!(create(&mut setup, "doc.binc"), Ok(()));
+    let new = ".trash/new.binc";
+    assert_eq!(create(&mut setup, new), Err(ErrorCode::InvalidPath));
+
+    let client = &mut setup.clients[0].0;
+    client.delete("doc.binc", id);
+    client.move_to(trash, id, "doc.binc");
+    client.move_to(trash, id, ".trash/x");
+    client.move_to(trash, id, "a/../b");
+    client.move_to("nothing", None, "b");
+    client.move_to(trash, id, "a/b.binc");
+    client.move_to("a", None, "a/c");
+    client.move_to("a/b.binc", id, "a/b.binc");
+    // It is not in the trash any more
+    client.delete("doc.binc", id);
+    setup.deliver_all();
+    let answers = answers(setup.events(0));
+    let codes: Vec<_> = answers
+        .iter()
+        .map(|a| a.as_ref().map_err(|e| e.code))
+        .collect();
+    use ErrorCode::*;
+    assert_eq!(
+        codes,
+        [
+            Ok(&()),
+            Err(AlreadyExists),
+            Err(InvalidPath),
+            Err(InvalidPath),
+            Err(NotFound),
+            Ok(&()),
+            Err(InvalidPath),
+            Ok(&()),
+            Err(NotFound)
+        ]
+    );
+    let error = answers.last().unwrap().as_ref().unwrap_err();
+    assert_eq!(error.moved.as_deref(), Some("a/b.binc"));
+    for i in 0..3 {
+        let document = [documents[0], documents[1], late][i];
+        let client = &setup.clients[i].0;
+        assert_eq!(client.path(document), Some("a/b.binc"));
+        assert_eq!(client.status(document), Some(Status::Live));
+    }
+}
+
+#[test]
+fn removed_for_good() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.server.set_time(1_000_000);
+    let present = Presence {
+        name: "a".to_string(),
+        nodes: vec![],
+    };
+    setup.clients[1]
+        .0
+        .set_presence(documents[1], present.clone());
+    setup.clients[0].0.delete("doc.binc", None);
+    setup.deliver_all();
+    let client = &mut setup.clients[0].0;
+    let path = client.path(documents[0]).unwrap().to_string();
+    client.delete(&path, None);
+    client.delete(".trash", None);
+    client.list(".trash", Details::NONE);
+    setup.deliver_to_server();
+
+    // On its way when the document is removed. The connection stays, and so does the change.
+    setup.events(1);
+    setup.edit(1, documents[1], |tx| tx.add_node("one", ROOT));
+    setup.clients[1].0.set_presence(
+        documents[1],
+        Presence {
+            nodes: vec![ROOT],
+            ..present
+        },
+    );
+    setup.deliver_all();
+    assert_eq!(answers(setup.events(0)), [Ok(()), Ok(()), Ok(())]);
+    let events = setup.events(1);
+    let failed = events.iter().find_map(|e| match e {
+        Event::Failed { error, .. } => Some(error.code),
+        _ => None,
+    });
+    assert_eq!(failed, Some(ErrorCode::NotFound));
+    let client = &mut setup.clients[1].0;
+    assert_eq!(client.status(documents[1]), Some(Status::Failed));
+    let replica = client.replica(documents[1]).unwrap();
+    assert_eq!(replica.drafts().len(), 1);
+
+    // It can be put back, with its history and the change
+    let mut copy = replica.confirmed().clone();
+    client.create("back.binc", &mut copy).unwrap();
+    client.set_path(documents[1], "back.binc");
+    client.retry(documents[1]);
+    setup.deliver_all();
+    let client = &setup.clients[1].0;
+    assert_eq!(client.status(documents[1]), Some(Status::Live));
+    assert_eq!(client.replica(documents[1]).unwrap().drafts().len(), 0);
+
+    // A channel that never existed is a mistake
+    let connection = setup.clients[1].1;
+    let submit = ClientMessage::Submit {
+        channel: 100,
+        transactions: vec![],
+        places: vec![],
+        revision: None,
+    };
+    let actions = setup.server.receive(connection, &submit.encode(1000));
+    assert_eq!(refusal(&actions).code, ErrorCode::Malformed);
+}
+
+#[test]
+fn the_trash_is_emptied_by_age() {
+    let (mut setup, documents) = Setup::new(1);
+    setup.server = std::mem::replace(&mut setup.server, Server::new(Memory::default(), "", "", 0))
+        .with_trash(Some(10_000));
+    for (time, is_there) in [(1_000_000, true), (1_009_000, true), (1_012_000, false)] {
+        setup.server.set_time(time);
+        setup.clients[0].0.delete("doc.binc", None);
+        setup.deliver_all();
+        let actions = setup.server.tick();
+        setup.to_clients.extend(actions);
+        setup.deliver_all();
+        let status = setup.clients[0].0.status(documents[0]);
+        assert_eq!(status == Some(Status::Live), is_there);
+        assert_eq!(setup.server.storage().0.is_empty(), !is_there);
+    }
 }

@@ -96,6 +96,8 @@ pub struct RemoteError {
     pub text: String,
     /// Only with `ErrorCode::Token`, if the server has a login
     pub login: Option<Box<LoginInfo>>,
+    /// Only with `ErrorCode::NotFound`: the path where it is now, if the server knows (SP18)
+    pub moved: Option<String>,
 }
 
 impl RemoteError {
@@ -104,6 +106,7 @@ impl RemoteError {
             code,
             text: text.to_string(),
             login: None,
+            moved: None,
         }
     }
 }
@@ -283,6 +286,14 @@ pub enum ClientMessage {
     Close { channel: u64 },
     /// Tell others who follow the document about this client. From then on, it also hears about them.
     Present { channel: u64, presence: Presence },
+    /// Give a document or a directory another path (SP18). If there is an id, it has to be that of the document.
+    Move {
+        path: String,
+        id: Option<Uuid>,
+        new_path: String,
+    },
+    /// Move a document or a directory to the trash, or remove it for good if it is there already
+    Delete { path: String, id: Option<Uuid> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +341,12 @@ pub enum ServerMessage {
         /// `None` when they left
         presence: Option<Presence>,
     },
+    /// The document has another path now. The channel stays open.
+    Moved {
+        channel: u64,
+        /// `None` if it was removed for good. Then the channel is closed.
+        path: Option<String>,
+    },
 }
 
 const CONNECT: u64 = 1;
@@ -339,6 +356,8 @@ const OPEN: u64 = 4;
 const SUBMIT: u64 = 5;
 const CLOSE: u64 = 6;
 const PRESENT: u64 = 7;
+const MOVE: u64 = 8;
+const DELETE: u64 = 9;
 
 const CONNECTED: u64 = 65;
 const LISTING: u64 = 66;
@@ -348,6 +367,7 @@ const APPENDED: u64 = 69;
 const ACCEPTED: u64 = 70;
 const ERROR: u64 = 71;
 const PERSON: u64 = 72;
+const MOVED: u64 = 73;
 
 fn read_optional<const N: usize>(r: &mut &[u8]) -> io::Result<Option<[u8; N]>> {
     let bytes = r.read_bytes()?;
@@ -465,6 +485,15 @@ impl ClientMessage {
                 w.write_varint(*channel)?;
                 presence.write(w)
             }),
+            ClientMessage::Move { path, id, new_path } => message(MOVE, request, |w| {
+                w.write_str(path)?;
+                write_optional(w, id.as_ref().map(|id| &id.as_bytes()[..]))?;
+                w.write_str(new_path)
+            }),
+            ClientMessage::Delete { path, id } => message(DELETE, request, |w| {
+                w.write_str(path)?;
+                write_optional(w, id.as_ref().map(|id| &id.as_bytes()[..]))
+            }),
         }
     }
 
@@ -528,6 +557,15 @@ impl ClientMessage {
             PRESENT => ClientMessage::Present {
                 channel: r.read_varint()?,
                 presence: Presence::read(r)?,
+            },
+            MOVE => ClientMessage::Move {
+                path: r.read_string()?,
+                id: read_optional(r)?.map(Uuid::from_bytes),
+                new_path: r.read_string()?,
+            },
+            DELETE => ClientMessage::Delete {
+                path: r.read_string()?,
+                id: read_optional(r)?.map(Uuid::from_bytes),
             },
             _ => return Ok((request, None)),
         };
@@ -614,6 +652,9 @@ impl ServerMessage {
                     w.write_str(&login.scopes)?;
                     w.write_str(&login.audience)?;
                 }
+                if let (ErrorCode::NotFound, Some(path)) = (error.code, &error.moved) {
+                    w.write_str(path)?;
+                }
                 Ok(())
             }),
             ServerMessage::Person {
@@ -625,6 +666,10 @@ impl ServerMessage {
                 w.write_varint(*person)?;
                 w.write_bool(presence.is_some())?;
                 presence.clone().unwrap_or_default().write(w)
+            }),
+            ServerMessage::Moved { channel, path } => message(MOVED, request, |w| {
+                w.write_varint(*channel)?;
+                w.write_str(path.as_deref().unwrap_or_default())
             }),
         }
     }
@@ -710,7 +755,16 @@ impl ServerMessage {
                     })),
                     false => None,
                 };
-                ServerMessage::Error(RemoteError { code, text, login })
+                let moved = match code == ErrorCode::NotFound && !r.is_empty() {
+                    true => Some(r.read_string()?).filter(|path| !path.is_empty()),
+                    false => None,
+                };
+                ServerMessage::Error(RemoteError {
+                    code,
+                    text,
+                    login,
+                    moved,
+                })
             }
             PERSON => {
                 let channel = r.read_varint()?;
@@ -723,6 +777,10 @@ impl ServerMessage {
                     presence: is_here.then_some(presence),
                 }
             }
+            MOVED => ServerMessage::Moved {
+                channel: r.read_varint()?,
+                path: Some(r.read_string()?).filter(|path| !path.is_empty()),
+            },
             _ => return Ok((request, None)),
         };
         Ok((request, Some(message)))

@@ -1,9 +1,10 @@
 //! The server's side of the protocol
 
 use crate::message::{
-    ClientMessage, Details, Entry, ErrorCode, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
-    ServerMessage, choose_version,
+    ClientMessage, Details, Entry, ErrorCode, Kind, LoginInfo, PROTOCOL_VERSION, Presence,
+    RemoteError, ServerMessage, choose_version,
 };
+use crate::moves::{Moves, TRASH, after_move, is_below, is_in_trash, time_of, trash_name};
 use binc::alias::{AliasMap, Origin};
 use binc::document::Document;
 use binc::error::Problem;
@@ -40,6 +41,22 @@ pub trait Storage {
     fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Cut off the end of a file, which was not completely written
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()>;
+    /// What there is at a path, or `None`. For a document, this has to find out the id.
+    fn find(&mut self, path: &str) -> io::Result<Option<Kind>>;
+    /// Give a file or a directory another path, make the directories that this needs, and add it to `moves`. Fails with
+    /// `AlreadyExists` if there is something. If this fails, or there is a crash in the meantime, nothing has changed.
+    /// Afterwards, a crash changes neither the path nor `moves`, also before the next `sync`. If only one of them
+    /// survived, nobody would find the document any more.
+    ///
+    /// Directories of the trash that are empty after that are removed.
+    fn rename(&mut self, path: &str, new: &str) -> io::Result<()>;
+    /// Remove a file or a directory for good. Afterwards, it is gone also after a crash. As this is only used in the
+    /// trash, directories that are empty after that are removed.
+    fn remove(&mut self, path: &str) -> io::Result<()>;
+    /// Everything that was moved. It is still known after the next start.
+    fn moves(&self) -> &Moves;
+    /// The names of the directories in the trash
+    fn trash(&mut self) -> io::Result<Vec<String>>;
 }
 
 pub type ConnectionId = u64;
@@ -168,8 +185,12 @@ pub struct Server<S> {
     checkpoint_distance: usize,
     /// In milliseconds
     keep_history: Option<u64>,
+    /// In milliseconds
+    keep_trash: Option<u64>,
     /// In milliseconds since 1970, or 0 if nobody has told
     now: u64,
+    /// The last name that was used in the trash, without the number at the end, and that number
+    last_deleted: (String, u64),
     connections: BTreeMap<ConnectionId, Connection>,
     last_connection: ConnectionId,
     /// The documents that someone follows
@@ -218,7 +239,9 @@ impl<S: Storage> Server<S> {
             max_array_size: DEFAULT_MAX_ARRAY_SIZE,
             checkpoint_distance: Journal::CHECKPOINT_DISTANCE,
             keep_history: None,
+            keep_trash: None,
             now: 0,
+            last_deleted: (String::new(), 0),
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
@@ -246,15 +269,25 @@ impl<S: Storage> Server<S> {
         self
     }
 
-    /// Tell the time, in milliseconds since 1970. If old history is removed, transactions get it that don't have one.
+    /// Remove documents for good that were deleted longer ago than this, in milliseconds. By default, they stay in the
+    /// trash until somebody removes them there. Call `tick` from time to time.
+    pub fn with_trash(mut self, keep: Option<u64>) -> Self {
+        self.keep_trash = keep;
+        self
+    }
+
+    /// Tell the time, in milliseconds since 1970. The trash needs it. If old history is removed, transactions get it that
+    /// don't have one.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
     }
 
     /// Remove old history from the documents that are open, if that is wanted. For the others, this happens when somebody
     /// opens them. Clients that have such a document open have to connect again, and receive it from the start.
-    /// Once an hour is often enough.
+    ///
+    /// Also remove what is in the trash for too long, if that is wanted. Once an hour is often enough.
     pub fn tick(&mut self) -> Vec<Action> {
+        self.remove_old_trash();
         for path in self.documents.keys().cloned().collect::<Vec<_>>() {
             let Some(open) = self.documents.remove(&path) else {
                 continue;
@@ -267,6 +300,25 @@ impl<S: Storage> Server<S> {
             self.refuse_followers(open, &error(ErrorCode::TryLater, text));
         }
         std::mem::take(&mut self.actions)
+    }
+
+    fn remove_old_trash(&mut self) {
+        let Some(limit) = self.keep_trash.and_then(|keep| self.now.checked_sub(keep)) else {
+            return;
+        };
+        let names = self.storage.trash().unwrap_or_else(|e| {
+            log::warn!("can't look into the trash: {e}");
+            vec![]
+        });
+        for name in names {
+            if time_of(&name).is_some_and(|time| time < limit) {
+                let path = format!("{TRASH}/{name}");
+                match self.remove_for_good(&path) {
+                    Ok(()) => log::info!("removed {path}, because it is old"),
+                    Err(e) => log::warn!("can't remove {path}: {e}"),
+                }
+            }
+        }
     }
 
     /// Remove old history, and return the new document if there was any
@@ -487,12 +539,26 @@ impl<S: Storage> Server<S> {
                 return;
             }
             Some(ClientMessage::Create { path, operations }) => self.create(&path, &operations),
+            Some(ClientMessage::Move { path, id, new_path }) => {
+                let result = self.move_to(&path, id, &new_path);
+                if result.is_ok() {
+                    log::info!("{}moved {path} to {new_path}", self.who(connection));
+                }
+                result.map(|()| ServerMessage::Done)
+            }
+            Some(ClientMessage::Delete { path, id }) => {
+                let result = self.delete(&path, id);
+                if result.is_ok() {
+                    log::info!("{}deleted {path}", self.who(connection));
+                }
+                result.map(|()| ServerMessage::Done)
+            }
             Some(ClientMessage::Open {
                 path,
+                id,
                 revision,
                 hash,
-                ..
-            }) => match self.open(connection, request, path, revision, hash) {
+            }) => match self.open(connection, request, path, id, revision, hash) {
                 Ok(()) => return,
                 Err(e) => Err(e),
             },
@@ -518,6 +584,7 @@ impl<S: Storage> Server<S> {
             Some(ClientMessage::Present { channel, presence }) => {
                 match self.present(connection, channel, presence) {
                     Ok(()) => Ok(ServerMessage::Done),
+                    Err(e) if e.code == ErrorCode::NotFound => Err(e),
                     Err(e) => return self.refuse(connection, request, e),
                 }
             }
@@ -622,6 +689,16 @@ impl<S: Storage> Server<S> {
                 let details = list.details;
                 ServerMessage::Listing { entries, details }
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && list.path == TRASH => {
+                // It is made when it is needed
+                ServerMessage::Listing {
+                    entries: vec![],
+                    details: list.details,
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                ServerMessage::Error(self.not_found(&list.path, None))
+            }
             Err(e) => ServerMessage::Error(storage_error(e)),
         };
         self.send(list.connection, list.request, message);
@@ -637,6 +714,10 @@ impl<S: Storage> Server<S> {
 
     fn create(&mut self, path: &str, operations: &[u8]) -> Result<ServerMessage, RemoteError> {
         check_path(path)?;
+        if is_in_trash(path) {
+            let text = "nothing can be made in the trash";
+            return Err(error(ErrorCode::InvalidPath, text));
+        }
         let mut data = vec![];
         Journal::new().write(&mut data).map_err(storage_error)?;
         data.extend(operations);
@@ -662,6 +743,146 @@ impl<S: Storage> Server<S> {
             result => result.map_err(storage_error)?,
         }
         Ok(ServerMessage::Done)
+    }
+
+    /// Who does something, for the log
+    fn who(&self, connection: ConnectionId) -> String {
+        let person = self.connections.get(&connection);
+        let person = person.and_then(|c| c.person.as_ref());
+        person.map_or(String::new(), |p| format!("{} ({}) ", p.name, p.id))
+    }
+
+    /// Whether there is something at a path, and it is the document with this id if there is one
+    fn is_there(&mut self, path: &str, id: Option<Uuid>) -> Result<bool, RemoteError> {
+        if let Some(open) = self.documents.get(path) {
+            return Ok(id.is_none() || open.document.id() == id);
+        }
+        let found = self.storage.find(path).map_err(storage_error)?;
+        Ok(match found {
+            None => false,
+            Some(_) if id.is_none() => true,
+            Some(Kind::Document { id: found, .. }) => found == id,
+            Some(_) => false,
+        })
+    }
+
+    /// Where something is now that was at this path before
+    fn find_moved(&mut self, path: &str, id: Option<Uuid>) -> Option<String> {
+        let mut found = self.storage.moves().find(path).into_iter();
+        found.find(|path| self.is_there(path, id).unwrap_or(false))
+    }
+
+    fn not_found(&mut self, path: &str, id: Option<Uuid>) -> RemoteError {
+        RemoteError {
+            moved: self.find_moved(path, id),
+            ..error(ErrorCode::NotFound, "there is nothing with this name")
+        }
+    }
+
+    fn move_to(&mut self, path: &str, id: Option<Uuid>, new: &str) -> Result<(), RemoteError> {
+        check_path(path)?;
+        check_path(new)?;
+        let invalid = |text| Err(error(ErrorCode::InvalidPath, text));
+        if path == TRASH || is_in_trash(new) {
+            return invalid("only deleting moves something to the trash");
+        }
+        if !self.is_there(path, id)? {
+            let e = self.not_found(path, id);
+            // The client may not have got the answer, and tries again
+            let is_done = e.moved.as_deref() == Some(new) && !self.is_there(path, None)?;
+            return is_done.then_some(()).ok_or(e);
+        }
+        if path == new {
+            return Ok(());
+        }
+        if is_below(new, path) {
+            return invalid("a folder can't be moved into itself");
+        }
+        self.rename(path, new)
+    }
+
+    fn delete(&mut self, path: &str, id: Option<Uuid>) -> Result<(), RemoteError> {
+        check_path(path)?;
+        if !self.is_there(path, id)? {
+            return match path {
+                TRASH => Ok(()),
+                _ => Err(self.not_found(path, id)),
+            };
+        }
+        if is_in_trash(path) {
+            return self.remove_for_good(path);
+        }
+        let name = trash_name(self.now, 1);
+        if self.last_deleted.0 != name {
+            self.last_deleted = (name, 0);
+        }
+        // There can be others from before the server was started
+        let new = loop {
+            self.last_deleted.1 += 1;
+            let name = trash_name(self.now, self.last_deleted.1);
+            let directory = format!("{TRASH}/{name}");
+            if !self.is_there(&directory, None)? {
+                break format!("{directory}/{path}");
+            }
+        };
+        self.rename(path, &new)
+    }
+
+    /// The open documents at a path or below it
+    fn open_below(&self, path: &str) -> Vec<String> {
+        // Between the two, there can be names such as `a.b` for `a`
+        let below = self.documents.range(path.to_string()..);
+        let below = below.take_while(|(p, _)| p.starts_with(path));
+        let below = below.filter(|(p, _)| is_below(p, path));
+        below.map(|(p, _)| p.clone()).collect()
+    }
+
+    fn rename(&mut self, path: &str, new: &str) -> Result<(), RemoteError> {
+        self.storage.rename(path, new).map_err(storage_error)?;
+        for old in self.open_below(path) {
+            let new = after_move(&old, path, new).expect("it is below");
+            let open = self.documents.remove(&old).expect("it was just found");
+            for follower in &open.followers {
+                let state = self.connections.get_mut(&follower.connection);
+                if let Some(state) = state {
+                    state.channels.insert(follower.channel, new.clone());
+                }
+                let moved = ServerMessage::Moved {
+                    channel: follower.channel,
+                    path: Some(new.clone()),
+                };
+                self.send(follower.connection, 0, moved);
+            }
+            self.documents.insert(new, open);
+        }
+        Ok(())
+    }
+
+    fn remove_for_good(&mut self, path: &str) -> Result<(), RemoteError> {
+        self.storage.remove(path).map_err(storage_error)?;
+        for path in self.open_below(path) {
+            let open = self.documents.remove(&path).expect("it was just found");
+            for follower in open.followers {
+                if let Some(state) = self.connections.get_mut(&follower.connection) {
+                    state.channels.remove(&follower.channel);
+                }
+                let gone = ServerMessage::Moved {
+                    channel: follower.channel,
+                    path: None,
+                };
+                self.send(follower.connection, 0, gone);
+            }
+        }
+        Ok(())
+    }
+
+    /// The client may not know yet that the document of a channel was removed. But it can't use one that never existed.
+    fn unknown_channel(&self, connection: ConnectionId, channel: u64) -> RemoteError {
+        let state = self.connections.get(&connection);
+        match state.is_some_and(|s| (1..=s.last_channel).contains(&channel)) {
+            true => error(ErrorCode::NotFound, "the document is closed"),
+            false => error(ErrorCode::Malformed, "unknown channel"),
+        }
     }
 
     fn load(&mut self, path: &str) -> Result<OpenDocument, RemoteError> {
@@ -698,12 +919,27 @@ impl<S: Storage> Server<S> {
         connection: ConnectionId,
         request: u64,
         path: String,
+        id: Option<Uuid>,
         revision: u64,
         hash: Option<Hash>,
     ) -> Result<(), RemoteError> {
         check_path(&path)?;
-        if !self.documents.contains_key(&path) {
-            let document = self.load(&path)?;
+        let loaded = match self.documents.contains_key(&path) {
+            true => None,
+            false => match self.load(&path) {
+                Err(e) if e.code == ErrorCode::NotFound => return Err(self.not_found(&path, id)),
+                result => Some(result?),
+            },
+        };
+        let open = loaded.as_ref().or(self.documents.get(&path));
+        if id.is_some() && open.is_some_and(|open| open.document.id() != id) {
+            // Another document may have the path of one that was moved
+            let e = self.not_found(&path, id);
+            if e.moved.is_some() {
+                return Err(e);
+            }
+        }
+        if let Some(document) = loaded {
             self.documents.insert(path.clone(), document);
         }
         let (Some(open), Some(state)) = (
@@ -770,7 +1006,7 @@ impl<S: Storage> Server<S> {
         }
         let path = state.and_then(|s| s.channels.get(&channel));
         let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
-            return malformed("unknown channel");
+            return Err(self.unknown_channel(connection, channel));
         };
         let is_this = |f: &&mut Follower| f.connection == connection && f.channel == channel;
         let Some(this) = open.followers.iter_mut().find(is_this) else {
@@ -806,8 +1042,11 @@ impl<S: Storage> Server<S> {
         let path = state.and_then(|s| s.channels.get(&channel)).cloned();
         let Some((path, open)) = path.and_then(|p| Some((p.clone(), self.documents.get_mut(&p)?)))
         else {
-            let e = error(ErrorCode::Malformed, "unknown channel");
-            return self.refuse(connection, request, e);
+            let e = self.unknown_channel(connection, channel);
+            return match e.code {
+                ErrorCode::NotFound => self.send(connection, request, ServerMessage::Error(e)),
+                _ => self.refuse(connection, request, e),
+            };
         };
         let has_id = |o: &Operation| match o {
             Operation::Transaction { info, .. } | Operation::Snapshot { info } => info.id.is_some(),

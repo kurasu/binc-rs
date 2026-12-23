@@ -1,6 +1,6 @@
 //! The windows of the program, and all commands
 
-use crate::browser::{Browser, Chosen};
+use crate::browser::Browser;
 use crate::field::{Field, FieldEvent, bind};
 use crate::history::History;
 use crate::icons::Icon;
@@ -34,6 +34,9 @@ actions!(
         OpenFile,
         Connect,
         Upload,
+        MoveDocument,
+        DeleteDocument,
+        ShowTrash,
         Save,
         SaveAs,
         Import,
@@ -83,6 +86,8 @@ commands! {
     "File", "Open…", "secondary-o", OpenFile;
     "File", "Connect to a server…", "secondary-k", Connect;
     "File", "Upload to a server…", "", Upload;
+    "File", "Rename or move on the server…", "", MoveDocument;
+    "File", "Put into the trash of the server…", "", DeleteDocument;
     "File", "Save", "secondary-s", Save;
     "File", "Save as…", "secondary-shift-s", SaveAs;
     "File", "Import XML…", "", Import;
@@ -104,6 +109,7 @@ commands! {
     "View", "Find next", "secondary-g", FindNext;
     "View", "Find previous", "secondary-shift-g", FindPrevious;
     "View", "Folders and servers", "secondary-1", ShowPlaces;
+    "View", "Trash of the server", "", ShowTrash;
     "View", "History", "secondary-2", ShowHistory;
     "View", "Tree or columns", "secondary-3", ShowColumns;
     "View", "Form or all values", "secondary-4", ShowValues;
@@ -297,9 +303,8 @@ impl Explorer {
                 }
             }),
             cx.observe(&parts.overlays, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&browser, window, |this, _, chosen: &Chosen, _, cx| {
-                let Chosen(place, is_other_window) = chosen;
-                this.open_place(place.clone(), *is_other_window, cx);
+            cx.subscribe_in(&browser, window, |this, _, wish, window, cx| {
+                this.on_wish(wish, window, cx);
             }),
             cx.subscribe_in(
                 &search,
@@ -366,6 +371,10 @@ impl Explorer {
         &self.inspector
     }
 
+    pub(crate) fn browser(&self) -> &Entity<Browser> {
+        &self.browser
+    }
+
     fn store<'a>(&self, cx: &'a App) -> &'a Store {
         self.parts.store.read(cx)
     }
@@ -375,13 +384,18 @@ impl Explorer {
     }
 
     /// Text that was typed but not stored, before anything happens that would lose it
-    fn finish_all(&self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_all(&self, cx: &mut Context<Self>) {
         self.inspector.update(cx, |i, cx| i.finish_all(cx));
     }
 
     // Documents
 
-    fn open_place(&mut self, place: Place, in_other_window: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_place(
+        &mut self,
+        place: Place,
+        in_other_window: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.finish_all(cx);
         let is_open = self.store(cx).place().as_ref() == Some(&place);
         if in_other_window || is_open || self.store(cx).would_lose_changes() {
@@ -858,6 +872,8 @@ impl Explorer {
         let messages: Vec<_> = store.messages.iter().cloned().enumerate().collect();
         let (failed, unclear) = (store.failed.clone(), store.unclear());
         let is_past = store.earlier().is_some();
+        let is_gone = store.is_gone();
+        let is_in_trash = store.is_in_trash() && !is_gone;
         let is_unknown = store.doc().is_some() && !store.shown().can_edit();
         let status = store.status();
         let login = store.login().map(|l| (l.server.clone(), l.page.clone()));
@@ -928,6 +944,15 @@ impl Explorer {
                     },
                     cx,
                 )],
+                ServerStatus::Failed(_) if is_gone => {
+                    let discard = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        this.change(cx, Store::discard);
+                    };
+                    vec![
+                        button("Put it back", Self::move_document, cx),
+                        button("Discard it", discard, cx),
+                    ]
+                }
                 ServerStatus::Offline(_) | ServerStatus::Failed(_) => {
                     let again = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                         this.change(cx, Store::retry);
@@ -937,6 +962,11 @@ impl Explorer {
                 _ => vec![],
             };
             result.push(line(status.text.into(), buttons, cx));
+        }
+        if is_in_trash {
+            let text = "Somebody has deleted this document. It is in the trash of the server.";
+            let back = button("Put it back", Self::move_document, cx);
+            result.push(line(text.into(), vec![back], cx));
         }
         if unclear > 0 {
             let text = match unclear {
@@ -1198,6 +1228,13 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.open_file(window, cx)))
             .on_action(cx.listener(|this, _: &Connect, window, cx| this.connect(window, cx)))
             .on_action(cx.listener(|this, _: &Upload, window, cx| this.upload(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveDocument, window, cx| {
+                this.move_document(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteDocument, window, cx| {
+                this.delete_document(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowTrash, _, cx| this.show_trash(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
                 this.save_as(false, window, cx);

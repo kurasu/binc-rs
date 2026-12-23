@@ -152,6 +152,8 @@ impl Drop for LoginAttempt {
 pub enum StoreEvent {
     /// There is another document in this window
     Opened,
+    /// Something on a server was moved or deleted, or a document has another address
+    Moved,
     /// Another node is selected. What was typed for the one before has to be stored first.
     Selected,
 }
@@ -343,7 +345,9 @@ impl Store {
         let opening = cx.background_spawn(async move {
             let doc = repo.open(opened.to_string())?;
             // It is only a convenience, so nobody has to know if it doesn't work
-            let _ = recent.add(&opened);
+            if !opened.is_deleted() {
+                let _ = recent.add(&opened);
+            }
             Ok(doc)
         });
         self.failed = None;
@@ -355,6 +359,7 @@ impl Store {
                 match result {
                     Ok(doc) => {
                         store.set_document(doc, cx);
+                        store.follow(Some(place), cx);
                         store.go_to_wanted(node, cx);
                     }
                     Err(e) => store.failed = Some((place, e.to_string())),
@@ -378,6 +383,15 @@ impl Store {
         self.doc = Some(doc);
         self.refresh(cx);
         self.tell_others();
+        cx.emit(StoreEvent::Opened);
+        cx.notify();
+    }
+
+    /// Show no document any more
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        let messages = std::mem::take(&mut self.messages);
+        *self = Store::new(self.services.clone());
+        self.messages = messages;
         cx.emit(StoreEvent::Opened);
         cx.notify();
     }
@@ -550,7 +564,9 @@ impl Store {
         if self.known.is_locked {
             // Everything is shown when the other thread is ready
         } else if self.server().is_some() {
+            let old = self.place();
             self.refresh(cx);
+            self.follow(old, cx);
             self.go_to_wanted(None, cx);
             self.tell_others();
         } else {
@@ -950,6 +966,11 @@ impl Store {
             ServerStatus::Opening => format!("Opening…{unsent}"),
             ServerStatus::Live => String::new(),
             ServerStatus::Offline(reason) => format!("Offline: {reason}.{unsent}"),
+            ServerStatus::Failed(_) if self.is_gone() => {
+                "Somebody has removed this document from the server for good. What you see is your copy, with everything \
+                 that you did."
+                    .to_string()
+            }
             ServerStatus::Failed(reason) => format!("The document can't be opened: {reason}"),
             ServerStatus::LoginNeeded(info) => login_question(url, info) + &unsent,
         };

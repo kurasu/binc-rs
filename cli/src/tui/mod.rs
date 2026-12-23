@@ -17,11 +17,11 @@ mod tree;
 
 use binc_login::Logins;
 use binc_repo::{DocHandle, DocumentUrl, Error, LoginInfo, Repo};
+use binc_view::moving::Target;
 use binc_view::search::Query;
 use folder::{Folder, Preview, draw_places};
 use login::{Cancel, LoginDialog, Progress};
 use menu::{At, Menu};
-use moving::Target;
 use picture::Picture;
 use place::{Item, Place, Sources};
 pub use place::{storage, storage_path};

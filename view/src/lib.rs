@@ -5,6 +5,7 @@
 
 pub mod changes;
 pub mod input;
+pub mod moving;
 pub mod past;
 pub mod references;
 pub mod search;

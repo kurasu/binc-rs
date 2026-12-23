@@ -1,15 +1,16 @@
 //! The panel with folders and documents, here and on servers
 
 use crate::icons::Icon;
-use crate::overlays::Parts;
+use crate::overlays::{Entry, Parts};
 use crate::places::{Item, Place};
 use crate::store::{StoreEvent, login_question};
 use crate::theme::Theme;
 use crate::widgets::{Marked, enabled_if, icon, icon_button, text_button, tooltip};
 use binc_repo::{Error, LoginInfo};
+use binc_view::moving::Target;
 use gpui::{
-    AnyElement, Context, EventEmitter, Subscription, Task, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, Context, EventEmitter, MouseButton, MouseDownEvent, Pixels, Point, Subscription,
+    Task, Window, div, prelude::*, px, uniform_list,
 };
 use std::ops::Range;
 
@@ -29,10 +30,16 @@ enum Problem {
     Other(String),
 }
 
-/// A document was chosen, and whether it should be in another window
-pub struct Chosen(pub Place, pub bool);
+/// What the window should do
+pub enum Wish {
+    /// Open a document, and whether it should be in another window
+    Open(Place, bool),
+    /// Rename something, or put it back
+    Move(Target),
+    Delete(Target),
+}
 
-impl EventEmitter<Chosen> for Browser {}
+impl EventEmitter<Wish> for Browser {}
 
 impl Browser {
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Browser {
@@ -47,8 +54,13 @@ impl Browser {
         });
         // What was opened is the first in the list now
         let after_opening = cx.subscribe(&parts.store, |this, _, event, cx| {
-            if matches!(event, StoreEvent::Opened) && this.place == Place::Home {
-                this.go_to(Place::Home, cx);
+            let is_old = match event {
+                StoreEvent::Opened => this.place == Place::Home,
+                StoreEvent::Moved => !matches!(this.place, Place::Local(_)),
+                StoreEvent::Selected => false,
+            };
+            if is_old {
+                this.go_to(this.place.clone(), cx);
             }
         });
         let mut browser = Browser {
@@ -62,6 +74,42 @@ impl Browser {
         };
         browser.go_to(Place::Home, cx);
         browser
+    }
+
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// What can be done with something on a server
+    fn context_menu(
+        &mut self,
+        target: Target,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (this, other) = (cx.entity(), target.clone());
+        let (first, second) = match target.is_deleted() {
+            true => ("Put back…", "Remove for good…"),
+            false => ("Rename or move…", "Put into the trash…"),
+        };
+        let kind = if target.is_deleted() {
+            Icon::Undo
+        } else {
+            Icon::Pencil
+        };
+        let entries = vec![
+            Entry::new(first, Some(kind), {
+                let this = this.clone();
+                move |_, cx| this.update(cx, |_, cx| cx.emit(Wish::Move(target.clone())))
+            }),
+            Entry::new(second, Some(Icon::Trash), move |_, cx| {
+                this.update(cx, |_, cx| cx.emit(Wish::Delete(other.clone())));
+            }),
+        ];
+        self.parts.overlays.update(cx, |overlays, cx| {
+            overlays.menu(position, entries, window, cx);
+        });
     }
 
     /// Reading a folder can take long, so another thread does it
@@ -80,6 +128,11 @@ impl Browser {
                 this.task = None;
                 match result {
                     Ok(items) => this.items = items,
+                    // Somebody has moved the folder
+                    Err(Error::Moved(url)) => match Place::parse(&url) {
+                        Ok(new) if new != this.place => this.go_to(new, cx),
+                        _ => {}
+                    },
                     Err(Error::LoginNeeded(info)) => {
                         this.problem = Some(Problem::LoginNeeded(info));
                     }
@@ -104,6 +157,8 @@ impl Browser {
             let hover = theme.hover;
             let says = item.place.to_string();
             let is_open = open.as_ref() == Some(&item.place);
+            // Those that were used last can be old addresses
+            let target = item.target().filter(|_| self.place != Place::Home);
             div()
                 .id(("item", i))
                 .mark(|| format!("item {}", item.name))
@@ -136,12 +191,20 @@ impl Browser {
                         .text_color(theme.muted)
                         .child(item.about),
                 )
+                .when_some(target, |row, target| {
+                    row.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.context_menu(target.clone(), event.position, window, cx);
+                        }),
+                    )
+                })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     match item.is_folder {
                         true => this.go_to(item.place.clone(), cx),
                         false => {
                             let is_other = event.modifiers().secondary(cx);
-                            cx.emit(Chosen(item.place.clone(), is_other));
+                            cx.emit(Wish::Open(item.place.clone(), is_other));
                         }
                     }
                 }))
@@ -163,6 +226,22 @@ impl Render for Browser {
         );
         let refresh = icon_button("refresh", Icon::Refresh, "Look again", cx)
             .on_click(cx.listener(|this, _, _, cx| this.go_to(this.place.clone(), cx)));
+        let trash = self.place.trash().map(|trash| {
+            // In the trash, this button empties it
+            let target = trash.url().filter(|_| self.place.is_trash());
+            let says = match target {
+                Some(_) => "Empty the trash…",
+                None => "The trash of this server",
+            };
+            let button =
+                icon_button("trash", Icon::Trash, says, cx).mark(|| "button trash".to_string());
+            let is_enabled = target.is_none() || !self.items.is_empty();
+            let act = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match &target {
+                Some(url) => cx.emit(Wish::Delete(Target::new(url.clone(), None))),
+                None => this.go_to(trash.clone(), cx),
+            });
+            enabled_if(button, is_enabled, act)
+        });
         let problem = self.problem.as_ref().map(|problem| {
             let text = match problem {
                 Problem::Other(reason) => reason.clone(),
@@ -217,12 +296,16 @@ impl Render for Browser {
                     .when(self.task.is_some(), |row| {
                         row.child(div().text_xs().text_color(theme.muted).child("Reading…"))
                     })
+                    .children(trash)
                     .child(refresh),
             )
             .children(problem)
             .when(is_empty, |panel| {
                 let text = div().p_2().text_color(theme.muted);
-                panel.child(text.child("There are no documents here"))
+                panel.child(text.child(match self.place.is_trash() {
+                    true => "The trash is empty",
+                    false => "There are no documents here",
+                }))
             })
             .child(
                 uniform_list(

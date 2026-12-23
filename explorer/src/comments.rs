@@ -63,7 +63,7 @@ impl Comments {
                         this.shown = None;
                         this.field.update(cx, |field, cx| field.set_text("", cx));
                     }
-                    StoreEvent::Selected => {}
+                    StoreEvent::Selected | StoreEvent::Moved => {}
                 }
                 this.target = None;
                 this.refresh(cx);

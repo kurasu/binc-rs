@@ -50,6 +50,7 @@ impl Inspector {
                     this.fields.update(cx, |fields, cx| fields.finish_all(cx));
                     this.scroll.set_offset(gpui::point(px(0.), px(0.)));
                 }
+                StoreEvent::Moved => {}
             }),
         ];
         Inspector {

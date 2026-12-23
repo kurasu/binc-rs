@@ -185,6 +185,11 @@ impl Test {
         self.click_at(at, MouseButton::Left);
     }
 
+    fn right_click(&mut self, name: &str) {
+        let at = self.part_of(name, (0.3, 0.5));
+        self.click_at(at, MouseButton::Right);
+    }
+
     fn click_at(&mut self, at: Point<Pixels>, button: MouseButton) {
         let (any, none) = (self.any(), Modifiers::default());
         self.cx.simulate_mouse_move(any, at, None, none);
@@ -269,7 +274,10 @@ impl Test {
     fn wait_for(&mut self, name: &str) {
         let start = Instant::now();
         while !self.is_drawn(name) {
-            assert!(start.elapsed() < LIMIT, "no {name}");
+            if start.elapsed() > LIMIT {
+                self.picture("missing");
+                panic!("no {name}");
+            }
             std::thread::sleep(Duration::from_millis(5));
             self.draw();
         }
@@ -1122,6 +1130,121 @@ fn servers() {
     drop(server);
 }
 
+/// Documents on a server are renamed, deleted and put back, here and by others (SP18)
+fn moving() {
+    let server = binc_server::start(server_config("moving")).unwrap();
+    let url = |path: &str| format!("binc://{}/{path}", server.address);
+    let others = Repo::new();
+    let doc = others.open(example("tasks")).unwrap();
+    doc.upload(&url("team/tasks.binc")).unwrap();
+    // A folder with only one is shown as that one
+    doc.upload(&url("team/other/more.binc")).unwrap();
+    doc.upload(&url("team/other/most.binc")).unwrap();
+    let is_at = |store: &Store, path: &str| {
+        store.place() == Some(Place::Server(url(path))) && is_live(store)
+    };
+
+    let mut test = Test::with_user("Moving");
+    test.open_place(Place::Server(url("team/tasks.binc")));
+    let app = test.app.clone();
+    let show = |test: &mut Test, path: &str| {
+        let place = Place::parse(&url(path)).unwrap();
+        let show = |cx: &mut App| app.update(cx, |app, cx| app.show_folder(place, cx));
+        test.cx.update(show);
+    };
+    show(&mut test, "team");
+    test.wait_for("item tasks.binc");
+    test.right_click("item tasks.binc");
+    test.picture("menu of a document");
+    test.click("choice Rename or move…");
+    test.picture("rename");
+    test.fill("input Path", "/../x");
+    test.keys("enter");
+    assert!(test.is_drawn("input Path"));
+    test.fill("input Path", "plans.binc");
+    test.keys("enter");
+    test.wait("the new name", |store| is_at(store, "team/plans.binc"));
+    test.wait_for("item plans.binc");
+    assert_eq!(test.read(Store::title), "plans.binc");
+
+    // Somebody else moves the folder, which is open at the side as well
+    let (old, new) = (url("team"), url("group"));
+    others.move_to(&old, None, &new).unwrap();
+    test.wait("the new folder", |store| is_at(store, "group/plans.binc"));
+    test.wait_for("item plans.binc");
+    let recent = test.read(|store| store.services.recent.clone());
+    let start = Instant::now();
+    while recent.load().first() != Some(&Place::Server(url("group/plans.binc"))) {
+        assert!(start.elapsed() < LIMIT, "{:?}", recent.load());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !recent
+            .load()
+            .contains(&Place::Server(url("team/plans.binc")))
+    );
+
+    // Into the trash, where it can still be changed
+    test.act(app::DeleteDocument);
+    test.picture("delete");
+    test.keys("enter");
+    test.wait("the trash", |store| store.is_in_trash() && is_live(store));
+    test.picture("in the trash");
+    test.transact(|tx| tx.set_name(node(1), "Changed in the trash"));
+    test.wait("the confirmation", is_live);
+    test.act(app::ShowTrash);
+    test.wait_for("item group/plans.binc");
+    test.picture("trash");
+    test.click("notice Put it back");
+    test.keys("enter");
+    test.wait("the old place", |store| is_at(store, "group/plans.binc"));
+
+    // A folder, from the side, and back from the trash
+    show(&mut test, "group");
+    test.wait_for("item other");
+    test.right_click("item other");
+    test.click("choice Put into the trash…");
+    test.keys("enter");
+    test.click("button trash");
+    test.wait_for("item group/other");
+    test.click("item group/other");
+    test.wait_for("item more.binc");
+    // First to the folder in which it was
+    test.click("folder above");
+    test.wait_for("item other");
+    test.click("folder above");
+    test.wait_for("item group/other");
+    test.right_click("item group/other");
+    test.click("choice Put back…");
+    test.keys("enter");
+    let start = Instant::now();
+    while others.list(&url("group/other")).is_err() {
+        assert!(start.elapsed() < LIMIT);
+        test.draw();
+    }
+
+    // Gone for good, but it is still here
+    let gone = |test: &mut Test| {
+        others.delete(&url("group/plans.binc"), None).unwrap();
+        test.wait("the trash", Store::is_in_trash);
+        show(test, ".trash");
+        test.wait_for("item group/plans.binc");
+        test.click("button trash");
+        test.keys("enter");
+        test.wait("the end", Store::is_gone);
+    };
+    gone(&mut test);
+    test.picture("gone");
+    test.click("notice Put it back");
+    test.keys("enter");
+    test.wait("the old place", |store| is_at(store, "group/plans.binc"));
+    assert_eq!(test.name(node(1)), "Changed in the trash");
+    gone(&mut test);
+    test.click("notice Discard it");
+    test.wait("nothing", |store| store.doc().is_none());
+    assert_eq!(test.read(|store| store.messages.clone()), [""; 0]);
+}
+
 /// Logging in with the page of a provider, before opening and before uploading
 fn login() {
     let mut config = server_config("private");
@@ -1389,7 +1512,7 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 15] = [
+    let all: [(&str, fn()); 16] = [
         ("typing", typing),
         ("values", values),
         ("mouse", mouse),
@@ -1402,6 +1525,7 @@ fn main() {
         ("commands", commands),
         ("files", files),
         ("servers", servers),
+        ("moving", moving),
         ("login", login),
         ("unclear", unclear),
         ("speed", speed),

@@ -8,6 +8,7 @@ use binc_repo::{
     Deleted, Details, DocumentUrl, Error, Kind as FileKind, Relocated, TRASH, is_in_trash,
 };
 use binc_view::changes::format_time;
+use binc_view::moving;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -22,36 +23,8 @@ fn parse(address: &str, instead: &str) -> Result<DocumentUrl> {
     Ok(url)
 }
 
-/// Where something goes: an address, or a path that begins at the folder where it is, or with a slash at the top one.
-/// A slash at the end means that it keeps its name.
-pub fn destination(from: &DocumentUrl, to: &str) -> Result<DocumentUrl> {
-    let (folder, name) = from.path.rsplit_once('/').unwrap_or(("", &from.path));
-    let mut url = match is_url(to) {
-        true => DocumentUrl::parse(to).map_err(|e| Failure::usage(e).at(to))?,
-        false => DocumentUrl {
-            path: match to.starts_with('/') {
-                true => to.to_string(),
-                false => format!("{folder}/{to}"),
-            },
-            ..from.clone()
-        },
-    };
-    if url.path.is_empty() || url.path.ends_with('/') {
-        url.path += name;
-    }
-    let mut path: Vec<&str> = vec![];
-    for part in url.path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                let outside = || Failure::usage("this is outside of the server").at(to);
-                path.pop().ok_or_else(outside)?;
-            }
-            part => path.push(part),
-        }
-    }
-    url.path = path.join("/");
-    Ok(url)
+fn destination(from: &DocumentUrl, to: &str) -> Result<DocumentUrl> {
+    moving::destination(from, to).map_err(|e| Failure::usage(e).at(to))
 }
 
 impl Context {
@@ -206,29 +179,5 @@ impl Context {
             self.out.line(format!("{time:20}  {name}  {place}"))?;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn destinations() {
-        let from = DocumentUrl::parse("binc://host/a/b.binc").unwrap();
-        for (to, expected) in [
-            ("c.binc", "a/c.binc"),
-            ("c/", "a/c/b.binc"),
-            ("../c.binc", "c.binc"),
-            ("/", "b.binc"),
-            ("/x/./y.binc", "x/y.binc"),
-            ("binc://host/z.binc", "z.binc"),
-            ("binc://host/z/", "z/b.binc"),
-            ("binc://host", "b.binc"),
-        ] {
-            assert_eq!(destination(&from, to).unwrap().path, expected, "{to}");
-        }
-        assert!(destination(&from, "../../c.binc").is_err());
-        assert!(parse("a.binc", "mv").is_err());
     }
 }

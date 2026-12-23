@@ -39,6 +39,9 @@ The features of the old explorer, where a tick means that this one has it as wel
 And new:
 
 - Folders, here and on servers, next to the tree, and a list of what was opened last, which `binc` on the command line shares
+- Rename, move and delete documents and folders on servers, with a right click or from the menu. The trash of the server shows
+  what was deleted, to put it back or remove it for good. A document that somebody else moves stays open, and one that was
+  removed for good can be put back from the copy here.
 - A window for each document, and a question before changes are lost
 - Search in names, types and values
 - A list of all commands, and more keys
@@ -108,6 +111,7 @@ With `EXPLORER_NODES=1000000`, there are more. Undo is fast on a server, where i
 
 `app.rs` has the window and all commands, `store.rs` the open document and everything that is known about it, and `editing.rs`
 its edits. The parts of the window only read the store: `tree.rs`, `inspector.rs`, `browser.rs`, `history.rs`, `comments.rs`.
+`moving.rs` renames, deletes and restores what is on a server.
 `field.rs` is the field for text, `fields.rs` connects fields with values, and `overlays.rs` has menus, dialogs and questions.
 
 `conventions.rs` and `events.rs` know what the shared types mean, without drawing. `binc-conventions` finds the times of events.

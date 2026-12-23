@@ -166,6 +166,7 @@ pub(crate) struct Stored {
 
 impl Cache {
     /// Whether anything is stored for a document
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn exists(folder: &Path, url: &str) -> bool {
         let path = folder.join(Cache::name(url));
         ["pending", "binc"]

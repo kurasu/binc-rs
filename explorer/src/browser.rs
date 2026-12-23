@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 use crate::overlays::Parts;
 use crate::places::{Item, Place};
-use crate::store::login_question;
+use crate::store::{StoreEvent, login_question};
 use crate::theme::Theme;
 use crate::widgets::{Marked, enabled_if, icon, icon_button, text_button, tooltip};
 use binc_repo::{Error, LoginInfo};
@@ -21,7 +21,7 @@ pub struct Browser {
     /// Reading the folder
     task: Option<Task<()>>,
     was_logging_in: bool,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 enum Problem {
@@ -37,13 +37,19 @@ impl EventEmitter<Chosen> for Browser {}
 impl Browser {
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Browser {
         // Look again after a login
-        let subscription = cx.observe(&parts.store, |this, store, cx| {
+        let after_login = cx.observe(&parts.store, |this, store, cx| {
             let is_logging_in = store.read(cx).login().is_some();
             if this.was_logging_in && !is_logging_in && this.problem.is_some() {
                 this.go_to(this.place.clone(), cx);
             }
             this.was_logging_in = is_logging_in;
             cx.notify();
+        });
+        // What was opened is the first in the list now
+        let after_opening = cx.subscribe(&parts.store, |this, _, event, cx| {
+            if matches!(event, StoreEvent::Opened) && this.place == Place::Home {
+                this.go_to(Place::Home, cx);
+            }
         });
         let mut browser = Browser {
             parts,
@@ -52,7 +58,7 @@ impl Browser {
             problem: None,
             task: None,
             was_logging_in: false,
-            _subscription: subscription,
+            _subscriptions: [after_login, after_opening],
         };
         browser.go_to(Place::Home, cx);
         browser
@@ -167,13 +173,13 @@ impl Render for Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.go_to(this.place.clone(), cx))),
                 Problem::LoginNeeded(info) => {
                     let (server, info) = (self.place.to_string(), info.clone());
-                    text_button("log in there", "Log in", cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    text_button("log in there", "Log in", cx)
+                        .mark(|| "log in there".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.parts.store.update(cx, |store, cx| {
                                 store.log_in(server.clone(), (*info).clone(), cx);
                             });
-                        },
-                    ))
+                        }))
                 }
             };
             div()

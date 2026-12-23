@@ -31,6 +31,8 @@ const MOST_LOGGED: usize = 5000;
 
 /// Searching in more nodes than this happens in the background, although an edit at the same time then copies them
 const SEARCHED_AT_ONCE: usize = 20_000;
+/// Undo takes 3 ms for as many nodes
+const STEPPED_AT_ONCE: usize = 10_000;
 
 pub struct Store {
     pub services: Services,
@@ -56,6 +58,10 @@ pub struct Store {
     pub search: Search,
     sources: Vec<LinkedSource>,
     login: Option<LoginAttempt>,
+    /// The address for a document that is uploaded after the login
+    waiting_upload: Option<String>,
+    /// While another thread does undo or redo: what was asked for since then, where true is redo
+    waiting_steps: Option<Vec<bool>>,
     /// Go to this node once the document has been received
     wanted: Option<NodeId>,
 }
@@ -204,6 +210,8 @@ impl Store {
             search: Search::default(),
             sources: vec![],
             login: None,
+            waiting_upload: None,
+            waiting_steps: None,
             wanted: None,
         }
     }
@@ -457,9 +465,9 @@ impl Store {
                 match result {
                     Ok(()) => store.open(place, None, cx),
                     Err(Error::LoginNeeded(info)) => {
-                        let text = "The document was not uploaded, because you have to log in first. Then do it again.";
-                        store.tell(text, cx);
-                        store.log_in(place.to_string(), *info, cx);
+                        let url = place.to_string();
+                        store.waiting_upload = Some(url.clone());
+                        store.log_in(url, *info, cx);
                     }
                     Err(e) => store.tell(format!("The document can't be uploaded: {e}"), cx),
                 }
@@ -539,10 +547,14 @@ impl Store {
             }
         }
         // Changes of local documents are only made here, and are shown already
-        if self.server().is_some() {
+        if self.known.is_locked {
+            // Everything is shown when the other thread is ready
+        } else if self.server().is_some() {
             self.refresh(cx);
             self.go_to_wanted(None, cx);
             self.tell_others();
+        } else {
+            self.learn();
         }
         cx.notify();
     }
@@ -645,15 +657,52 @@ impl Store {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.can_undo() {
-            self.change_all(DocHandle::undo, cx);
-        }
+        self.go_through_history(false, cx);
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.can_redo() {
-            self.change_all(DocHandle::redo, cx);
+        self.go_through_history(true, cx);
+    }
+
+    /// For a file, everything from the start is done again, which takes a while if that is much
+    fn go_through_history(&mut self, is_redo: bool, cx: &mut Context<Self>) {
+        if let Some(steps) = &mut self.waiting_steps {
+            steps.push(is_redo);
+            return;
         }
+        let is_possible = if is_redo {
+            self.can_redo()
+        } else {
+            self.can_undo()
+        };
+        let Some(doc) = self.doc.clone().filter(|_| is_possible) else {
+            return;
+        };
+        let action = if is_redo {
+            DocHandle::redo
+        } else {
+            DocHandle::undo
+        };
+        if self.server().is_some() || self.view.nodes().len() <= STEPPED_AT_ONCE {
+            return self.change_all(action, cx);
+        }
+        self.known.is_locked = true;
+        self.waiting_steps = Some(vec![]);
+        let stepping = cx.background_spawn(async move { action(&doc) });
+        let task = cx.spawn(async move |this, cx| {
+            stepping.await;
+            let _ = this.update(cx, |store, cx| {
+                store.busy = None;
+                store.refresh(cx);
+                for is_redo in store.waiting_steps.take().unwrap_or_default() {
+                    store.go_through_history(is_redo, cx);
+                }
+                cx.notify();
+            });
+        });
+        let text = if is_redo { "Redoing…" } else { "Undoing…" };
+        self.busy = Some((text.to_string(), task));
+        cx.notify();
     }
 
     fn change_all(&mut self, action: impl FnOnce(&DocHandle), cx: &mut Context<Self>) {
@@ -899,7 +948,6 @@ impl Store {
         };
         let text = match &status {
             ServerStatus::Opening => format!("Opening…{unsent}"),
-            ServerStatus::Live if pending > 0 => "Sending…".to_string(),
             ServerStatus::Live => String::new(),
             ServerStatus::Offline(reason) => format!("Offline: {reason}.{unsent}"),
             ServerStatus::Failed(reason) => format!("The document can't be opened: {reason}"),
@@ -945,6 +993,7 @@ impl Store {
     /// The page is opened in the browser. It waits for the user there, so this needs a thread.
     pub fn log_in(&mut self, server: String, info: LoginInfo, cx: &mut Context<Self>) {
         let (logins, is_cancelled) = (self.services.logins.clone(), Arc::<AtomicBool>::default());
+        let opens_browser = self.services.opens_browser;
         let cancel = is_cancelled.clone();
         let (page_sender, page) = oneshot::channel();
         let (sender, receiver) = oneshot::channel();
@@ -954,7 +1003,9 @@ impl Store {
                 let login = logins.start_browser(&url, &info)?;
                 let _ = page_sender.send(login.url().to_string());
                 // The address of the page is shown as well, for when there is no browser
-                let _ = login.open();
+                if opens_browser {
+                    let _ = login.open();
+                }
                 login.finish(&cancel)
             };
             let _ = sender.send(log_in());
@@ -972,10 +1023,15 @@ impl Store {
             let result = receiver.await;
             let _ = this.update(cx, |store, cx| {
                 store.login = None;
+                let waiting = store.waiting_upload.take();
+                let is_logged_in = matches!(result, Ok(Ok(_)));
                 if let Ok(Err(e)) = result {
                     store.tell(e.to_string(), cx);
                 }
                 store.tokens_changed(&url, cx);
+                if let Some(url) = waiting.filter(|_| is_logged_in) {
+                    store.upload(url, cx);
+                }
             });
         });
         self.login = Some(LoginAttempt {
@@ -1001,6 +1057,7 @@ impl Store {
 
     pub fn cancel_login(&mut self, cx: &mut Context<Self>) {
         self.login = None;
+        self.waiting_upload = None;
         cx.notify();
     }
 

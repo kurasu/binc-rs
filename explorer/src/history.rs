@@ -138,13 +138,10 @@ impl History {
                         })
                         .child(describe_edits(&view, entry)),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(details),
-                )
+                .when(!details.is_empty(), |row| {
+                    let text = div().truncate().text_xs().text_color(theme.muted);
+                    row.child(text.child(details))
+                })
                 .into_any_element()
         });
         rows.collect()
@@ -280,16 +277,7 @@ impl Render for History {
                 this.only_snapshots = !this.only_snapshots;
                 cx.notify();
             }));
-        let back = is_past.then(|| {
-            text_button("back", "Back to now", cx)
-                .mark(|| "back".to_string())
-                .text_xs()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.parts.store.update(cx, Store::back_to_now);
-                }))
-                .into_any_element()
-        });
-        let buttons = back.into_iter().chain([filter.into_any_element()]);
+        let buttons = [filter.into_any_element()];
         let last = self.log.len().saturating_sub(1);
         let at = self.current(cx).filter(|_| is_past).unwrap_or(last);
         let part = if last == 0 {

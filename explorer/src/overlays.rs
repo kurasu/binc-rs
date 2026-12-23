@@ -547,7 +547,7 @@ impl Render for Overlays {
                         .items_center()
                         .gap_2()
                         .child(div().w(px(90.)).text_color(theme.muted).child(*label))
-                        .child(field_box(field, window, cx))
+                        .child(field_box(field, window, cx).mark(|| format!("input {label}")))
                 });
                 let accept = text_button("accept", *action, cx)
                     .mark(|| "accept".to_string())

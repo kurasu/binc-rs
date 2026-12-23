@@ -14,6 +14,8 @@ pub struct Services {
     pub recent: Recent,
     /// The name of whoever sits here, for comments and for the others who have a document open. A login has its own.
     pub user: String,
+    /// Whether the page for logging in opens by itself. Tests must not open the browser of the user.
+    pub opens_browser: bool,
 }
 
 impl Global for Services {}
@@ -30,6 +32,7 @@ impl Services {
             logins,
             recent,
             user,
+            opens_browser: false,
         }
     }
 
@@ -37,7 +40,8 @@ impl Services {
     pub fn of_user() -> Services {
         let folder = dirs::data_local_dir().map(|f| f.join("binc").join("documents"));
         let name = whoami::username();
-        let services = Services::new(folder, Logins::new(), Recent::of_user(), name);
+        let mut services = Services::new(folder, Logins::new(), Recent::of_user(), name);
+        services.opens_browser = true;
         if let Ok(token) = std::env::var("BINC_TOKEN") {
             services.repo.set_token(&token);
         }

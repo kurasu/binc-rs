@@ -4,6 +4,7 @@
 #![cfg(target_os = "macos")]
 
 use binc::attributes::AttributeValue;
+use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::transaction::Transaction;
 use binc_explorer::app::{self, Explorer};
@@ -14,13 +15,16 @@ use binc_explorer::store::{ROOT, Store};
 use binc_explorer::tree::node_title;
 use binc_explorer::widgets::Marks;
 use binc_login::Logins;
-use binc_repo::{Repo, View};
+use binc_repo::{Location, Repo, View};
 use gpui::{
     Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, Pixels, Point,
     VisualTestAppContext, Window, WindowHandle, point, prelude::*, px, size,
 };
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 struct Test {
@@ -28,6 +32,9 @@ struct Test {
     window: WindowHandle<Explorer>,
     app: Entity<Explorer>,
 }
+
+/// Everything takes much less, also on a busy computer
+const LIMIT: Duration = Duration::from_secs(8);
 
 /// Everything that the tests write
 fn folder() -> PathBuf {
@@ -146,7 +153,8 @@ impl Test {
             window.refresh();
             window.draw(cx).clear(cx);
         };
-        self.cx.update_window(any, draw).unwrap();
+        // It can have been closed
+        let _ = self.cx.update_window(any, draw);
         self.cx.run_until_parked();
     }
 
@@ -247,9 +255,22 @@ impl Test {
     fn wait(&mut self, what: &str, mut is_there: impl FnMut(&Store) -> bool) {
         let start = Instant::now();
         while !self.read(&mut is_there) {
-            assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+            if start.elapsed() > LIMIT {
+                let known = self.read(|s| (s.failed.clone(), s.messages.clone()));
+                panic!("no {what}, {known:?}");
+            }
             std::thread::sleep(Duration::from_millis(5));
             self.cx.run_until_parked();
+        }
+    }
+
+    /// For something in a panel that another thread reads
+    fn wait_for(&mut self, name: &str) {
+        let start = Instant::now();
+        while !self.is_drawn(name) {
+            assert!(start.elapsed() < LIMIT, "no {name}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.draw();
         }
     }
 
@@ -599,18 +620,623 @@ fn people() {
     test.picture("new person");
 }
 
+/// A comment is written, answered, changed, resolved and removed
+fn comments() {
+    let mut test = Test::open(&example("tasks"));
+    test.store(|store, cx| store.expand_all(cx));
+    test.click("node 6");
+    test.click("comment");
+    test.write("Do we have all addresses?");
+    // A text that isn't sent stays with its node
+    test.click("node 7");
+    test.picture("comment on another node");
+    test.click("node 6");
+    test.click("comment");
+    test.keys("end");
+    test.write(" And stamps?");
+    test.click("send comment");
+    let all = |test: &mut Test| {
+        let view = test.view();
+        let comments = view.nodes().comments_on(node(6));
+        comments.cloned().collect::<Vec<_>>()
+    };
+    let first = all(&mut test)[0].clone();
+    assert_eq!(first.text, "Do we have all addresses? And stamps?");
+    assert_eq!(first.author, "Tom Reed");
+    test.click(&format!("Answer {}", first.id));
+    test.write("Yes");
+    test.picture("answer");
+    test.click("send comment");
+    let answer = all(&mut test)[1].clone();
+    assert_eq!(answer.parent, Some(first.id));
+    test.click(&format!("Edit {}", answer.id));
+    test.keys("cmd-a");
+    test.write("Yes, all of them");
+    test.click("send comment");
+    assert_eq!(all(&mut test)[1].text, "Yes, all of them");
+    test.picture("comments");
+    test.click(&format!("Remove {}", answer.id));
+    assert!(all(&mut test)[1].is_removed);
+    test.click(&format!("Resolve {}", first.id));
+    assert!(all(&mut test)[0].is_resolved);
+    assert!(!test.is_drawn(&format!("Reopen {}", first.id)));
+    test.click("resolved");
+    test.click(&format!("Reopen {}", first.id));
+    assert!(!all(&mut test)[0].is_resolved);
+}
+
+/// Earlier states, and what a transaction has changed
+fn history() {
+    let path = folder().join("history.binc");
+    let mut test = Test::new();
+    test.click("start New");
+    for name in ["One", "Two", "Three"] {
+        test.keys("cmd-enter");
+        test.write(name);
+        test.keys("enter");
+    }
+    test.act(app::AddSnapshot);
+    test.write("Numbers");
+    test.picture("name of a snapshot");
+    test.keys("enter");
+    test.transact(|tx| tx.remove_node(node(2)));
+    test.store(|store, cx| store.save_as(path.clone(), cx));
+    test.wait("file", |store| store.busy().is_none());
+
+    test.click("button history");
+    let log = test.read(Store::log);
+    let at = log
+        .iter()
+        .position(|e| e.info.message == "Numbers")
+        .unwrap();
+    assert!(log[at].is_snapshot);
+    test.click(&format!("entry {at}"));
+    let is_found = |store: &Store| store.earlier().is_some_and(|e| e.past.is_some());
+    test.wait("state", is_found);
+    test.picture("snapshot");
+    assert_eq!(test.rows(), ["Document", "-One", "-Two", "-Three"]);
+    // Nothing can be changed there
+    test.keys("cmd-enter backspace");
+    assert_eq!(test.rows().len(), 4);
+    let count = test.read(Store::log).len();
+    assert_eq!(count, log.len());
+    // What is different now
+    test.click(&format!("entry {}", at + 1));
+    test.wait("next state", |store| {
+        is_found(store) && store.shown().get(node(2)).is_none()
+    });
+    test.picture("what a transaction changed");
+    let past = |store: &Store| {
+        let past = store.earlier().unwrap().past.as_ref().unwrap();
+        past.differences
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(test.read(past), [node(2)]);
+    // With the slider to the start
+    let at = test.part_of("slider", (0., 0.5));
+    test.click_at(at, MouseButton::Left);
+    test.wait("first state", |store| {
+        is_found(store) && store.rows().len() == 1
+    });
+    test.click("notice Back to now");
+    assert_eq!(test.rows(), ["Document", "-One", "-Three"]);
+    assert!(test.read(Store::is_editable));
+}
+
+/// Finding, the list of commands, and the question before changes are lost
+fn commands() {
+    let mut test = Test::open(&example("tasks"));
+    test.keys("cmd-f");
+    test.write("ro");
+    test.wait("matches", |store| !store.is_searching());
+    let found = test.read(|store| store.search.found.clone());
+    assert_eq!(found, [node(2), node(4), node(6), node(13)]);
+    assert_eq!(test.read(Store::selected), found[0]);
+    test.keys("enter");
+    assert_eq!(test.read(Store::selected), found[1]);
+    test.picture("search");
+    test.keys("enter enter enter");
+    assert_eq!(test.read(Store::selected), found[0]);
+    test.keys("escape");
+    assert!(test.read(|store| store.search.found.is_empty()));
+
+    test.keys("cmd-shift-p");
+    test.picture("commands");
+    test.write("remove no");
+    test.keys("enter");
+    assert!(test.view().get(found[0]).is_none());
+    // The window stays open until somebody has decided
+    assert!(test.read(Store::would_lose_changes));
+    test.keys("cmd-w");
+    test.picture("question");
+    test.click("answer Cancel");
+    test.keys("cmd-w");
+    test.click("answer Save");
+    let any = test.any();
+    let start = Instant::now();
+    while test.cx.update_window(any, |_, _, _| {}).is_ok() {
+        assert!(start.elapsed() < LIMIT, "still open");
+        test.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(test);
+    let mut test = Test::open(&example("tasks"));
+    assert!(test.view().get(found[0]).is_none());
+}
+
+/// Files that are damaged or not from this version, XML, and folders
+fn files() {
+    let example = example("people");
+    // The end of the second transaction is missing
+    let doc = Repo::new().open(&example).unwrap();
+    doc.transact(|tx| tx.set_name(node(2), "Walter S."))
+        .unwrap();
+    doc.save().unwrap();
+    drop(doc);
+    let bytes = std::fs::read(&example).unwrap();
+    let own = folder().join("files");
+    std::fs::create_dir_all(own.join("inside")).unwrap();
+    std::fs::write(own.join("torn.binc"), &bytes[..bytes.len() - 5]).unwrap();
+    let mut test = Test::open(&own.join("torn.binc"));
+    test.picture("torn");
+    assert!(!test.read(|store| store.messages.is_empty()));
+    drop(test);
+    // An operation that nobody knows
+    let mut unknown = bytes.clone();
+    // Its id is written upside down, and there are two bytes in it
+    unknown.extend([255 - 0x60, 2, 1, 2]);
+    std::fs::write(own.join("unknown.binc"), unknown).unwrap();
+    let mut test = Test::open(&own.join("unknown.binc"));
+    test.picture("unknown");
+    assert!(!test.read(Store::is_editable));
+    drop(test);
+    std::fs::write(own.join("nothing.binc"), "This is not a document").unwrap();
+    let mut test = Test::new();
+    test.store(|store, cx| store.open(Place::Local(own.join("nothing.binc")), None, cx));
+    test.wait("reason", |store| store.failed.is_some());
+    test.picture("not a document");
+
+    // XML, which is put into a new document
+    let xml = own.join("list.xml");
+    std::fs::write(
+        &xml,
+        r#"<list title="Plants"><plant>Rose</plant><plant/></list>"#,
+    )
+    .unwrap();
+    test.click("start New");
+    test.store(|store, cx| store.import(xml, cx));
+    test.wait("import", |store| store.busy().is_none());
+    test.store(|store, cx| store.expand_all(cx));
+    test.picture("xml");
+    assert_eq!(test.read(|store| store.rows().len()), 5);
+    assert!(test.read(Store::can_undo));
+
+    // The folders at the left
+    let mut test = Test::new();
+    let browser = test.app.clone();
+    let place = Place::Local(own.clone());
+    test.cx
+        .update(|cx| browser.update(cx, |app, cx| app.show_folder(place, cx)));
+    test.wait_for("item inside");
+    test.picture("folder");
+    test.click("item torn.binc");
+    test.wait("document", |store| store.doc().is_some());
+    test.click("item inside");
+    test.wait_for("folder above");
+    test.click("folder above");
+    test.wait_for("item torn.binc");
+}
+
+fn is_live(store: &Store) -> bool {
+    let live = |s: &binc_repo::ServerStatus| matches!(s, binc_repo::ServerStatus::Live);
+    match store.location() {
+        Location::Server {
+            status, pending, ..
+        } => live(status) && *pending == 0,
+        _ => false,
+    }
+}
+
+fn server_config(name: &str) -> binc_server::Config {
+    let files = folder().join(name);
+    std::fs::create_dir_all(&files).unwrap();
+    binc_server::Config::new(files, "127.0.0.1:0".parse().unwrap())
+}
+
+/// Uploading, folders on a server, and two people in one document
+fn servers() {
+    let mut config = server_config("server");
+    let server = binc_server::start(config.clone()).unwrap();
+    config.address = server.address;
+    let url = format!("binc://{}", server.address);
+
+    let mut test = Test::open(&example("tasks"));
+    test.act(app::Upload);
+    test.picture("upload");
+    test.fill("input Address", &format!("{url}/team/tasks.binc"));
+    test.keys("enter");
+    test.wait("document on the server", |store| {
+        is_live(store) && store.shown().nodes().len() > 1
+    });
+    test.store(|store, cx| store.expand_all(cx));
+
+    // Somebody else connects, and looks for it
+    let mut other = Test::with_user("Lena Fischer");
+    other.keys("cmd-k");
+    other.picture("connect");
+    other.fill("input Address", &url);
+    other.click("accept");
+    other.wait_for("item team");
+    other.picture("folder of a server");
+    other.click("item team");
+    other.wait_for("item tasks.binc");
+    other.click("item tasks.binc");
+    other.wait("document", is_live);
+    other.store(|store, cx| store.expand_all(cx));
+    other.click("node 7");
+    test.wait("the other one", |store| {
+        store.people().iter().any(|p| p.nodes == [node(7)])
+    });
+    test.picture("somebody else");
+    assert_eq!(
+        test.read(|store| store.people()[0].name.clone()),
+        "Lena Fischer"
+    );
+
+    // Both see all changes. New nodes get other ids when the server confirms them.
+    test.click("node 6");
+    test.keys("cmd-enter");
+    test.write("Buy stamps");
+    test.wait("the confirmation", is_live);
+    test.write(" and glue");
+    test.keys("enter");
+    test.wait("the confirmation", is_live);
+    let now = test.read(Store::selected);
+    assert!(now.index() < 1 << 31, "{now} is only known here");
+    assert_eq!(test.name(now), "Buy stamps and glue");
+    other.wait("the new one", |store| {
+        store
+            .shown()
+            .get(now)
+            .is_some_and(|n| n.get_name() == Some("Buy stamps and glue"))
+    });
+    other.click(&format!("node {now}"));
+    other.fill("field due", "2027-02-10");
+    other.keys("enter");
+    other.wait("the confirmation", is_live);
+    test.wait("the due date", |store| {
+        let nodes = store.shown().nodes();
+        nodes
+            .attribute_names
+            .get_index("due")
+            .is_some_and(|due| nodes.get(now).unwrap().get_attribute(due).is_some())
+    });
+    test.picture("changed by somebody else");
+    // The selected node disappears
+    other.click("node 7");
+    test.click("node 7");
+    other.keys("backspace");
+    test.wait("the end of the node", |store| {
+        store.shown().get(node(7)).is_none()
+    });
+    assert!(test.read(|store| store.shown().get(store.selected()).is_some()));
+
+    // The server is away for a while
+    drop(server);
+    test.wait("the end of the connection", |store| {
+        store
+            .status()
+            .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::Offline(_)))
+    });
+    test.click("node 8");
+    test.fill("field name", "Hire two bands");
+    test.picture("offline");
+    assert!(!test.read(Store::would_lose_changes));
+    let server = binc_server::start(config).unwrap();
+    test.click("notice Try again");
+    test.wait("the server", is_live);
+    other.store(|store, cx| store.retry(cx));
+    other.wait("the change", |store| {
+        store.shown().get(node(8)).and_then(|n| n.get_name()) == Some("Hire two bands")
+    });
+    test.store(|store, cx| store.undo(cx));
+    assert_eq!(test.name(node(8)), "Hire a band");
+    assert_eq!(test.read(|store| store.messages.clone()), [""; 0]);
+    // It is in the list now
+    test.act(app::ShowPlaces);
+    test.act(app::ShowPlaces);
+    drop(server);
+}
+
+/// Logging in with the page of a provider, before opening and before uploading
+fn login() {
+    let mut config = server_config("private");
+    let doc = Repo::new().create();
+    doc.transact(|tx| tx.set_name(ROOT, "Secret")).unwrap();
+    doc.save_as(config.directory.join("a.binc")).unwrap();
+    drop(doc);
+    let provider = fake_provider::Provider::start("127.0.0.1:0".parse().unwrap()).unwrap();
+    config.login = Some(binc_server::LoginConfig {
+        issuer: provider.issuer.clone(),
+        client_id: fake_provider::CLIENT_ID.to_string(),
+        audience: fake_provider::AUDIENCE.to_string(),
+        groups: vec!["binc".to_string()],
+        users: vec![],
+        groups_claim: "groups".to_string(),
+        scopes: "openid profile groups offline_access".to_string(),
+    });
+    let server = binc_server::start(config).unwrap();
+    let url = format!("binc://{}", server.address);
+    // What the user does in the browser
+    let log_in = |test: &mut Test| {
+        test.wait("the page", |store| {
+            store.login().is_some_and(|l| l.page.is_some())
+        });
+        test.picture("logging in");
+        let page = test.read(|store| store.login().unwrap().page.clone().unwrap());
+        let page = format!("{page}&login=alice");
+        let browser = std::thread::spawn(move || reqwest::blocking::get(page).unwrap().text());
+        test.wait("the end of the login", |store| store.login().is_none());
+        assert!(browser.join().unwrap().unwrap().contains("close this page"));
+    };
+
+    let mut test = Test::with_user("somebody");
+    test.store(|store, cx| store.open(Place::Server(format!("{url}/a.binc")), None, cx));
+    test.wait("the question", |store| {
+        store
+            .status()
+            .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::LoginNeeded(_)))
+    });
+    test.picture("login needed");
+    test.click("notice Log in");
+    log_in(&mut test);
+    test.wait("the document", |store| {
+        store.shown().get(ROOT).unwrap().get_name() == Some("Secret")
+    });
+    assert_eq!(test.read(Store::login_name), Some("alice".to_string()));
+    test.picture("logged in");
+    test.act(app::LogOut);
+    test.wait("the question", |store| {
+        store
+            .status()
+            .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::LoginNeeded(_)))
+    });
+    drop(test);
+
+    // An upload goes on after the login
+    let mut test = Test::with_user("somebody else");
+    test.click("start New");
+    test.keys("cmd-enter");
+    test.write("Mine");
+    test.keys("enter");
+    test.store(|store, cx| store.upload(format!("{url}/b.binc"), cx));
+    log_in(&mut test);
+    test.wait("the document", |store| {
+        is_live(store) && store.shown().nodes().len() == 2
+    });
+
+    // The folder asks as well
+    let mut test = Test::with_user("a third one");
+    let app = test.app.clone();
+    let place = Place::Server(url);
+    test.cx
+        .update(|cx| app.update(cx, |app, cx| app.show_folder(place, cx)));
+    test.wait_for("log in there");
+    test.picture("folder needs a login");
+    test.click("log in there");
+    log_in(&mut test);
+    test.wait_for("item a.binc");
+}
+
+/// Passes everything on to a server, until it is told not to
+struct Proxy {
+    address: SocketAddr,
+    /// Nothing comes back from the server
+    is_mute: AtomicBool,
+    /// Nobody can connect, and the connections end
+    is_down: AtomicBool,
+}
+
+impl Proxy {
+    fn start(server: SocketAddr) -> Arc<Proxy> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = Arc::new(Proxy {
+            address: listener.local_addr().unwrap(),
+            is_mute: AtomicBool::new(false),
+            is_down: AtomicBool::new(false),
+        });
+        let result = proxy.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let client = client.unwrap();
+                if proxy.is_down.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let server = TcpStream::connect(server).unwrap();
+                let back = (server.try_clone().unwrap(), client.try_clone().unwrap());
+                let (there, here) = (proxy.clone(), proxy.clone());
+                std::thread::spawn(move || there.pass_on(client, server, false));
+                std::thread::spawn(move || here.pass_on(back.0, back.1, true));
+            }
+        });
+        result
+    }
+
+    fn pass_on(&self, mut from: TcpStream, mut to: TcpStream, is_answer: bool) {
+        let limit = Some(Duration::from_millis(10));
+        from.set_read_timeout(limit).unwrap();
+        let mut buffer = [0; 4096];
+        while !self.is_down.load(Ordering::Relaxed) {
+            let count = match from.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let is_lost = is_answer && self.is_mute.load(Ordering::Relaxed);
+            if !is_lost && to.write_all(&buffer[..count]).is_err() {
+                break;
+            }
+        }
+        let _ = to.shutdown(Shutdown::Both);
+        let _ = from.shutdown(Shutdown::Both);
+    }
+}
+
+/// The server has stored a change, but its answer got lost, and then it has removed the history. Only the user can tell
+/// whether the change is there.
+fn unclear() {
+    let mut config = server_config("unclear");
+    config.tcp_address = Some("127.0.0.1:0".parse().unwrap());
+    config.keep_history = Some(Duration::from_millis(1000));
+    config.compaction_interval = Duration::from_millis(100);
+    let file = config.directory.join("a.binc");
+    let server = binc_server::start(config).unwrap();
+    let stored = || Document::read(&mut std::fs::File::open(&file).unwrap()).unwrap();
+    let direct = format!("binc://{}/a.binc", server.address);
+    let doc = Repo::new().create();
+    doc.transact(|tx| tx.set_name(ROOT, "Shared")).unwrap();
+    doc.upload(&direct).unwrap();
+
+    for (answer, expected) in [("Send again", 2), ("Discard", 3)] {
+        let proxy = Proxy::start(server.tcp_address.unwrap());
+        let mut test = Test::with_user(answer);
+        let url = format!("binc+tcp://{}/a.binc", proxy.address);
+        test.store(|store, cx| store.open(Place::Server(url), None, cx));
+        test.wait("the document", is_live);
+        let before = stored().nodes.len();
+        proxy.is_mute.store(true, Ordering::Relaxed);
+        test.transact(|tx| tx.add_node("", ROOT));
+        test.wait("the stored change", |_| stored().nodes.len() > before);
+        proxy.is_down.store(true, Ordering::Relaxed);
+        test.wait("the end of the connection", |store| {
+            store
+                .status()
+                .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::Offline(_)))
+        });
+        let other = Repo::new().open(&direct).unwrap();
+        test.wait("the end of the history", |_| {
+            let document = stored();
+            document.journal.beginning() == document.num_operations()
+        });
+        proxy.is_mute.store(false, Ordering::Relaxed);
+        proxy.is_down.store(false, Ordering::Relaxed);
+        test.store(|store, cx| store.retry(cx));
+        test.wait("the question", |store| store.unclear() == 1);
+        test.picture("unclear");
+        test.click(&format!("notice {answer}"));
+        test.wait("the answer", |store| store.unclear() == 0 && is_live(store));
+        assert_eq!(test.view().nodes().len(), expected + 1, "{answer}");
+        drop(other);
+    }
+}
+
+/// How long the window is busy with a large document. Only runs if it is asked for, with `cargo test --release`.
+fn speed() {
+    let count = std::env::var("EXPLORER_NODES").map_or(200_000, |n| n.parse().unwrap());
+    let path = folder().join("large.binc");
+    let doc = Repo::new().create();
+    doc.transact(|tx| {
+        for i in 0..count / 1000 {
+            let group = tx.add_node("group", ROOT)?;
+            tx.set_name(group, &format!("Group {i}"))?;
+            for j in 1..1000 {
+                let id = tx.add_node(if j % 2 == 0 { "binc.task" } else { "item" }, group)?;
+                tx.set_name(id, &format!("Thing {i} {j}"))?;
+                tx.set_attribute(id, "count", j as u32)?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    doc.save_as(&path).unwrap();
+    drop(doc);
+    println!("{count} nodes, {} MB", path.metadata().unwrap().len() >> 20);
+
+    fn timed<R>(what: &str, act: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
+        let result = act();
+        println!(
+            "{what:<34} {:>8.1} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        result
+    }
+    let mut test = timed("open (another thread)", || Test::open(&path));
+    // `draw` draws twice, so the numbers are higher than for a single frame
+    timed("draw", || test.draw());
+    test.keys("down");
+    timed("expand one", || test.keys("right"));
+    timed("select the next", || test.keys("down"));
+    timed("expand all", || {
+        test.store(|store, cx| store.expand_all(cx))
+    });
+    timed("select the next, all expanded", || test.keys("down"));
+    timed("select the last", || test.keys("cmd-down"));
+    let last = test.read(Store::selected);
+    // The name at the top right. Elements have no marks in a release.
+    test.click_at(point(px(1000.), px(63.)), MouseButton::Left);
+    test.keys("end");
+    timed("type a letter", || test.write("a"));
+    timed("type another letter", || test.write("b"));
+    timed("undo (another thread)", || test.keys("cmd-z cmd-z"));
+    test.wait("undo", |store| store.busy().is_none());
+    assert!(
+        !test.name(last).ends_with('a'),
+        "one letter replaces the other"
+    );
+    test.act(app::GoToTree);
+    timed("add a node", || test.keys("cmd-enter"));
+    test.keys("escape");
+    timed("remove a node", || test.keys("backspace"));
+    timed("save (another thread)", || {
+        test.keys("cmd-s");
+        test.wait("save", |store| store.busy().is_none());
+    });
+    timed("start to find", || {
+        test.store(|store, cx| store.search("thing 7 77", cx))
+    });
+    timed("find (another thread)", || {
+        test.wait("matches", |store| !store.is_searching())
+    });
+    timed("open the history", || test.act(app::ShowHistory));
+    timed("show an earlier state", || {
+        test.store(|store, cx| {
+            store.show_revision(store.log()[0].range.clone().unwrap().end, false, cx)
+        });
+        test.wait("state", |store| {
+            store.earlier().is_some_and(|e| e.past.is_some())
+        });
+        test.draw();
+    });
+    assert!(last.index() > 0);
+}
+
 fn main() {
-    let all: [(&str, fn()); 5] = [
+    let all: [(&str, fn()); 13] = [
         ("typing", typing),
         ("values", values),
         ("mouse", mouse),
         ("tasks", tasks),
         ("people", people),
+        ("comments", comments),
+        ("history", history),
+        ("commands", commands),
+        ("files", files),
+        ("servers", servers),
+        ("login", login),
+        ("unclear", unclear),
+        ("speed", speed),
     ];
     let wanted: Vec<_> = std::env::args().skip(1).collect();
     std::fs::create_dir_all(folder()).unwrap();
     for (name, test) in all {
-        if wanted.is_empty() || wanted.iter().any(|w| w == name) {
+        // This one is for measuring
+        if wanted.is_empty() && name != "speed" || wanted.iter().any(|w| w == name) {
             test();
             println!("{name}: ok");
         }

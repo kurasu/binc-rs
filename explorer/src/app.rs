@@ -540,8 +540,7 @@ impl Explorer {
                 } else {
                     // So that it is in the list the next time
                     let _ = services.recent.add(&place);
-                    this.side = Some(Side::Places);
-                    this.browser.update(cx, |b, cx| b.go_to(place, cx));
+                    this.show_folder(place, cx);
                 }
                 cx.notify();
             });
@@ -618,6 +617,13 @@ impl Explorer {
             self.change(cx, Store::back_to_now);
         }
         cx.notify();
+    }
+
+    pub fn show_folder(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.side != Some(Side::Places) {
+            self.show_side(Side::Places, cx);
+        }
+        self.browser.update(cx, |b, cx| b.go_to(place, cx));
     }
 
     fn show_columns(&mut self, cx: &mut Context<Self>) {
@@ -984,7 +990,7 @@ impl Explorer {
         let theme = cx.global::<Theme>();
         let store = self.store(cx);
         let place = store.place().map(|p| p.to_string()).unwrap_or_default();
-        let nodes = store.shown().nodes().len();
+        let nodes = store.doc().map_or(0, |_| store.shown().nodes().len());
         let count = match nodes {
             0 => String::new(),
             1 => "1 node".to_string(),
@@ -1003,6 +1009,13 @@ impl Explorer {
                 },
                 _,
             ) => "Connected".to_string(),
+            (
+                Location::Server {
+                    status: ServerStatus::Live,
+                    ..
+                },
+                _,
+            ) => "Sending…".to_string(),
             _ => String::new(),
         };
         let kind = store.shown().document_type().unwrap_or("").to_string();

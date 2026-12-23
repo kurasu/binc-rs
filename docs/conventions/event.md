@@ -2,8 +2,6 @@
 
 Something that happens at a time, as in a calendar. The [rules for all conventions](../conventions.md#rules-for-all-conventions) apply, and those for [names, `text`, `uid`, tags and times](../conventions.md#7-fields-that-several-types-have).
 
-Status: the fields are decided. The details under [To confirm](#to-confirm) are proposed, and the rest of this page and the example files already follow them.
-
 | Field | Value | iCalendar |
 |---|---|---|
 | `start` | A planned time: a day, or a time on the clock. The only field that has to be there. | `DTSTART` |
@@ -144,11 +142,11 @@ Night walk  binc.event  start=2026-01-03T20:00:00  repeat=every full moon  #27
 Never again  binc.event  start=2026-02-01  repeat=FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30  #28
 ```
 
-## To confirm
+## Decisions
 
-The fields were decided, but these questions came up while writing the example files. The page has the suggestions.
+By the spec owner on 2026-12-23, about questions that came up while writing the example files:
 
-| # | Question | Suggested | Otherwise |
+| # | Question | Decision | What else was possible |
 |---|---|---|---|
 | 1 | Does `start` count if it doesn't fit the rule? | Always, as in [JSCalendar, section 4.3.3](https://www.rfc-editor.org/rfc/rfc8984#section-4.3.3). What a person has typed as the start always takes place. | iCalendar calls the result undefined. |
 | 2 | What is a change whose `of` isn't one of the times? | One more time, as in JSCalendar. It is the only way to have single times that fit no rule, and what programs don't know from the start would be missing later. | It has no effect. Then a change that somebody forgot to move disappears without a word. |

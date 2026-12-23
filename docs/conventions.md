@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided, except [some details of repeated events](conventions/event.md#to-confirm). Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -203,4 +203,4 @@ By the spec owner on 2026-12-23. 3 was the last one.
 | 5 | Is `done` a tag or an attribute? | An attribute. Tags belong to people. |
 | 6 | Times as text with the time zone, or as numbers? | Numbers, with an attribute type of their own. The details are in [SP16](spec-proposals/sp16-times.md). |
 | 7 | Are these fields right for tasks, events and people? | Yes, for now. As few as possible at first. |
-| 8 | Which comes first? | Tasks and people, in `binc-todo`, with somebody assigned to a task. Events after that, because repeating is most of the work. |
+| 8 | Which comes first? | Tasks and people, in `binc-todo`, with somebody assigned to a task. Events after that, because repeating is most of the work. Its details have [decisions of their own](conventions/event.md#decisions). |

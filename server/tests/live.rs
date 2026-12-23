@@ -2,9 +2,11 @@
 
 mod proxy;
 
+use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
+use binc::source::Reference;
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
 use binc_repo::{
     Details, DocHandle, Entry, Error, Event, Kind, Location, Notice, Repo, ServerStatus,
@@ -276,6 +278,95 @@ fn work_without_a_connection() {
     let stored = server.stored("a.binc");
     assert_eq!(stored.find_roots().len(), 3);
     assert_eq!(stored.node_count(), 4);
+}
+
+fn who(doc: &DocHandle, node: NodeId) -> Reference {
+    let view = doc.view();
+    let key = view.nodes().attribute_names.get_index("who").unwrap();
+    match view.get(node).unwrap().get_attribute(key) {
+        Some(AttributeValue::Reference(reference)) => reference.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A plan refers to people in another document on the same server (SP17)
+#[test]
+fn sources() {
+    let mut server = Server::new(&[]);
+    let people_url = server.create("team/people.binc");
+    let plan_url = server.create("plans/plan.binc");
+    let storage = server.folder.join("storage");
+    let address_book = open(&Repo::new(), &people_url);
+    let walter = add(&address_book, "Walter");
+    address_book.wait(LIMIT).unwrap();
+    let walter = address_book.view().resolve(walter);
+
+    // Two people add the source at the same time, together with a node and a reference to it
+    let repo = Repo::new().with_storage(&storage);
+    let ann = open(&repo, &plan_url);
+    let bob = open(&Repo::new(), &plan_url);
+    let tasks: Vec<NodeId> = [&ann, &bob]
+        .into_iter()
+        .map(|doc| {
+            let source = doc.add_source(&address_book, "People").unwrap();
+            doc.transact(|tx| {
+                let task = tx.add_node("task", ROOT)?;
+                tx.set_name(task, "task")?;
+                tx.set_attribute(task, "who", Reference::to(source, walter, "Walter"))?;
+                tx.set_attribute(ROOT, "who", Reference::here(task))?;
+                Ok(task)
+            })
+            .unwrap()
+        })
+        .collect();
+    for doc in [&ann, &bob] {
+        doc.wait(LIMIT).unwrap();
+        wait_until("both tasks are there", || names(doc).len() == 2);
+        let view = doc.view();
+        let sources: Vec<_> = view.nodes().sources().collect();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(
+            (sources[0].0, sources[0].1.address.as_str()),
+            (1, "../team/people.binc")
+        );
+    }
+    for (doc, task) in [(&ann, tasks[0]), (&bob, tasks[1])] {
+        assert_eq!(who(doc, task), Reference::to(1, walter, "Walter"));
+    }
+    assert_eq!(who(&ann, ROOT), who(&bob, ROOT));
+    assert!(ann.view().get(who(&ann, ROOT).node).is_some());
+
+    // The plan sees what the address book does
+    let source = ann.open_source(1).unwrap();
+    source.wait(LIMIT).unwrap();
+    let name = |view: binc_repo::View| view.get(walter).unwrap().name.clone().unwrap();
+    assert_eq!(name(source.view().unwrap()), "Walter");
+    address_book
+        .transact(|tx| tx.set_name(walter, "Walter Sobchak"))
+        .unwrap();
+    wait_until("the new name is there", || {
+        name(source.view().unwrap()) == "Walter Sobchak"
+    });
+
+    // Without a connection, both are still there after the program has started again
+    std::thread::sleep(Duration::from_millis(1500));
+    server.kill();
+    drop((ann, source, repo));
+    let repo = Repo::new().with_storage(&storage);
+    let ann = repo.open(&plan_url).unwrap();
+    let source = ann.open_source(1).unwrap();
+    assert_eq!(name(source.view().unwrap()), "Walter Sobchak");
+
+    // The folder of the server as files, with the same relative address
+    let plan = Repo::new().open(server.folder.join("server/plans/plan.binc"));
+    let plan = plan.unwrap();
+    let place = plan.source_place(1).unwrap();
+    assert!(place.is_elsewhere, "it is not below the folder of the plan");
+    plan.repo()
+        .allow_source(&place.target.to_string(), true)
+        .unwrap();
+    let source = plan.open_source(1).unwrap();
+    assert_eq!(name(source.view().unwrap()), "Walter Sobchak");
 }
 
 #[test]

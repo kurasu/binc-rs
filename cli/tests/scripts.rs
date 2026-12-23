@@ -708,3 +708,128 @@ fn the_connection_breaks_after_an_edit_was_sent() {
     assert!(is_broken.load(Ordering::SeqCst));
     assert_eq!(names().len(), 2);
 }
+
+/// A plan refers to people in another document (SP17)
+fn use_sources(s: &Script, place: &str) {
+    let run = |arguments: &[&str]| s.run(arguments);
+    let (people, plan) = (format!("{place}people.binc"), format!("{place}plan.binc"));
+    let at = |doc: &str, node: &str| format!("{doc}#{node}");
+    assert_eq!(run(&["new", &people]).text(), "");
+    assert_eq!(run(&["new", &plan]).text(), "");
+    run(&["add", &people, "--name", "Donny"]).text();
+    run(&["add", &people, "--name", "Walter Sobchak"]).text();
+    assert_eq!(run(&["source", &plan]).text(), "");
+    let added = ["source", &plan, &people, "--name", "People"];
+    assert_eq!(run(&added).text(), "1\n");
+    // Adding it again changes nothing
+    assert_eq!(run(&["source", &plan, &people]).text(), "1\n");
+    assert_eq!(run(&["log", &plan]).text().lines().count(), 2);
+    assert_eq!(run(&["source", &plan, &plan, "--json"]).code, 2);
+    let source = &run(&["source", &plan, "--json"]).json()[0];
+    assert_eq!(source["name"], "People");
+    assert_eq!(source["address"], "people.binc");
+    assert_eq!(source["elsewhere"], false);
+    let found = source["place"].as_str().unwrap();
+    assert!(run(&["cat", &at(found, "2")]).text().contains("Walter"));
+
+    // With the node of a person, a text, and an attribute that has the type already
+    let who = "who:reference=People#/Walter Sobchak";
+    run(&["add", &plan, "--name", "Book a room", who]).text();
+    run(&["add", &plan, "--name", "Pay", "who=1#1"]).text();
+    let text = run(&["tree", &plan]);
+    assert!(text.text().contains("who=Walter Sobchak (People#2)"));
+    assert!(text.text().contains("who=Donny (People#1)"));
+    assert_eq!(run(&["cat", &at(&plan, "1"), "who"]).text(), "People#2\n");
+    let missing = run(&["set", &at(&plan, "1"), "who=People#/Maude", "--json"]);
+    assert_eq!(missing.failed(), (3, "not_found".to_string()));
+    let unknown = run(&["set", &at(&plan, "1"), "who=Nobody#1", "--json"]);
+    assert_eq!(unknown.failed(), (2, "usage".to_string()));
+
+    // Nodes of the same document, also one that is new
+    let edits = r#"
+        {"op": "add", "name": "Bowling", "as": "game", "attributes": {"after": {"type": "reference", "value": "/Pay"}}}
+        {"op": "set", "node": "/Pay", "attributes": {"before": {"type": "reference", "value": "$game"}, "who": "People#2"}}
+        {"op": "add", "parent": "$game", "name": "Lane", "attributes": {"in": {"type": "reference", "node": 3}}}
+    "#;
+    let made = run_edit(s, &plan, edits);
+    assert_eq!(made.code, 0, "{}", made.error);
+    let node = &run(&["cat", &at(&plan, "/Pay"), "--json"]).json()[0]["attributes"];
+    assert_eq!(node["before"]["node"], 3);
+    assert_eq!(node["who"]["node"], 2);
+    assert_eq!(node["who"]["source"]["name"], "People");
+    assert!(
+        run(&["cat", &at(&plan, "2")])
+            .text()
+            .contains("Bowling (#3)")
+    );
+
+    // In a copy, the references lead to the copies, and otherwise to where they did before
+    let exported = run(&["export", &at(&plan, "/Bowling")]);
+    let lines = String::from_utf8(exported.output).unwrap();
+    let copy = format!("{place}copy.binc");
+    run(&["new", &copy]).text();
+    run(&["add", &copy, "--name", "First"]).text();
+    let imported = s.run_with(&["import", "-", &copy], &lines);
+    assert_eq!(imported.text(), "#2\n");
+    let lane = &run(&["cat", &at(&copy, "3"), "--json"]).json()[0]["attributes"]["in"];
+    assert_eq!((&lane["node"], lane.get("source")), (&json!(2), None));
+    let after = &run(&["cat", &at(&copy, "2"), "--json"]).json()[0]["attributes"]["after"];
+    assert_eq!((&after["node"], &after["name"]), (&json!(2), &json!("Pay")));
+    assert_eq!(after["source"]["address"], "plan.binc");
+    // Back in the document that it is from, there is no source for that
+    let imported = s.run_with(&["import", "-", &plan], &lines);
+    assert_eq!(imported.text(), "#5\n");
+    let after = &run(&["cat", &at(&plan, "5"), "--json"]).json()[0]["attributes"]["after"];
+    assert_eq!((&after["node"], after.get("source")), (&json!(2), None));
+    let changes = run(&["log", &plan, "--edits"]);
+    assert!(changes.text().contains("Set the source “People”"));
+}
+
+#[test]
+fn sources_in_files() {
+    let s = Script::new("sources");
+    use_sources(&s, "");
+
+    // Something elsewhere is only opened if somebody has allowed that
+    let run = |arguments: &[&str]| s.run(arguments);
+    std::fs::create_dir(s.folder.join("a")).unwrap();
+    run(&["new", "a/b.binc"]).text();
+    run(&["source", "a/b.binc", "people.binc"]).text();
+    let set = ["set", "a/b.binc", "x:reference=people#1", "--json"];
+    // Adding it was a yes
+    assert_eq!(run(&set).text().lines().count(), 1);
+    let answers: Vec<_> = find_files(&s.folder, "sources");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    std::fs::remove_file(&answers[0]).unwrap();
+    let set = ["set", "a/b.binc", "x:reference=people#2", "--json"];
+    assert_eq!(run(&set).failed(), (2, "needs_yes".to_string()));
+    run(&["source", "a/b.binc", "--allow", "people"]).text();
+    run(&set).text();
+    assert!(run(&["cat", "a/b.binc"]).text().contains("(people#2)"));
+
+    // A document without an id can't be a source
+    run(&["unset", "people.binc", "binc.id"]).text();
+    let refused = run(&["source", "copy.binc", "people.binc", "--json"]);
+    assert_eq!(refused.failed(), (6, "refused".to_string()));
+}
+
+#[test]
+fn sources_on_a_server() {
+    let s = Script::new("sources-server");
+    let (_server, url) = s.server();
+    use_sources(&s, url.strip_suffix("recipes.binc").unwrap());
+}
+
+/// All files with this name in a folder
+fn find_files(folder: &std::path::Path, name: &str) -> Vec<PathBuf> {
+    let mut found = vec![];
+    let entries = std::fs::read_dir(folder).unwrap().flatten();
+    for path in entries.map(|e| e.path()) {
+        if path.is_dir() {
+            found.extend(find_files(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            found.push(path);
+        }
+    }
+    found
+}

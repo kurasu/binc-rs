@@ -1,6 +1,6 @@
 //! A copy of a document that is on a server, together with the changes that the server doesn't have yet.
 
-use crate::alias::{AliasMap, Aliases, IdKind, Origin, defined_name};
+use crate::alias::{AliasMap, Aliases, IdKind, Origin, defined, defined_name};
 use crate::document::Document;
 use crate::error::Error;
 use crate::hash::{RunningHash, is_checkpoint};
@@ -847,6 +847,7 @@ impl Replica {
         nodes.aliases = Some(Aliases {
             map: self.aliases.clone(),
             next,
+            removed: BTreeSet::new(),
         });
         let mut names = vec![];
         let mut unknown = Moved::nothing_known();
@@ -891,8 +892,8 @@ impl Replica {
             // renamed here. When this draft is rejected, they have an id, so they are not shared names any more.
             names = shared_names(&operations, self.drafts.iter().skip(i + 1));
             names.retain(|operation| {
-                defined_name(operation).is_some_and(|(kind, alias, _)| {
-                    !nodes.has_name(kind, nodes.resolve_id(kind, alias))
+                defined(operation).is_some_and(|(kind, alias, _)| {
+                    !nodes.is_defined(kind, nodes.resolve_id(kind, alias))
                 })
             });
         }
@@ -961,10 +962,10 @@ fn forget_revision(draft: &mut Draft) {
     draft.known = draft.known.and(Some(0));
 }
 
-/// The names that a draft defines and that later drafts use. Those should not be rejected only because this
+/// The names and sources that a draft defines and that later drafts use. Those should not be rejected only because this
 /// one is, so the next one defines the names instead.
 fn shared_names<'a>(draft: &[Operation], later: impl Iterator<Item = &'a Draft>) -> Vec<Operation> {
-    let is_new = |o: &Operation| defined_name(o).is_some_and(|(_, id, _)| id >= FIRST_ALIAS);
+    let is_new = |o: &Operation| defined(o).is_some_and(|(_, id, _)| id >= FIRST_ALIAS);
     if !draft.iter().any(is_new) {
         // There can be many later ones
         return vec![];
@@ -976,7 +977,7 @@ fn shared_names<'a>(draft: &[Operation], later: impl Iterator<Item = &'a Draft>)
             .for_each_id(|kind, _, id| _ = used.insert((kind, *id)));
     }
     // Only the first definition of each alias. Later ones rename it, and may be the reason for rejecting.
-    let mut is_shared = |operation: &Operation| match defined_name(operation) {
+    let mut is_shared = |operation: &Operation| match defined(operation) {
         Some((kind, id, _)) => id >= FIRST_ALIAS && used.remove(&(kind, id)),
         None => false,
     };
@@ -1013,8 +1014,8 @@ fn apply_draft(operations: &[Operation], places: &[Place], nodes: &mut NodeStore
     is_valid
 }
 
-/// Replace what the server will replace. Returns an alias if it now stands for a name that someone else has
-/// defined.
+/// Replace what the server will replace. Returns an alias if it now stands for a name or a source that someone
+/// else has defined.
 fn prepare(
     operation: &mut Operation,
     place: Option<Place>,
@@ -1022,14 +1023,14 @@ fn prepare(
 ) -> Option<(IdKind, usize)> {
     let mut renamed = None;
     nodes.resolve_operation(operation);
-    if let Some((kind, alias, name)) = defined_name(operation)
+    if let Some((kind, alias, key)) = defined(operation)
         && alias >= FIRST_ALIAS
-        && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
+        && let Some(existing) = nodes.find(kind, key)
         && existing != alias
-        && !nodes.has_name(kind, alias)
+        && !nodes.is_defined(kind, alias)
         && let Some(aliases) = &mut nodes.aliases
     {
-        // The server will use the id with the same name
+        // The server will use the id that exists
         aliases.map.insert(kind, alias, existing);
         renamed = Some((kind, alias));
         nodes.resolve_operation(operation);

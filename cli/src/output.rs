@@ -144,7 +144,9 @@ impl From<binc::error::Error> for Failure {
             Error::Io(e) => return e.into(),
             Error::NotBinc | Error::UnsupportedVersion(_) | Error::Damaged(_) => Kind::Damaged,
             Error::Invalid(
-                InvalidOperation::NodeNotFound(_) | InvalidOperation::CommentNotFound(_),
+                InvalidOperation::NodeNotFound(_)
+                | InvalidOperation::CommentNotFound(_)
+                | InvalidOperation::SourceNotFound(_),
             ) => Kind::NotFound,
             Error::Invalid(_) | Error::ReadOnly => Kind::Refused,
             Error::TooLarge | Error::CantCompact(_) => Kind::Failed,
@@ -170,6 +172,13 @@ impl From<binc_repo::Error> for Failure {
             Error::InUse | Error::ChangedOnDisk => Kind::InUse,
             Error::Unclear => Kind::Unclear,
             Error::NeedsPath => Kind::Failed,
+            Error::SourceElsewhere { .. } => Kind::NeedsYes,
+            Error::OtherDocument => Kind::NotFound,
+            Error::NoId => {
+                let text =
+                    format!("{e}. A new UUID in the attribute binc.id of its root is enough");
+                return Failure::new(Kind::Refused, text);
+            }
         };
         Failure::new(kind, e)
     }
@@ -275,9 +284,13 @@ impl Output {
         let _ = writeln!(io::stderr(), "{}", safe_lines(text));
     }
 
+    pub fn can_ask(&self) -> bool {
+        io::stdin().is_terminal() && io::stderr().is_terminal()
+    }
+
     /// Ask for a yes, if there is somebody to ask
     pub fn ask(&self, question: &str) -> Result<()> {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !self.can_ask() {
             let text = "this needs a yes, and there is nobody to ask. Use --yes";
             return Err(Failure::new(Kind::NeedsYes, text));
         }

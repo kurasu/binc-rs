@@ -4,6 +4,7 @@ use super::{Context, PATIENCE};
 use crate::address::{Address, NodeRef, is_url};
 use crate::json::{comment, parse_value};
 use crate::output::{Failure, Kind, Result};
+use crate::references::{ReferenceLine, SourceLine, find_reference, reference_line};
 use crate::text::safe;
 use crate::values::{now, read_value};
 use binc::attributes::AttributeValue;
@@ -11,10 +12,11 @@ use binc::comments::CommentId;
 use binc::node_id::NodeId;
 use binc::node_store::{Node, NodeStore};
 use binc::operation::TransactionInfo;
+use binc::source::{Reference, Source};
 use binc::transaction::Transaction;
-use binc_repo::{DocHandle, Event};
+use binc_repo::{DocHandle, Event, Location, SourceTarget, document_id, source_address};
 use binc_view::changes::format_time;
-use binc_view::input::{parse_attribute, type_of};
+use binc_view::input::{Typed, parse_attribute, type_of};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -109,6 +111,8 @@ pub struct Editing<'a, 'b> {
     /// The type that an attribute has elsewhere, or `None` if there is no such attribute
     known: HashMap<String, Option<&'static str>>,
     author: String,
+    context: &'a Context,
+    pub location: Location,
     pub added: Added,
 }
 
@@ -226,8 +230,11 @@ impl Editing<'_, '_> {
     pub fn set_attributes(&mut self, id: NodeId, attributes: &Map<String, Value>) -> Result<()> {
         for (name, value) in attributes {
             let known = self.known_type(name);
-            let value = parse_value(value, known);
-            let value = value.map_err(|e| Failure::usage(format!("{name}: {e}")))?;
+            let value = match reference_line(value, known) {
+                Some(line) => line.and_then(|line| self.reference(line)),
+                None => parse_value(value, known).map_err(Failure::usage),
+            };
+            let value = value.map_err(|e| e.at(name))?;
             self.set_value(id, name, value)?;
         }
         Ok(())
@@ -259,7 +266,10 @@ impl Editing<'_, '_> {
             let nodes = self.tx.nodes();
             let parsed = parse_attribute(text, |name| known_value(nodes, name));
             let (name, typed) = parsed.map_err(Failure::usage)?;
-            let value = read_value(typed).map_err(Failure::usage)?;
+            let value = match typed {
+                Typed::Reference(text) => self.find_reference(&text).map_err(|e| e.at(&name))?,
+                typed => read_value(typed).map_err(Failure::usage)?,
+            };
             self.set_value(id, &name, value)?;
         }
         Ok(())
@@ -383,6 +393,44 @@ impl Editing<'_, '_> {
         Ok(())
     }
 
+    /// The node that somebody means with a text such as `#/Soups/Tomato` or `People#2`
+    fn find_reference(&self, text: &str) -> Result<AttributeValue> {
+        let find = |source: &Source| self.context.view_source(&self.location, source);
+        Ok(find_reference(self.tx.nodes(), &self.labels, text, find)?.into())
+    }
+
+    /// A reference from JSON, whose source may not be in this document yet
+    pub fn reference(&mut self, line: ReferenceLine) -> Result<AttributeValue> {
+        let (source, node, name) = match line {
+            ReferenceLine::Text(text) => return self.find_reference(&text),
+            ReferenceLine::Whole { source, node, name } => (source, node, name),
+        };
+        let source = match source {
+            None => None,
+            Some(SourceLine::Id(id)) => Some(id),
+            // This document itself
+            Some(SourceLine::New { document, .. })
+                if document_id(self.tx.nodes()) == Some(document) =>
+            {
+                None
+            }
+            Some(SourceLine::New {
+                document,
+                name,
+                address,
+            }) => {
+                let address = match SourceTarget::parse(&address) {
+                    // Without an address, at least the names are there
+                    Some(target) => source_address(&self.location, &target).unwrap_or_default(),
+                    None => address,
+                };
+                Some(self.tx.add_source(document, &name, &address)?)
+            }
+        };
+        let node = NodeId::new(node);
+        Ok(Reference { source, node, name }.into())
+    }
+
     fn comment_node(&self, id: CommentId) -> Result<NodeId> {
         let nodes = self.tx.nodes();
         let comment = nodes.comment(id).filter(|c| nodes.exists(c.node));
@@ -451,6 +499,7 @@ impl Context {
     ) -> Result<(DocHandle, Added)> {
         let doc = self.open_to_edit(document)?;
         let events = doc.subscribe();
+        let location = doc.location();
         // The transaction only knows the errors of documents
         let mut result = Ok(Added::default());
         let mut is_same = false;
@@ -461,6 +510,8 @@ impl Context {
                 labels: HashMap::new(),
                 known: HashMap::new(),
                 author: self.user(document),
+                context: self,
+                location,
                 added: Added::default(),
             };
             let edited = edit(&mut editing);

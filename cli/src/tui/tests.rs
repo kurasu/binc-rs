@@ -740,3 +740,99 @@ fn all_commands() {
     }
     assert!(s.screen().contains("First and last"));
 }
+
+/// From a plan to a person in another document, and back (SP17)
+#[test]
+fn following_references() {
+    use binc::source::Reference;
+    let mut s = Setup::new("references");
+    let folder = s.folder.join("files");
+    std::fs::create_dir_all(folder.join("team")).unwrap();
+    let new = |path: &str| {
+        let doc = Repo::new().create();
+        crate::commands::files::set_new_id(&doc).unwrap();
+        doc.save_as(folder.join(path)).unwrap();
+        doc
+    };
+    let (people, plan) = (new("people.binc"), new("team/plan.binc"));
+    let add = |doc: &DocHandle, name: &str| {
+        let added = doc.transact(|tx| {
+            let node = tx.add_node("", NodeId::ROOT_NODE)?;
+            tx.set_name(node, name)?;
+            Ok(node)
+        });
+        added.unwrap()
+    };
+    add(&people, "Donny");
+    let walter = add(&people, "Walter Sobchak");
+    let source = plan.add_source(&people, "People").unwrap();
+    let task = add(&plan, "Book a room");
+    let other = add(&plan, "Pay");
+    plan.transact(|tx| {
+        tx.set_attribute(task, "after", Reference::here(other))?;
+        tx.set_attribute(task, "who", Reference::to(source, walter, "Walter"))
+    })
+    .unwrap();
+    people.save().unwrap();
+    plan.save().unwrap();
+    drop((people, plan));
+
+    s.app.start(Place::Local(folder.join("team/plan.binc")));
+    s.wait_for("Book a room");
+    s.wait_for("source 1  People");
+    s.press(KeyCode::Down);
+    let screen = s.screen();
+    assert!(screen.contains("Pay (#2)"), "{screen}");
+    assert!(screen.contains("Walter (People#2)"), "{screen}");
+    // In the same document
+    s.press(KeyCode::Tab);
+    s.press(KeyCode::Enter);
+    assert!(s.screen().contains(" Pay ─"), "{}", s.screen());
+
+    // The other one isn't below the folder of this one, so it is only opened after a yes
+    s.press(KeyCode::Up);
+    s.press(KeyCode::Tab);
+    s.press(KeyCode::Down);
+    s.press(KeyCode::Char('f'));
+    s.wait_for("Another document");
+    s.press(KeyCode::Esc);
+    assert!(!s.screen().contains("Another document"));
+    s.press(KeyCode::Enter);
+    s.press(KeyCode::Enter);
+    s.wait_for("files › people.binc");
+    s.wait_for(" Walter Sobchak ─");
+    // Back to the same node
+    s.press(KeyCode::Esc);
+    s.wait_for("team › plan.binc");
+    s.wait_for(" Book a room ─");
+
+    // A new value, whose node is found in the other document
+    s.press(KeyCode::Tab);
+    s.press(KeyCode::Down);
+    s.press(KeyCode::Char('e'));
+    s.wait_for("People#2");
+    s.press(KeyCode::Backspace);
+    s.type_text("/Donny");
+    s.press(KeyCode::Enter);
+    s.wait_for("Donny (People#1)");
+    s.press(KeyCode::Char('e'));
+    s.type_text("2");
+    s.press(KeyCode::Enter);
+    s.wait_for("there is no node 12");
+    // One in this document
+    s.press(KeyCode::Char('a'));
+    s.type_text("next:reference=/Pay");
+    s.press(KeyCode::Enter);
+    s.wait_for("next   Pay (#2)");
+
+    // Without the file, one stays where one was
+    std::fs::remove_file(folder.join("people.binc")).unwrap();
+    s.press(KeyCode::Up);
+    s.press(KeyCode::Enter);
+    s.wait_for("Not saved");
+    s.press(KeyCode::Char('s'));
+    s.wait_for("No such file");
+    s.wait_for(" Book a room ─");
+    s.press(KeyCode::Esc);
+    s.wait_until(|app| app.document.is_none());
+}

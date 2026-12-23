@@ -8,6 +8,7 @@ use crate::node_store::NodeStore;
 use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
+use crate::source::{Reference, Source};
 use crate::time::{Time, TimeKind};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
@@ -37,9 +38,8 @@ impl OperationIds {
     pub const ADD_TAG: u64 = 0x18;
     pub const REMOVE_TAG: u64 = 0x19;
 
-    pub const ADD_SOURCE: u64 = 0x21;
-    pub const UPDATE_SOURCE: u64 = 0x22;
-    pub const REMOVE_SOURCE: u64 = 0x23;
+    /// SP17
+    pub const SET_SOURCE: u64 = 0x21;
 
     pub const SET_UUID: u64 = 0x42;
     pub const SET_UINT8: u64 = 0x43;
@@ -65,6 +65,9 @@ impl OperationIds {
 
     // SP16
     pub const SET_TIME: u64 = 85;
+
+    // SP17
+    pub const SET_REFERENCE: u64 = 86;
 
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
@@ -192,6 +195,9 @@ pub enum Operation {
 
     /// Defines a user-readable name for a tag id
     DefineTagName { id: usize, name: String },
+
+    /// Add another document that this one uses, or change its name and address (SP17)
+    SetSource { id: usize, source: Source },
 
     /// Remove an attribute from a node, if it has it (SP2)
     RemoveAttribute { node: NodeId, attribute: usize },
@@ -388,6 +394,7 @@ impl Operation {
                 nodes.define_name(IdKind::Attribute, *id, name)?;
             }
             Operation::DefineTagName { id, name } => nodes.define_name(IdKind::Tag, *id, name)?,
+            Operation::SetSource { id, source } => nodes.set_source(*id, source)?,
             Operation::RemoveAttribute { node, attribute } => {
                 nodes.check_id(*attribute)?;
                 nodes.node_mut(*node)?.attributes.remove(*attribute);
@@ -406,6 +413,9 @@ impl Operation {
                 value,
             } => {
                 nodes.check_id(*attribute)?;
+                if let AttributeValue::Reference(reference) = value {
+                    nodes.check_reference(reference)?;
+                }
                 nodes
                     .node_mut(*node)?
                     .set_attribute(*attribute, value.clone());
@@ -521,6 +531,19 @@ impl Operation {
             | Operation::ResolveComment { id, .. }
             | Operation::RemoveComment { id, .. } => f(IdKind::Comment, false, &mut id.id),
             Operation::SetAttribute {
+                node,
+                attribute,
+                value: AttributeValue::Reference(reference),
+            } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Attribute, false, attribute);
+                // A node of a source has an id from there
+                match &mut reference.source {
+                    Some(source) => f(IdKind::Source, false, source),
+                    None => f(IdKind::Node, false, &mut reference.node.id),
+                }
+            }
+            Operation::SetAttribute {
                 node, attribute, ..
             }
             | Operation::SetArray {
@@ -546,6 +569,7 @@ impl Operation {
             Operation::DefineTypeName { id, .. } => f(IdKind::Type, true, id),
             Operation::DefineAttributeName { id, .. } => f(IdKind::Attribute, true, id),
             Operation::DefineTagName { id, .. } => f(IdKind::Tag, true, id),
+            Operation::SetSource { id, .. } => f(IdKind::Source, true, id),
             Operation::Transaction { .. }
             | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. }
@@ -955,6 +979,21 @@ impl Operation {
                     value: AttributeValue::Time(time),
                 })
             }
+            OperationIds::SET_REFERENCE => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let source = r.read_length()?;
+                let reference = Reference {
+                    source: (source != 0).then_some(source),
+                    node: r.read_id()?,
+                    name: r.read_string()?,
+                };
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value: AttributeValue::Reference(reference),
+                })
+            }
             OperationIds::SET_ARRAY => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
@@ -1033,6 +1072,14 @@ impl Operation {
                 let name = r.read_string()?;
                 Ok(Operation::DefineTagName { id, name })
             }
+            OperationIds::SET_SOURCE => Ok(Operation::SetSource {
+                id: r.read_length()?,
+                source: Source {
+                    document: r.read_uuid()?,
+                    name: r.read_string()?,
+                    address: r.read_string()?,
+                },
+            }),
             OperationIds::ADD_COMMENT => {
                 let id = read_comment_id(r)?;
                 let node = r.read_id()?;
@@ -1185,6 +1232,12 @@ impl Operation {
                 w.write_length(*id)?;
                 w.write_string(name)
             }
+            Operation::SetSource { id, source } => {
+                w.write_length(*id)?;
+                w.write_uuid(&source.document)?;
+                w.write_string(&source.name)?;
+                w.write_string(&source.address)
+            }
             Operation::RemoveAttribute { node, attribute } => {
                 w.write_id(node)?;
                 w.write_length(*attribute)
@@ -1230,6 +1283,11 @@ impl Operation {
                         w.write_varint(time.kind().number())?;
                         w.write_i64(time.value())?;
                         w.write_string(time.zone())
+                    }
+                    AttributeValue::Reference(reference) => {
+                        w.write_length(reference.source.unwrap_or(0))?;
+                        w.write_id(&reference.node)?;
+                        w.write_string(&reference.name)
                     }
                 }
             }
@@ -1295,6 +1353,7 @@ impl Operation {
                 OperationIds::DEFINE_ATTRIBUTE_NAME
             }
             Operation::DefineTagName { id: _, name: _ } => OperationIds::DEFINE_TAG_NAME,
+            Operation::SetSource { .. } => OperationIds::SET_SOURCE,
             Operation::RemoveAttribute { .. } => OperationIds::REMOVE_ATTRIBUTE,
             Operation::SetTag { node: _, tag: _ } => OperationIds::ADD_TAG,
             Operation::RemoveTag { node: _, tag: _ } => OperationIds::REMOVE_TAG,
@@ -1322,6 +1381,7 @@ impl Operation {
                 AttributeValue::Image(_) => OperationIds::SET_IMAGE,
                 AttributeValue::Array(_) => OperationIds::SET_ARRAY,
                 AttributeValue::Time(_) => OperationIds::SET_TIME,
+                AttributeValue::Reference(_) => OperationIds::SET_REFERENCE,
             },
             Operation::SetArray { .. } => OperationIds::SET_ARRAY,
             Operation::UpdateArray { .. } => OperationIds::UPDATE_ARRAY,
@@ -1393,6 +1453,11 @@ impl Operation {
                 Operation::DefineTagName { id: id2, .. },
             ) => id1 == id2,
 
+            // SetSource: last name and address win for the same source
+            (Operation::SetSource { id: id1, .. }, Operation::SetSource { id: id2, .. }) => {
+                id1 == id2
+            }
+
             // SetCommentText: last text wins for the same comment
             (
                 Operation::SetCommentText { id: id1, .. },
@@ -1446,6 +1511,13 @@ impl Display for Operation {
                 write!(f, "SetAttributeName({}, {})", id, name)
             }
             Operation::DefineTagName { id, name } => write!(f, "SetTagName({}, '{}')", id, name),
+            Operation::SetSource { id, source } => {
+                write!(
+                    f,
+                    "SetSource({id}, '{}' at '{}')",
+                    source.name, source.address
+                )
+            }
             Operation::RemoveAttribute { node, attribute } => {
                 write!(f, "RemoveAttribute({}, {})", node, attribute)
             }

@@ -5,13 +5,15 @@ use super::edit::Editing;
 use crate::address::Address;
 use crate::json::{self, Contents, parse_value};
 use crate::output::{Failure, Result};
+use crate::references::{ReferenceLine, SourceLine, reference_line};
 use binc::comments::CommentId;
 use binc::document::Document;
 use binc::node_id::NodeId;
+use binc_repo::{DocHandle, View};
 use binc_view::xml::add_xml;
 use clap::ValueEnum;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -62,7 +64,44 @@ struct Import<'a, 'b, 'c> {
     target: NodeId,
     nodes: HashMap<usize, NodeId>,
     comments: HashMap<usize, CommentId>,
+    /// Those can be to nodes on later lines
+    references: Vec<(NodeId, String, ReferenceLine)>,
     is_first: bool,
+}
+
+/// Where the references of an export lead, for a document that is somewhere else
+struct Origin<'a> {
+    doc: &'a DocHandle,
+    view: &'a View,
+    top: NodeId,
+    /// The document itself, for references to what isn't in the export
+    own: Option<Value>,
+}
+
+impl Origin<'_> {
+    fn complete(&self, attribute: &mut Value) {
+        if attribute["type"] != "reference" {
+            return;
+        }
+        let id = |value: &Value| value.as_u64().and_then(|id| usize::try_from(id).ok());
+        if let Some(source) = attribute.get_mut("source") {
+            // A relative address would mean something else there
+            let place = id(&source["id"]).and_then(|id| self.doc.source_place(id).ok());
+            if let Some(place) = place {
+                source["address"] = place.target.to_string().into();
+            }
+            return;
+        }
+        let nodes = self.view.nodes();
+        let node = id(&attribute["node"]).and_then(|id| nodes.get(NodeId::new(id)));
+        if let Some(node) = node.filter(|n| !nodes.is_in_subtree(n.id, self.top))
+            && let Some(own) = &self.own
+        {
+            attribute["source"] = own.clone();
+            attribute["name"] = node.get_name().unwrap_or_default().into();
+            attribute["value"] = Value::Null;
+        }
+    }
 }
 
 impl Import<'_, '_, '_> {
@@ -104,6 +143,11 @@ impl Import<'_, '_, '_> {
             if is_root && name == Document::ID_ATTRIBUTE {
                 continue;
             }
+            if let Some(line) = reference_line(value, None) {
+                let line = line.map_err(|e| e.at(name))?;
+                self.references.push((id, name.clone(), line));
+                continue;
+            }
             let value = parse_value(value, None);
             let value = value.map_err(|e| Failure::usage(format!("{name}: {e}")))?;
             self.editing.set_value(id, name, value)?;
@@ -118,6 +162,45 @@ impl Import<'_, '_, '_> {
             self.editing.added.nodes.push((id, None));
         }
         Ok(())
+    }
+
+    /// Once all nodes are there. Returns how many lead nowhere.
+    fn add_references(&mut self) -> Result<usize> {
+        let mut lost = 0;
+        for (id, name, line) in std::mem::take(&mut self.references) {
+            let line = match line {
+                // Ids are those of the export
+                ReferenceLine::Whole {
+                    source: None,
+                    node,
+                    name,
+                } => match self.nodes.get(&node) {
+                    Some(node) => ReferenceLine::Whole {
+                        source: None,
+                        node: node.index(),
+                        name,
+                    },
+                    None => {
+                        lost += 1;
+                        continue;
+                    }
+                },
+                // Not one of an address, which could mean anything here
+                ReferenceLine::Whole {
+                    source: Some(SourceLine::Id(_)),
+                    ..
+                }
+                | ReferenceLine::Text(_) => {
+                    let text =
+                        "a reference in an import needs the node, and the source with its document";
+                    return Err(Failure::usage(text).at(name));
+                }
+                line => line,
+            };
+            let value = self.editing.reference(line)?;
+            self.editing.set_value(id, &name, value)?;
+        }
+        Ok(lost)
     }
 
     fn add_comment(&mut self, node: NodeId, comment: &CommentLine) -> Result<()> {
@@ -144,9 +227,23 @@ impl Import<'_, '_, '_> {
 impl Context {
     /// Everything about a node and what is below it
     pub fn export(&self, address: &str, version: Option<&str>) -> Result<()> {
-        let (view, top) = self.view(address, version)?;
+        let (doc, view, top) = self.view_with_document(address, version)?;
+        let place = doc.location().target().map(|t| t.to_string());
+        let name = view.get(NodeId::ROOT_NODE).and_then(|n| n.get_name());
+        let own = view.id().map(
+            |id| json!({"document": id.to_string(), "name": name.unwrap_or_default(), "address": place}),
+        );
+        let origin = Origin {
+            doc: &doc,
+            view: &view,
+            top,
+            own,
+        };
         self.each_node(&view, top, |node, _| {
-            let json = json::node(&view, node, Contents::All)?;
+            let mut json = json::node(&view, node, Contents::All)?;
+            if let Some(Value::Object(attributes)) = json.get_mut("attributes") {
+                attributes.values_mut().for_each(|a| origin.complete(a));
+            }
             self.out.json(json.into())?;
             Ok(true)
         })
@@ -184,6 +281,7 @@ impl Context {
             }
         }
         let address = Address::parse(address)?;
+        let mut lost = 0;
         let (doc, added) = self.change(&address.document, message, |editing| {
             let target = address.find(editing.tx.nodes())?;
             if format == Format::Xml {
@@ -195,14 +293,20 @@ impl Context {
                 target,
                 nodes: HashMap::new(),
                 comments: HashMap::new(),
+                references: vec![],
                 is_first: true,
             };
             for (i, line) in lines.into_iter().enumerate() {
                 let result = import.add(line);
                 result.map_err(|e| e.at(format!("{source}, node {}", i + 1)))?;
             }
+            lost = import.add_references().map_err(|e| e.at(source))?;
             Ok(())
         })?;
+        if lost > 0 {
+            let text = "Warning: references to nodes that are not in the import were left out";
+            self.out.note(&format!("{text}: {lost}"));
+        }
         self.print_added(&doc, added)
     }
 }

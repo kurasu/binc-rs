@@ -16,6 +16,7 @@ use binc::node_id::NodeId;
 use binc::node_store::{FIRST_ALIAS, Node, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::replica::Replica;
+use binc::source::Reference;
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -313,6 +314,7 @@ fn view(nodes: &NodeStore) -> String {
             .map(|a| {
                 let value = match &a.value {
                     AttributeValue::Array(array) => check_rows(array),
+                    AttributeValue::Reference(reference) => show_reference(nodes, reference),
                     value => format!("{value:?}"),
                 };
                 (nodes.attribute_names.get(a.key), value)
@@ -333,8 +335,72 @@ fn view(nodes: &NodeStore) -> String {
         }
     }
     let mut out = String::new();
+    let sources: BTreeMap<_, _> = nodes.sources().map(|(_, s)| (s.document, s)).collect();
+    writeln!(out, "{sources:?}").unwrap();
     add(nodes, nodes.root(), 0, &mut out);
     out
+}
+
+/// The node may be gone, which is not the same as one that never existed
+fn show_reference(nodes: &NodeStore, reference: &Reference) -> String {
+    let name = &reference.name;
+    match reference.source {
+        Some(source) => {
+            let source = nodes.source(source).expect("sources are never removed");
+            format!("{name}: {} in {}", reference.node, source.document)
+        }
+        None => match nodes.get(reference.node) {
+            Some(node) => format!("{name}: {:?} {:?}", node.name, node.children.len()),
+            None => format!("{name}: gone"),
+        },
+    }
+}
+
+fn edit_reference(
+    tx: &mut Transaction,
+    random: &mut Random,
+    client: usize,
+    node: NodeId,
+    other: NodeId,
+) -> Result<(), Error> {
+    let name = format!("{client}/{}", random.below(1000));
+    // There are few, so that several people add the same one
+    let document = Uuid::from_u128(random.below(4) as u128);
+    match random.below(10) {
+        0..=3 => tx.set_attribute(
+            node,
+            "ref",
+            Reference {
+                source: None,
+                node: other,
+                name,
+            },
+        ),
+        4..=6 => {
+            let source = tx.add_source(document, &name, "a.binc")?;
+            let target = NodeId::new(random.below(5));
+            tx.set_attribute(node, "ref", Reference::to(source, target, &name))
+        }
+        7 => {
+            let source = tx.add_source(document, &name, "a.binc")?;
+            tx.set_source(source, &name, "b.binc")
+        }
+        // The node is gone again before anyone else knows it
+        8 => {
+            let new = tx.add_node("", node)?;
+            tx.remove_node(new)?;
+            tx.set_attribute(
+                node,
+                "ref",
+                Reference {
+                    source: None,
+                    node: new,
+                    name,
+                },
+            )
+        }
+        _ => tx.remove_attribute(node, "ref"),
+    }
 }
 
 /// Each row of an array has a number, by which they are sorted, and either 0 or the same number again. An edit with
@@ -412,6 +478,15 @@ fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
             );
         }
     }
+    for (id, source) in before.sources() {
+        if after.source(id) != Some(source) {
+            let name = &source.name;
+            assert!(
+                is_own(name),
+                "client {client} at {now} undoes source {name}"
+            );
+        }
+    }
     for node in before.nodes() {
         let new = after.get(node.id);
         if let Some(name) = &node.name
@@ -469,8 +544,9 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
-    match random.below(28) {
-        24.. => {
+    match random.below(32) {
+        28.. => edit_reference(tx, random, client, node, other),
+        24..=27 => {
             // Mostly on the same one, so that several people answer
             let node = if random.chance(60) { nodes[0] } else { node };
             edit_comment(tx, random, client, node)

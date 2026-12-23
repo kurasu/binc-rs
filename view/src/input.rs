@@ -5,9 +5,9 @@ use binc::time::Time;
 use std::fmt::Display;
 use std::str::FromStr;
 
-/// The types that can be typed. An image and a binary are the path of a file.
-pub const TYPES: &str =
-    "string, bool, uuid, time, u8, u16, u32, u64, i8, i16, i24, i32, i64, f32, f64, image, binary";
+/// The types that can be typed. An image and a binary are the path of a file, and a reference is a node.
+pub const TYPES: &str = "string, bool, uuid, time, reference, u8, u16, u32, u64, i8, i16, i24, i32, i64, f32, f64, \
+                         image, binary";
 
 /// What a text means
 #[derive(Debug, Clone)]
@@ -17,6 +17,8 @@ pub enum Typed {
     Image(String),
     /// The path of a file with any contents
     Binary(String),
+    /// A node, which has to be found, see `references`
+    Reference(String),
 }
 
 /// An attribute with a value. Without a type, it gets the one of `known`, which is the value that the same attribute has
@@ -54,7 +56,9 @@ pub fn parse_like(text: &str, old: &AttributeValue) -> Result<AttributeValue, St
         (AttributeValue::String(_), _) => Ok(text.into()),
         (_, Some(type_name)) => match parse_as(type_name, text.trim())? {
             Typed::Value(value) => Ok(value),
-            Typed::Image(_) | Typed::Binary(_) => Err("This can't be typed".to_string()),
+            Typed::Image(_) | Typed::Binary(_) | Typed::Reference(_) => {
+                Err("This can't be typed".to_string())
+            }
         },
         (_, None) => Err("An array can't be typed".to_string()),
     }
@@ -71,6 +75,7 @@ pub fn type_of(value: &AttributeValue) -> Option<&'static str> {
         AttributeValue::Bool(_) => "bool",
         AttributeValue::Uuid(_) => "uuid",
         AttributeValue::Time(_) => "time",
+        AttributeValue::Reference(_) => "reference",
         AttributeValue::U8(_) => "u8",
         AttributeValue::U16(_) => "u16",
         // Those with 24 bits are only read (SP9)
@@ -125,6 +130,7 @@ pub fn parse_as(type_name: &str, text: &str) -> Result<Typed, String> {
         "f64" => number::<f64>(text, "a number"),
         "image" => Ok(Typed::Image(text.to_string())),
         "binary" => Ok(Typed::Binary(text.to_string())),
+        "reference" => Ok(Typed::Reference(text.to_string())),
         _ => Err(format!("The types are {TYPES}")),
     }
 }
@@ -235,7 +241,7 @@ mod tests {
         assert!(text("a", vec![1u8].into()).is_err());
         for type_name in TYPES
             .split(", ")
-            .filter(|t| !matches!(*t, "image" | "binary"))
+            .filter(|t| !matches!(*t, "image" | "binary" | "reference"))
         {
             let sample = [
                 "true",

@@ -1,8 +1,13 @@
 use crate::events::{Event, Subscribers};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::file::ReadFile;
 use crate::file::{OpenFile, canonical, read};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::lists::Lists;
 use crate::remote::{self, Remote, ServerStatus};
+use crate::sources::Permissions;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::sources::files::Readers;
 use crate::timeline::{LogEntry, Timeline, log, snapshots};
 use crate::tokens::{Access, Tokens};
 use crate::view::Source;
@@ -33,12 +38,17 @@ pub struct Repo {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     storage: Option<PathBuf>,
     access: Access,
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
     remotes: HashMap<String, Weak<Remote>>,
+    permissions: Permissions,
+    permissions_folder: Option<PathBuf>,
+    /// Files that are only read, because they are sources (SP17)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) readers: Readers,
     /// Connections for lists, by server
     #[cfg(not(target_arch = "wasm32"))]
     lists: HashMap<String, Lists>,
@@ -58,18 +68,21 @@ pub struct DocHandle {
 }
 
 #[derive(Clone)]
-enum Inner {
+pub(crate) enum Inner {
     Local(Arc<Mutex<State>>),
     Remote(Arc<Remote>),
 }
 
 /// A document that is not on a server
-struct State {
-    document: Arc<Document>,
+pub(crate) struct State {
+    pub(crate) document: Arc<Document>,
     file: Option<OpenFile>,
+    /// Then nothing can be edited
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reader: Option<ReadFile>,
     notice: Option<Notice>,
     is_changed: bool,
-    subscribers: Subscribers,
+    pub(crate) subscribers: Subscribers,
 }
 
 /// Where a document is stored
@@ -122,7 +135,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn parse_url(url: &str) -> Result<DocumentUrl, Error> {
+pub(crate) fn parse_url(url: &str) -> Result<DocumentUrl, Error> {
     let url = DocumentUrl::parse(url).map_err(|e| Error::Address(e.to_string()))?;
     if cfg!(target_arch = "wasm32") && url.websocket_url().is_none() {
         return Err(Error::Address(
@@ -142,7 +155,19 @@ impl Repo {
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn with_storage(self, folder: impl Into<PathBuf>) -> Repo {
-        lock(&self.shared).storage = Some(folder.into());
+        let folder = folder.into();
+        lock(&self.shared).storage = Some(folder.clone());
+        self.with_permissions(folder)
+    }
+
+    /// Store there which sources elsewhere may be opened, see `allow_source`. `with_storage` includes this.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_permissions(self, folder: impl Into<PathBuf>) -> Repo {
+        let folder = folder.into();
+        let mut shared = lock(&self.shared);
+        shared.permissions = Permissions::load(&folder);
+        shared.permissions_folder = Some(folder);
+        drop(shared);
         self
     }
 
@@ -184,13 +209,45 @@ impl Repo {
         State {
             document: Arc::new(document),
             file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            reader: None,
             notice: None,
             is_changed: false,
             subscribers: Subscribers::default(),
         }
     }
 
-    fn handle(&self, inner: Inner) -> DocHandle {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reading(&self, file: ReadFile, document: Document) -> State {
+        State {
+            reader: Some(file),
+            ..self.local(document)
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn open_to_read(&self, path: &Path) -> Result<DocHandle, Error> {
+        self.open(path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shared(&self) -> &Arc<Mutex<Shared>> {
+        &self.shared
+    }
+
+    /// The function also gets the folder where they are stored
+    pub(crate) fn use_permissions<R>(
+        &self,
+        f: impl FnOnce(&mut Permissions, Option<&Path>) -> R,
+    ) -> R {
+        let shared = &mut *lock(&self.shared);
+        f(
+            &mut shared.permissions,
+            shared.permissions_folder.as_deref(),
+        )
+    }
+
+    pub(crate) fn handle(&self, inner: Inner) -> DocHandle {
         let repo = self.clone();
         DocHandle { repo, inner }
     }
@@ -366,6 +423,11 @@ fn last(operations: &[Operation], count: usize) -> Vec<Operation> {
 }
 
 impl DocHandle {
+    /// What opened this document
+    pub fn repo(&self) -> &Repo {
+        &self.repo
+    }
+
     /// The document as it is now
     pub fn view(&self) -> View {
         View(match &self.inner {
@@ -590,10 +652,17 @@ impl DocHandle {
 
     pub fn location(&self) -> Location {
         match &self.inner {
-            Inner::Local(state) => match &lock(state).file {
-                Some(file) => Location::File(file.path.clone()),
-                None => Location::Memory,
-            },
+            Inner::Local(state) => {
+                let state = lock(state);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(reader) = &state.reader {
+                    return Location::File(reader.path.clone());
+                }
+                match &state.file {
+                    Some(file) => Location::File(file.path.clone()),
+                    None => Location::Memory,
+                }
+            }
             Inner::Remote(remote) => remote.read(|state| Location::Server {
                 url: remote.url().to_string(),
                 status: state.status(),

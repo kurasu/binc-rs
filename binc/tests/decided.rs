@@ -11,6 +11,7 @@ use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
+use binc::source::{Reference, Source};
 use binc::time::Time;
 
 /// Ids that are read from old files, but are not part of the format
@@ -214,6 +215,38 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             85,
             set(Time::day(2027, 3, 20).unwrap().into()),
             "aa 0c 01 02 03 00 00 00 00 00 00 51 a1 00",
+        ),
+        // The examples in SP17
+        (
+            33,
+            Operation::SetSource {
+                id: 1,
+                source: Source {
+                    document: uuid::Uuid::from_u128(0x818f_28ae_f280_4315_9786_79a2_55ae_4f2e),
+                    name: "People".to_string(),
+                    address: "people.binc".to_string(),
+                },
+            },
+            "de 24 01 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 06 50 65 6f 70 6c 65 0b 70 65 \
+             6f 70 6c 65 2e 62 69 6e 63",
+        ),
+        (
+            86,
+            Operation::SetAttribute {
+                node,
+                attribute: 0,
+                value: Reference::to(1, NodeId::new(2), "Walter Sobchak").into(),
+            },
+            "a9 13 01 00 01 02 0e 57 61 6c 74 65 72 20 53 6f 62 63 68 61 6b",
+        ),
+        (
+            86,
+            Operation::SetAttribute {
+                node,
+                attribute: 0,
+                value: Reference::here(NodeId::new(2)).into(),
+            },
+            "a9 05 01 00 00 02 00",
         ),
         (160, empty, "5f 05 00 00 00 00 00"),
         (162, saved, "5d 04 00 00 00 00"),

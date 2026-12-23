@@ -49,6 +49,10 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
     names("type", &nodes.type_names);
     names("attribute", &nodes.attribute_names);
     names("tag", &nodes.tag_names);
+    for (id, source) in nodes.sources() {
+        let (name, address) = (quote(&source.name), quote(&source.address));
+        let _ = writeln!(out, "source {id} {} {name} {address}", source.document);
+    }
 
     // Not recursive, since the tree can be deeper than the stack
     let mut next = vec![(NodeId::ROOT_NODE, 0)];
@@ -85,6 +89,14 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
                         zone => format!(" {}", quote(zone)),
                     };
                     format!("{} {}{zone}", time.kind().number(), time.value())
+                }
+                AttributeValue::Reference(reference) => {
+                    let name = match reference.name.as_str() {
+                        "" => String::new(),
+                        name => format!(" {}", quote(name)),
+                    };
+                    let source = reference.source.unwrap_or(0);
+                    format!("{source} {}{name}", reference.node)
                 }
                 other => other.to_string(),
             };

@@ -44,7 +44,8 @@ impl Display for InvalidUrl {
 
 impl std::error::Error for InvalidUrl {}
 
-fn decode_path(path: &str) -> Option<String> {
+/// Replace percent-encoded bytes. `None` if there is something wrong with them.
+pub fn decode_path(path: &str) -> Option<String> {
     let mut bytes = vec![];
     let mut rest = path.as_bytes();
     while let Some((first, tail)) = rest.split_first() {
@@ -59,6 +60,20 @@ fn decode_path(path: &str) -> Option<String> {
         }
     }
     String::from_utf8(bytes).ok()
+}
+
+/// Percent-encode everything that is not allowed in the path of an address
+pub fn encode_path(path: &str) -> String {
+    let mut result = String::new();
+    for byte in path.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                result.push(char::from(byte));
+            }
+            _ => result.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    result
 }
 
 impl DocumentUrl {
@@ -133,16 +148,8 @@ impl Display for DocumentUrl {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let scheme = SCHEMES.iter().find(|(_, t)| *t == self.transport);
         let scheme = scheme.map_or("", |(s, _)| s);
-        write!(f, "{scheme}://{}:{}/", self.host, self.port)?;
-        for byte in self.path.bytes() {
-            match byte {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                    write!(f, "{}", char::from(byte))?;
-                }
-                _ => write!(f, "%{byte:02X}")?,
-            }
-        }
-        Ok(())
+        let path = encode_path(&self.path);
+        write!(f, "{scheme}://{}:{}/{path}", self.host, self.port)
     }
 }
 

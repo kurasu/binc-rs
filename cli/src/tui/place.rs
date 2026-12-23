@@ -239,9 +239,14 @@ impl Place {
     }
 }
 
+/// Where that folder is, also if there is none yet
+pub fn storage_path() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("binc").join("documents"))
+}
+
 /// A folder for copies of documents on servers, which only this user can read. `None` if there can't be one.
 pub fn storage() -> Option<PathBuf> {
-    let folder = dirs::data_local_dir()?.join("binc").join("documents");
+    let folder = storage_path()?;
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

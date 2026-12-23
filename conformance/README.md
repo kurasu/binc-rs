@@ -24,6 +24,7 @@ Each case in `vectors/` has up to four files:
 | `extensions` | Fields and operations from later versions, checkpoints, snapshots, the document id, removing attributes, tags, numbers and UUIDs as attributes, comments, and a file after compaction | SP2, SP3, SP4, SP8, SP9, SP11, SP12, SP13, SP14 |
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 | `times` | Times as attributes, and what is invalid there | SP16 |
+| `sources` | Other documents that a document uses, references to nodes, and what is invalid there | SP17 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
 for the valid files in `transactions` and `extensions`, if it skips operations and fields it doesn't know,
@@ -52,7 +53,8 @@ node 0
   two lowercase hexadecimal digits. Everything else is written as it is.
 
 - Names of tags come after those of attributes: `tag 1 "urgent"`. A tag of a node is ` tag 1`.
-- The types of values are `string`, `bool`, `uuid`, `time`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
+- After those come the sources (SP17), ordered by id, with the id of the document, the name and the address: `source 1 818f28ae-f280-4315-9786-79a255ae4f2e "People" "people.binc"`.
+- The types of values are `string`, `bool`, `uuid`, `time`, `reference`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
   written in lowercase, as `01234567-89ab-cdef-0123-456789abcdef`. Integers are decimal. Floats are their bytes in lowercase
   hexadecimal, such as `f32 3fc00000` for 1.5, because languages print them differently.
 - Data is the number of bytes, followed by the bytes in lowercase hexadecimal, if there are any: `binary 3 00ff10`. If there are more than 64,
@@ -61,6 +63,7 @@ node 0
   then all elements: `array u8 2x3 6 010203040506`. The types are those above, and `f16`.
 
 - A time has the number of its kind, its value, and its zone in quotes, if it has one: `time 2 1799690400000 "Europe/Berlin"`.
+- A reference has the id of the source, or 0, the id of the node, and its name in quotes, if it has one: `reference 1 2 "Walter Sobchak"`.
 
 After the nodes, there is a line for each comment (SP14), ordered by id. Those that are removed, or whose node is gone, are in it as well:
 

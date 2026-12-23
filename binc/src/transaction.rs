@@ -11,7 +11,9 @@ use crate::reverse::{
     Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
     is_still_set, reverse,
 };
+use crate::source::Source;
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -142,6 +144,8 @@ impl<'a> Transaction<'a> {
                 let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
                 let content = self.nodes.get(node);
                 let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+                // The ids in a reference may have been confirmed since
+                let from = from.map(|value| self.resolve_value(node, attribute, value));
                 if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
                     return Ok(());
                 }
@@ -242,6 +246,27 @@ impl<'a> Transaction<'a> {
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn resolve_value(
+        &self,
+        node: NodeId,
+        attribute: usize,
+        value: AttributeValue,
+    ) -> AttributeValue {
+        if !matches!(value, AttributeValue::Reference(_)) {
+            return value;
+        }
+        let mut operation = Operation::SetAttribute {
+            node,
+            attribute,
+            value,
+        };
+        self.nodes.resolve_operation(&mut operation);
+        match operation {
+            Operation::SetAttribute { value, .. } => value,
+            _ => unreachable!("it is still the same operation"),
         }
     }
 
@@ -532,6 +557,39 @@ impl<'a> Transaction<'a> {
             id,
             is_removed: true,
         })
+    }
+
+    /// The id of the source that is another document (SP17), which is added if needed. The document is its `binc.id`. The
+    /// address can be relative to that of this document. An existing source stays as it is, see `set_source`.
+    ///
+    /// Then `set_attribute` with a [`Reference`](crate::source::Reference) refers to a node of it.
+    pub fn add_source(&mut self, document: Uuid, name: &str, address: &str) -> Result<usize> {
+        if let Some(id) = self.nodes.find_source(document) {
+            return Ok(id);
+        }
+        let id = self.nodes.next_id(IdKind::Source);
+        let source = Source {
+            document,
+            name: name.to_string(),
+            address: address.to_string(),
+        };
+        self.apply(Operation::SetSource { id, source })?;
+        Ok(id)
+    }
+
+    /// Change the name and the address of a source
+    pub fn set_source(&mut self, id: usize, name: &str, address: &str) -> Result<()> {
+        let source = self.nodes.source(id);
+        let source = source.ok_or(InvalidOperation::SourceNotFound(id))?;
+        if (source.name.as_str(), source.address.as_str()) == (name, address) {
+            return Ok(());
+        }
+        let source = Source {
+            document: source.document,
+            name: name.to_string(),
+            address: address.to_string(),
+        };
+        self.apply(Operation::SetSource { id, source })
     }
 
     /// The id of a type, which is defined if needed. An empty name is the undefined type.

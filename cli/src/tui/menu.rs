@@ -83,6 +83,12 @@ pub const COMMANDS: &[Command] = &[
         "To the values and comments, and back",
         TREES,
     ),
+    key(
+        'f',
+        "f ↵",
+        "Go to the node that the selected reference means",
+        NOW,
+    ),
     key('c', "c", "Write a comment", NOW),
     key(
         'v',

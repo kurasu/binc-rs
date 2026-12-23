@@ -1,10 +1,12 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
-use binc_repo::{DocHandle, Error, Event, Keep, Location, Notice, Repo};
+use binc::source::Reference;
+use binc_repo::{DocHandle, Error, Event, Keep, Location, Notice, Repo, SourceHandle};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
@@ -455,4 +457,160 @@ fn compact() {
     doc.save().unwrap();
     assert!(std::fs::read(&path).unwrap().starts_with(&bytes));
     assert_eq!(stored_names(), ["second", "third"]);
+}
+
+/// Give the document an id, so that others can refer to it
+fn set_id(doc: &DocHandle) {
+    let id = Document::default().get_or_assign_id().unwrap().to_string();
+    doc.transact(|tx| tx.set_string(ROOT, Document::ID_ATTRIBUTE, &id))
+        .unwrap();
+}
+
+fn source_names(source: &SourceHandle) -> Vec<String> {
+    let view = source.view().unwrap();
+    let children = view.root().children.iter();
+    let names = children.map(|id| view.get(*id).unwrap().get_name().unwrap_or_default());
+    names.map(str::to_string).collect()
+}
+
+fn wait_for(what: &str, is_done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_source_is_read_while_others_edit_it() {
+    let folder = Folder::new();
+    fs::create_dir(folder.file("team")).unwrap();
+    let people_path = folder.file("team/all people.binc");
+    let people = Repo::new().create();
+    let walter = add(&people, "Walter");
+    people.save_as(&people_path).unwrap();
+
+    let repo = Repo::new();
+    let plan = repo.create();
+    assert!(matches!(
+        plan.add_source(&people, "People"),
+        Err(Error::NoId)
+    ));
+    set_id(&people);
+    people.save().unwrap();
+    // The plan isn't anywhere yet
+    assert!(matches!(
+        plan.add_source(&people, "People"),
+        Err(Error::Address(_))
+    ));
+    let plan_path = folder.file("plan.binc");
+    plan.save_as(&plan_path).unwrap();
+    let id = plan.add_source(&people, "People").unwrap();
+    let view = plan.view();
+    let source = view.nodes().source(id).unwrap();
+    assert_eq!(source.address, "team/all%20people.binc");
+    plan.transact(|tx| tx.set_attribute(ROOT, "who", Reference::to(id, walter, "Walter")))
+        .unwrap();
+    plan.save().unwrap();
+
+    let source = plan.open_source(id).unwrap();
+    let again = plan.open_source(id).unwrap();
+    assert_eq!(source_names(&source), ["Walter"]);
+    let events = source.subscribe();
+
+    // The other program can still save. This adds to the file.
+    add(&people, "Donny");
+    people.save().unwrap();
+    wait_for("Donny is there", || source_names(&source).len() == 2);
+    assert_eq!(source_names(&again), ["Walter", "Donny"]);
+    assert_eq!(events.try_iter().collect::<Vec<_>>(), [Event::Changed]);
+    // This replaces it
+    people.compact(Keep::Nothing).unwrap().unwrap();
+    people
+        .transact(|tx| tx.set_name(walter, "Walter Sobchak"))
+        .unwrap();
+    people.save().unwrap();
+    wait_for("the new name is there", || {
+        source_names(&source)[0] == "Walter Sobchak"
+    });
+
+    // Half of a change, and later the rest
+    drop(people);
+    let old = fs::read(&people_path).unwrap();
+    let people = Repo::new().open(&people_path).unwrap();
+    add(&people, "Maude");
+    let new = people.to_bytes().unwrap();
+    drop(people);
+    let half = old.len() + (new.len() - old.len()) / 2;
+    fs::write(&people_path, &new[..half]).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(source_names(&source).len(), 2);
+    fs::write(&people_path, &new).unwrap();
+    wait_for("Maude is there", || source_names(&source).len() == 3);
+
+    // What was there stays when the file is gone
+    fs::remove_file(&people_path).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(source_names(&source).len(), 3);
+    // Another document at the same place
+    let other = Repo::new().create();
+    set_id(&other);
+    other.save_as(&people_path).unwrap();
+    wait_for("the other one is noticed", || {
+        matches!(source.view(), Err(Error::OtherDocument))
+    });
+}
+
+#[test]
+fn sources_elsewhere_need_permission() {
+    let folder = Folder::new();
+    let storage = folder.file("storage");
+    fs::create_dir(folder.file("a")).unwrap();
+    fs::create_dir(folder.file("b")).unwrap();
+    let people = Repo::new().create();
+    set_id(&people);
+    people.save_as(folder.file("b/people.binc")).unwrap();
+    let plan = Repo::new().create();
+    plan.save_as(folder.file("a/plan.binc")).unwrap();
+    let id = plan.add_source(&people, "People").unwrap();
+    plan.save().unwrap();
+    let view = plan.view();
+    assert_eq!(view.nodes().source(id).unwrap().address, "../b/people.binc");
+    drop((plan, people));
+
+    let open = |repo: &Repo| {
+        let plan = repo.open(folder.file("a/plan.binc")).unwrap();
+        plan.open_source(id).map(|source| source.view().unwrap())
+    };
+    let refused = |result: Result<_, Error>| match result {
+        Err(Error::SourceElsewhere {
+            address,
+            was_refused,
+        }) => (address, was_refused),
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("it was opened"),
+    };
+    let repo = Repo::new().with_storage(&storage);
+    let (address, was_refused) = refused(open(&repo));
+    assert!(address.ends_with("people.binc") && !was_refused);
+    repo.allow_source(&address, false).unwrap();
+    assert!(refused(open(&repo)).1);
+    // Another program knows the answers
+    let repo = Repo::new().with_storage(&storage);
+    assert!(refused(open(&repo)).1);
+    repo.allow_source(&address, true).unwrap();
+    assert!(open(&repo).is_ok());
+    assert!(open(&Repo::new().with_storage(&storage)).is_ok());
+    assert!(!refused(open(&Repo::new())).1);
+
+    // A link in the same folder can lead elsewhere
+    #[cfg(unix)]
+    {
+        let link = folder.file("a/link.binc");
+        std::os::unix::fs::symlink(folder.file("b/people.binc"), link).unwrap();
+        let plan = Repo::new().open(folder.file("a/plan.binc")).unwrap();
+        plan.transact(|tx| tx.set_source(id, "People", "link.binc"))
+            .unwrap();
+        assert!(plan.source_place(id).unwrap().is_elsewhere);
+    }
 }

@@ -18,12 +18,12 @@ ratatui-textarea = "0.9"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1.18.1", features = ["serde"] }
 whoami = "1.3"
 
 [dev-dependencies]
 binc-server = { path = "../server" }
 fake-provider = { path = "../fake-provider" }
-uuid = "1.18.1"
 reqwest = { version = "0.12.24", default-features = false, features = ["blocking"] }
 
 [[bin]]

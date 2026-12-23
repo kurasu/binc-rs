@@ -22,7 +22,7 @@ pub fn typed_path(text: &str) -> PathBuf {
     }
 }
 
-/// A value from a text, or from the file that it names
+/// A value from a text, or from the file that it names. References need the document, see `references`
 pub fn read_value(typed: Typed) -> Result<AttributeValue, String> {
     let read = |path: &str| {
         let path = typed_path(path);
@@ -36,5 +36,6 @@ pub fn read_value(typed: Typed) -> Result<AttributeValue, String> {
             let error = "The file is not a PNG, JPEG, GIF or WebP image";
             Ok(image.ok_or(error)?.into())
         }
+        Typed::Reference(_) => Err("a reference can't be used here".to_string()),
     }
 }

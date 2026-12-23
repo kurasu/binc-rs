@@ -1,0 +1,7 @@
+# The id of a source is an alias (SP5) (SP17)
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+de 24 01 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 06 50 65 6f 70 6c 65 0b 70 65 6f 70 6c 65 2e 62 69 6e 63  # source 1: "People" at people.binc
+de 17 fe 80 00 00 00 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 00  # not valid
+f9 03 00 01 78  # name node 0 "x"

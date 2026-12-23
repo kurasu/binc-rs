@@ -13,6 +13,7 @@ use binc::node_id::NodeId;
 use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
+use binc::source::{Reference, Source};
 use binc::summary::Summary;
 use binc::time::{Time, TimeKind};
 use proptest::collection::vec;
@@ -56,7 +57,36 @@ fn attribute_value() -> impl Strategy<Value = AttributeValue> {
         }),
         array().prop_map(AttributeValue::Array),
         time().prop_map(AttributeValue::Time),
+        reference(number(), node_id()).prop_map(AttributeValue::Reference),
     ]
+}
+
+/// Source 0 means that it is in the same document
+fn reference(
+    source: impl Strategy<Value = usize>,
+    node: impl Strategy<Value = NodeId>,
+) -> impl Strategy<Value = Reference> {
+    (source, node, any::<String>()).prop_map(|(source, node, name)| Reference {
+        source: (source != 0).then_some(source),
+        node,
+        name,
+    })
+}
+
+fn set_source(
+    id: impl Strategy<Value = usize>,
+    document: impl Strategy<Value = u128>,
+) -> impl Strategy<Value = Operation> {
+    let text = any::<String>;
+    (id, document, text(), text()).prop_map(|(id, document, name, address)| {
+        let document = uuid::Uuid::from_u128(document);
+        let source = Source {
+            document,
+            name,
+            address,
+        };
+        Operation::SetSource { id, source }
+    })
 }
 
 fn time() -> impl Strategy<Value = Time> {
@@ -200,6 +230,7 @@ fn operation() -> impl Strategy<Value = Operation> {
             }
         }),
         (number(), text()).prop_map(|(id, name)| Operation::DefineTagName { id, name }),
+        set_source(number(), any::<u128>()),
         (node_id(), number())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
@@ -239,6 +270,10 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTypeName { id, name }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineAttributeName { id, name }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTagName { id, name }),
+        2 => set_source(id(), 0..5u128),
+        3 => (node(), id(), reference(id(), node())).prop_map(|(node, attribute, reference)| {
+            Operation::SetAttribute { node, attribute, value: reference.into() }
+        }),
         1 => (node(), id())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
@@ -401,8 +436,11 @@ fn dump(doc: &Document) -> String {
     }
 
     let mut out = format!(
-        "{:?} {:?} {:?}\n",
-        doc.nodes.type_names, doc.nodes.attribute_names, doc.nodes.tag_names
+        "{:?} {:?} {:?} {:?}\n",
+        doc.nodes.type_names,
+        doc.nodes.attribute_names,
+        doc.nodes.tag_names,
+        doc.nodes.sources().collect::<Vec<_>>()
     );
     dump_node(doc, NodeId::ROOT_NODE, 0, &mut out);
     for comment in doc.nodes.comments() {
@@ -411,7 +449,7 @@ fn dump(doc: &Document) -> String {
     out
 }
 
-/// Without what stays after undo: names, and comments that are marked as removed
+/// Without what stays after undo: names and sources, and comments that are marked as removed
 fn state(doc: &Document) -> String {
     let dump = dump(doc);
     let lines = dump
@@ -639,7 +677,8 @@ proptest! {
         };
         // Names stay defined, which makes a difference for the later ones
         let is_name = |o: &Operation| matches!(o, Operation::DefineTypeName { .. }
-            | Operation::DefineAttributeName { .. } | Operation::DefineTagName { .. });
+            | Operation::DefineAttributeName { .. } | Operation::DefineTagName { .. }
+            | Operation::SetSource { .. });
         let mut doc = Document::default();
         let mut other = Document::default();
         let mut kept = vec![];
@@ -941,12 +980,13 @@ fn summaries_of_other_files() {
     // Every other type of value replaces the text
     let array = Array::zeros(ElementType::U8, &[1]).unwrap();
     let image = Image::new(*b"GIF89a").unwrap();
-    let values: [AttributeValue; 5] = [
+    let values: [AttributeValue; 6] = [
         1u8.into(),
         vec![1].into(),
         image.into(),
         array.into(),
         Time::length(1).into(),
+        Reference::here(root).into(),
     ];
     for value in values {
         let kind = format!("{value:?}");

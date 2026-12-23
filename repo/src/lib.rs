@@ -32,6 +32,7 @@ mod handle;
 #[cfg(not(target_arch = "wasm32"))]
 mod lists;
 mod remote;
+mod sources;
 #[cfg(target_arch = "wasm32")]
 mod time;
 mod timeline;
@@ -43,6 +44,7 @@ pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Keep, Location, Removed, Repo};
 pub use remote::ServerStatus;
+pub use sources::{SourceHandle, SourcePlace, SourceTarget, document_id, source_address};
 pub use timeline::{LogEntry, Timeline};
 pub use tokens::{Token, TokenFuture, Tokens};
 pub use view::View;
@@ -79,6 +81,17 @@ pub enum Error {
     Unclear,
     /// Only the server can remove the history of a document that it has
     OnlyServer,
+    /// The user has to allow that this source is opened, because it is on another server, or outside of the folder of the
+    /// document. See `Repo::allow_source`.
+    SourceElsewhere {
+        address: String,
+        /// Then don't ask again
+        was_refused: bool,
+    },
+    /// There is another document at the address of a source
+    OtherDocument,
+    /// The document can't be a source, because nothing tells which one it is
+    NoId,
 }
 
 impl Display for Error {
@@ -103,6 +116,21 @@ impl Display for Error {
             Error::Unclear => write!(
                 f,
                 "nobody can tell whether the server has some changes that were made here"
+            ),
+            Error::SourceElsewhere {
+                address,
+                was_refused,
+            } => match was_refused {
+                true => write!(f, "{address} may not be opened from other documents"),
+                false => write!(
+                    f,
+                    "{address} is somewhere else, so you have to allow opening it"
+                ),
+            },
+            Error::OtherDocument => write!(f, "there is another document at the address now"),
+            Error::NoId => write!(
+                f,
+                "the document has no binc.id, so others can't refer to it"
             ),
             Error::OnlyServer => {
                 write!(f, "only the server can remove the history of this document")

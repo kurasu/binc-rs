@@ -30,6 +30,14 @@ pub enum InvalidOperation {
     CommentZero,
     /// A comment can only answer one that was added before it, and that is on the same node
     CommentParent(CommentId),
+    /// The operation refers to a source that was never added (SP17)
+    SourceNotFound(usize),
+    /// The id 0 means this document
+    SourceZero,
+    /// The source with this id is another document, which can't be changed
+    OtherDocument(usize),
+    /// The source with this id is the same document
+    DuplicateSource(usize),
     /// A transaction can't contain another transaction
     NestedTransaction,
     /// A checkpoint can only be between transactions (SP12)
@@ -72,6 +80,10 @@ impl Display for InvalidOperation {
             CommentParent(id) => {
                 write!(f, "comment {id} is not an earlier comment on the same node")
             }
+            SourceNotFound(id) => write!(f, "source {id} doesn't exist"),
+            SourceZero => write!(f, "0 is not the id of a source"),
+            OtherDocument(id) => write!(f, "source {id} is another document"),
+            DuplicateSource(id) => write!(f, "source {id} is the same document"),
             NestedTransaction => write!(f, "a transaction can't contain another transaction"),
             CheckpointInTransaction => write!(f, "a transaction can't contain a checkpoint"),
             SnapshotInTransaction => write!(f, "a transaction can't contain a snapshot"),

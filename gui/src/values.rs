@@ -1,10 +1,12 @@
 //! Shows the values of attributes, where images and arrays need more than a line of text
 
-use crate::app::Application;
+use crate::app::{Application, GuiAction};
 use crate::files::{self, Picked};
 use binc::attributes::{AttributeValue, Image};
 use binc::node_id::NodeId;
+use binc::node_store::NodeStore;
 use binc_repo::Error;
+use binc_view::references::describe_value;
 use binc_view::values::{Table, is_picture, picture, table};
 use eframe::egui::{
     self, ColorImage, Context, Grid, RichText, TextureHandle, TextureOptions, Ui, Vec2,
@@ -71,16 +73,29 @@ impl Pictures {
     }
 }
 
-/// Show a value in a cell of a table
+/// Show a value in a cell of a table. The nodes are those of its document.
 pub fn show_value(
     ui: &mut Ui,
     pictures: &mut Pictures,
+    nodes: &NodeStore,
     node: NodeId,
     attribute: usize,
     value: &AttributeValue,
+    on_action: &mut impl FnMut(GuiAction),
 ) {
     ui.vertical(|ui| {
-        ui.label(value.to_string());
+        let text = describe_value(nodes, value);
+        match value {
+            AttributeValue::Reference(reference)
+                if reference.source.is_none() && nodes.get(reference.node).is_some() =>
+            {
+                if ui.link(text).clicked() {
+                    let node = reference.node;
+                    on_action(GuiAction::SelectNode { node });
+                }
+            }
+            _ => _ = ui.label(text),
+        }
         match value {
             value if is_picture(value) => pictures.show(ui, node, attribute, value),
             AttributeValue::Array(array) => {
@@ -137,12 +152,16 @@ mod tests {
 
     /// The text that is shown for a value, and the number of pictures
     fn draw(pictures: &mut Pictures, value: &AttributeValue) -> String {
+        draw_in(&NodeStore::default(), pictures, value)
+    }
+
+    fn draw_in(nodes: &NodeStore, pictures: &mut Pictures, value: &AttributeValue) -> String {
         let ctx = Context::default();
         let mut text = String::new();
         for _ in 0..2 {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_value(ui, pictures, NodeId::new(1), 2, value);
+                    show_value(ui, pictures, nodes, NodeId::new(1), 2, value, &mut |_| {});
                 });
             });
             text = output
@@ -199,6 +218,25 @@ mod tests {
         let array = Array::new(&[2, 3], &numbers).unwrap();
         let text = draw(&mut pictures, &array.into());
         assert!(text.ends_with("-3 -2 -1 0 1 2"), "{text}");
+    }
+
+    #[test]
+    fn references() {
+        use binc::source::Reference;
+        let mut app = Application::new();
+        let node = NodeId::new(1);
+        let name = |tx: &mut binc::transaction::Transaction| tx.set_name(node, "Tomato");
+        app.edit_document(|doc| doc.transact(name)).unwrap();
+        let show = |reference: Reference| {
+            draw_in(
+                app.view().nodes(),
+                &mut Pictures::default(),
+                &reference.into(),
+            )
+        };
+        assert_eq!(show(Reference::here(node)), "Tomato (#1)");
+        assert_eq!(show(Reference::here(NodeId::new(9))), "#9");
+        assert_eq!(show(Reference::to(3, node, "Walter")), "Walter (3#1)");
     }
 
     #[test]

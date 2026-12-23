@@ -7,9 +7,10 @@ use crate::output::{Color, Failure, Kind, Result};
 use crate::text::{safe, safe_lines};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
-use binc::node_store::Node;
+use binc::node_store::{Node, NodeStore};
 use binc_repo::{DocHandle, Entry, Timeline, View};
 use binc_view::changes::{self, describe_difference, describe_edits, format_time};
+use binc_view::references::{describe_value, reference_target};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -57,11 +58,11 @@ fn view_at(doc: &DocHandle, version: Option<&str>) -> Result<View> {
 }
 
 /// A value on one line, which is not longer than this
-fn short(value: &AttributeValue) -> String {
+fn short(nodes: &NodeStore, value: &AttributeValue) -> String {
     let text = match value {
         // Without making a copy of all of it
         AttributeValue::String(s) => s.chars().take(LONGEST_VALUE + 1).collect(),
-        value => value.to_string(),
+        value => describe_value(nodes, value),
     };
     match text.char_indices().nth(LONGEST_VALUE) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -71,10 +72,20 @@ fn short(value: &AttributeValue) -> String {
 
 impl Context {
     pub fn view(&self, text: &str, version: Option<&str>) -> Result<(View, NodeId)> {
-        let address = Address::parse(text)?;
-        let view = view_at(&self.open(&address.document)?, version)?;
-        let id = address.find(view.nodes()).map_err(|e| e.at(text))?;
+        let (_, view, id) = self.view_with_document(text, version)?;
         Ok((view, id))
+    }
+
+    pub fn view_with_document(
+        &self,
+        text: &str,
+        version: Option<&str>,
+    ) -> Result<(DocHandle, View, NodeId)> {
+        let address = Address::parse(text)?;
+        let doc = self.open(&address.document)?;
+        let view = view_at(&doc, version)?;
+        let id = address.find(view.nodes()).map_err(|e| e.at(text))?;
+        Ok((doc, view, id))
     }
 
     pub fn list(&self, place: &str, is_long: bool) -> Result<()> {
@@ -152,7 +163,10 @@ impl Context {
         for attribute in node.attributes.iter() {
             let name = view.attribute_name(attribute.key);
             let name = self.out.dim(&format!("{name}="));
-            parts.push(format!("{name}{}", safe(&short(&attribute.value))));
+            parts.push(format!(
+                "{name}{}",
+                safe(&short(view.nodes(), &attribute.value))
+            ));
         }
         parts.push(self.out.dim(&format!("#{}", node.id)));
         format!("{}{}", "  ".repeat(depth), parts.join("  "))
@@ -199,7 +213,7 @@ impl Context {
             let key = view.nodes().attribute_names.get_index(name);
             let value = key.and_then(|key| node.get_attribute(key));
             let missing = || Failure::new(Kind::NotFound, format!("there is no {name}"));
-            return self.print_value(value.ok_or_else(missing)?);
+            return self.print_value(view.nodes(), value.ok_or_else(missing)?);
         }
         if self.out.is_json {
             let mut json = json::node(&view, node, Contents::Sizes)?;
@@ -227,7 +241,7 @@ impl Context {
         let fields = lines.len();
         for attribute in node.attributes.iter() {
             let name = view.attribute_name(attribute.key);
-            lines.push((name, attribute.value.to_string()));
+            lines.push((name, describe_value(view.nodes(), &attribute.value)));
         }
         let width = lines
             .iter()
@@ -258,9 +272,9 @@ impl Context {
     }
 
     /// A value as it is, for other programs
-    fn print_value(&self, value: &AttributeValue) -> Result<()> {
+    fn print_value(&self, nodes: &NodeStore, value: &AttributeValue) -> Result<()> {
         if self.out.is_json {
-            return self.out.json(json::value(value, Contents::All)?);
+            return self.out.json(json::value(nodes, value, Contents::All)?);
         }
         let data = match value {
             AttributeValue::Binary(data) => data,
@@ -269,7 +283,11 @@ impl Context {
                 return Err(Failure::usage("an array can only be printed with --json"));
             }
             value => {
-                let text = value.to_string();
+                let text = match value {
+                    // As it can be written again
+                    AttributeValue::Reference(r) => reference_target(nodes, r),
+                    value => value.to_string(),
+                };
                 return match self.out.is_terminal() {
                     true => self.out.line(safe_lines(&text)),
                     false => self.out.line(text),

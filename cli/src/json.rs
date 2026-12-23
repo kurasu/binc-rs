@@ -7,11 +7,13 @@ use binc::attributes::{AttributeValue, I24Ext, Image, U24Ext};
 use binc::comments::Comment;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
-use binc::node_store::Node;
+use binc::node_store::{Node, NodeStore};
 use binc::operation::Operation;
+use binc::source::Source;
 use binc_repo::{LogEntry, View};
 use binc_view::changes::{describe_difference, describe_edits, describe_operation};
 use binc_view::input::{Typed, parse_as};
+use binc_view::references::reference_target;
 use serde_json::{Map, Number, Value, json};
 
 /// Whether images, binaries and arrays have their contents, or only their size
@@ -41,13 +43,32 @@ fn float(value: f64, text: String) -> Value {
     Number::from_f64(value).map_or(Value::String(text), Value::Number)
 }
 
-/// A value with its type, so that it can be read again as it was
-pub fn value(value: &AttributeValue, contents: Contents) -> Result<Value, String> {
+/// A value with its type, so that it can be read again as it was. The nodes are those of its document.
+pub fn value(
+    nodes: &NodeStore,
+    value: &AttributeValue,
+    contents: Contents,
+) -> Result<Value, String> {
     let (type_name, value): (_, Value) = match value {
         AttributeValue::String(s) => ("string", s.as_str().into()),
         AttributeValue::Bool(b) => ("bool", (*b).into()),
         AttributeValue::Uuid(u) => ("uuid", u.to_string().into()),
         AttributeValue::Time(t) => ("time", t.to_string().into()),
+        AttributeValue::Reference(reference) => {
+            let mut object = json!({
+                "type": "reference",
+                "value": reference_target(nodes, reference),
+                "node": reference.node.index(),
+                "name": reference.name,
+            });
+            if let Some((id, source)) = reference
+                .source
+                .and_then(|id| Some((id, nodes.source(id)?)))
+            {
+                object["source"] = self::source(id, source);
+            }
+            return Ok(object);
+        }
         AttributeValue::U8(n) => ("u8", (*n).into()),
         AttributeValue::U16(n) => ("u16", (*n).into()),
         AttributeValue::U24(n) => ("u24", n.to_u32().into()),
@@ -101,6 +122,16 @@ pub fn value(value: &AttributeValue, contents: Contents) -> Result<Value, String
     Ok(json!({"type": type_name, "value": value}))
 }
 
+/// A document that another one refers to
+pub fn source(id: usize, source: &Source) -> Value {
+    json!({
+        "id": id,
+        "document": source.document.to_string(),
+        "name": source.name,
+        "address": source.address,
+    })
+}
+
 /// A value that somebody wrote: with a type as above, or as an ordinary value of JSON. That gets the type of `known`, or
 /// else the one that it looks like.
 pub fn parse_value(value: &Value, known: Option<&'static str>) -> Result<AttributeValue, String> {
@@ -124,7 +155,7 @@ pub fn parse_value(value: &Value, known: Option<&'static str>) -> Result<Attribu
     if let Value::Object(object) = value {
         return parse_object(object, as_type);
     }
-    if let Some(type_name) = known.filter(|t| !matches!(*t, "image" | "binary")) {
+    if let Some(type_name) = known.filter(|t| !matches!(*t, "image" | "binary" | "reference")) {
         return as_type(type_name, value);
     }
     match value {
@@ -239,7 +270,7 @@ pub fn node(view: &View, node: &Node, contents: Contents) -> Result<Map<String, 
     let mut attributes = Map::new();
     for attribute in node.attributes.iter() {
         let name = view.attribute_name(attribute.key);
-        let json = value(&attribute.value, contents);
+        let json = value(view.nodes(), &attribute.value, contents);
         let json = json.map_err(|e| format!("{name} of node {}: {e}", node.id))?;
         attributes.insert(name, json);
     }
@@ -326,8 +357,8 @@ pub fn difference(
     let mut object = Map::new();
     let mut set = |key: &str, value: Value| object.insert(key.to_string(), value);
     set("node", id.index().into());
-    let of = |value: &Option<AttributeValue>| match value {
-        Some(v) => self::value(v, Contents::Sizes).unwrap_or_default(),
+    let of = |view: &View, value: &Option<AttributeValue>| match value {
+        Some(v) => self::value(view.nodes(), v, Contents::Sizes).unwrap_or_default(),
         None => Value::Null,
     };
     let type_name =
@@ -352,11 +383,15 @@ pub fn difference(
         }
         Difference::Attribute {
             id,
-            old,
+            old: before,
             new: after,
         } => {
             let name = new.attribute_name(*id).into();
-            let fields = vec![("attribute", name), ("old", of(old)), ("new", of(after))];
+            let fields = vec![
+                ("attribute", name),
+                ("old", of(old, before)),
+                ("new", of(new, after)),
+            ];
             ("attribute", fields)
         }
         Difference::Tag { id, is_set } => {
@@ -386,7 +421,7 @@ mod tests {
     use binc::time::{Time, TimeKind};
 
     fn is_same(value: AttributeValue) {
-        let json = self::value(&value, Contents::All).unwrap();
+        let json = self::value(&NodeStore::default(), &value, Contents::All).unwrap();
         let text = json.to_string();
         let again = parse_value(&serde_json::from_str(&text).unwrap(), Some("bool"));
         let again = again.unwrap_or_else(|e| panic!("{text}: {e}"));
@@ -438,7 +473,7 @@ mod tests {
         for _ in 0..200_000 {
             bits = bits.wrapping_mul(0x9E37_79B1).wrapping_add(12345);
             let value = f32::from_bits(bits);
-            let json = self::value(&value.into(), Contents::All).unwrap();
+            let json = self::value(&NodeStore::default(), &value.into(), Contents::All).unwrap();
             let Ok(AttributeValue::F32(again)) = parse_value(&json, None) else {
                 panic!("{json}");
             };

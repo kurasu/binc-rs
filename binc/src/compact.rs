@@ -357,6 +357,11 @@ fn make_state(state: &NodeStore, later: &[Operation]) -> Vec<Operation> {
         name,
     });
 
+    edits.extend(state.sources().map(|(id, source)| {
+        let source = source.clone();
+        Edit::Ready(Operation::SetSource { id, source })
+    }));
+
     // A new node gets the id after the highest one that was ever used (SP5)
     let last = NodeId::new(state.next_node_id - 1);
     if !state.exists(last) {
@@ -447,6 +452,7 @@ fn is_same(a: &NodeStore, b: &NodeStore) -> bool {
     a.type_names == b.type_names
         && a.attribute_names == b.attribute_names
         && a.tag_names == b.tag_names
+        && a.sources == b.sources
         && a.next_node_id == b.next_node_id
         && a.comments.next_id == b.comments.next_id
         && compare(a, b).is_empty()

@@ -1,5 +1,6 @@
 //! Id aliases (SP5): high numbers that a client uses for new things until the server has given them an id.
 
+use crate::attributes::AttributeValue;
 use crate::document::Document;
 use crate::error::{Error, InvalidOperation};
 use crate::journal::Journal;
@@ -9,8 +10,9 @@ use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::Operation;
 use crate::place::{Place, has_place, set_index};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use uuid::Uuid;
 
 /// Each kind of id is counted on its own
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,15 +23,18 @@ pub enum IdKind {
     Tag,
     /// SP14
     Comment,
+    /// SP17
+    Source,
 }
 
 impl IdKind {
-    pub(crate) const COUNT: usize = 5;
+    pub(crate) const COUNT: usize = 6;
 
-    /// The first id for something new. Node 0 is the root, type 0 is the undefined type, and comment 0 is none.
+    /// The first id for something new. Node 0 is the root, type 0 is the undefined type, comment 0 is none, and
+    /// source 0 is the document itself.
     fn first(self) -> usize {
         match self {
-            IdKind::Node | IdKind::Type | IdKind::Comment => 1,
+            IdKind::Node | IdKind::Type | IdKind::Comment | IdKind::Source => 1,
             IdKind::Attribute | IdKind::Tag => 0,
         }
     }
@@ -83,13 +88,13 @@ impl AliasMap {
     }
 
     /// Replace the aliases in an operation. One that is defined by the operation gets an id: the one that
-    /// already has that name, or the next free one.
+    /// already has that name or document, or the next free one.
     fn assign(
         &mut self,
         operation: &mut Operation,
         nodes: &NodeStore,
     ) -> Result<(), InvalidOperation> {
-        let name = defined_name(operation).map(|(_, _, name)| name.to_string());
+        let existing = defined(operation).and_then(|(kind, _, key)| nodes.find(kind, key));
         let mut result = Ok(());
         operation.for_each_id(|kind, is_new, id| {
             let resolved = self.resolve(kind, *id);
@@ -101,7 +106,6 @@ impl AliasMap {
                 }
                 *id = resolved;
             } else if is_new {
-                let existing = name.as_ref().and_then(|n| nodes.names(kind)?.get_index(n));
                 let new = existing.unwrap_or(nodes.next_id(kind));
                 self.insert(kind, *id, new);
                 *id = new;
@@ -110,6 +114,23 @@ impl AliasMap {
             }
         });
         result
+    }
+}
+
+/// What tells that two people have defined the same thing, which then gets one id
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Key<'a> {
+    Name(&'a str),
+    Document(Uuid),
+}
+
+/// The kind, id and key, if the operation defines something that only exists once: a name or a source
+pub(crate) fn defined(operation: &Operation) -> Option<(IdKind, usize, Key<'_>)> {
+    match operation {
+        Operation::SetSource { id, source } => {
+            Some((IdKind::Source, *id, Key::Document(source.document)))
+        }
+        _ => defined_name(operation).map(|(kind, id, name)| (kind, id, Key::Name(name))),
     }
 }
 
@@ -126,7 +147,7 @@ pub(crate) fn defined_name(operation: &Operation) -> Option<(IdKind, usize, &str
 impl NodeStore {
     pub(crate) fn names(&self, kind: IdKind) -> Option<&NameDictionary> {
         match kind {
-            IdKind::Node | IdKind::Comment => None,
+            IdKind::Node | IdKind::Comment | IdKind::Source => None,
             IdKind::Type => Some(&self.type_names),
             IdKind::Attribute => Some(&self.attribute_names),
             IdKind::Tag => Some(&self.tag_names),
@@ -140,16 +161,41 @@ impl NodeStore {
         operation.clone().for_each_id(|kind, is_new, id| {
             // Whether a node or a comment exists is checked when the operation is applied
             let is_name = !matches!(kind, IdKind::Node | IdKind::Comment);
-            if *id >= FIRST_ALIAS && !is_new && is_name && !self.has_name(kind, *id) {
+            if *id >= FIRST_ALIAS && !is_new && is_name && !self.is_defined(kind, *id) {
                 result = Err(InvalidOperation::IdOutOfRange(*id));
             }
         });
+        // A reference is also valid if the node is gone, but the server has to know which one it was
+        if let Operation::SetAttribute {
+            value: AttributeValue::Reference(reference),
+            ..
+        } = operation
+            && reference.source.is_none()
+            && reference.node.index() >= FIRST_ALIAS
+            && !self.exists(reference.node)
+            && let Some(aliases) = &self.aliases
+            && !aliases.removed.contains(&reference.node)
+        {
+            result = Err(InvalidOperation::IdOutOfRange(reference.node.index()));
+        }
         result
     }
 
-    pub(crate) fn has_name(&self, kind: IdKind, id: usize) -> bool {
-        self.names(kind)
-            .is_some_and(|names| names.get(id).is_some())
+    /// Whether there is a name or a source with this id
+    pub(crate) fn is_defined(&self, kind: IdKind, id: usize) -> bool {
+        match (kind, self.names(kind)) {
+            (IdKind::Source, _) => self.sources.contains_key(&id),
+            (_, Some(names)) => names.get(id).is_some(),
+            (_, None) => false,
+        }
+    }
+
+    /// The id of a name or a source
+    pub(crate) fn find(&self, kind: IdKind, key: Key) -> Option<usize> {
+        match key {
+            Key::Name(name) => self.names(kind)?.get_index(name),
+            Key::Document(document) => self.find_source(document),
+        }
     }
 
     /// The id for something new, which is an alias in a `Replica`
@@ -157,8 +203,14 @@ impl NodeStore {
         match (&self.aliases, self.names(kind)) {
             (Some(aliases), _) => aliases.next[kind as usize],
             (None, Some(names)) => names.next_id(kind.first()),
-            (None, None) if kind == IdKind::Comment => self.comments.next_id,
-            (None, None) => self.next_node_id,
+            (None, None) => match kind {
+                IdKind::Comment => self.comments.next_id,
+                IdKind::Source => self
+                    .sources
+                    .last_key_value()
+                    .map_or(kind.first(), |(id, _)| id + 1),
+                _ => self.next_node_id,
+            },
         }
     }
 }
@@ -252,6 +304,8 @@ pub(crate) struct Aliases {
     pub map: AliasMap,
     /// The next alias of each kind
     pub next: [usize; IdKind::COUNT],
+    /// The nodes with an alias that were removed again. The server still knows these aliases.
+    pub removed: BTreeSet<NodeId>,
 }
 
 impl Default for Aliases {
@@ -259,6 +313,7 @@ impl Default for Aliases {
         Aliases {
             map: AliasMap::default(),
             next: [FIRST_ALIAS; IdKind::COUNT],
+            removed: BTreeSet::new(),
         }
     }
 }

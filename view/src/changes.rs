@@ -1,5 +1,6 @@
 //! Changes in words, for the history of a document
 
+use crate::references::describe_value;
 use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
@@ -116,6 +117,11 @@ pub fn describe_operation(view: &View, operation: &Operation) -> String {
         Operation::DefineTypeName { name, .. } => format!("Defined the type {name}"),
         Operation::DefineAttributeName { name, .. } => format!("Defined the attribute {name}"),
         Operation::DefineTagName { name, .. } => format!("Defined the tag {name}"),
+        // The first time, it adds one
+        Operation::SetSource { source, .. } => match source.name.as_str() {
+            "" => "Set a source".to_string(),
+            name => format!("Set the source “{name}”"),
+        },
         other => other.to_string(),
     }
 }
@@ -189,12 +195,12 @@ pub fn describe_difference(
             );
             (text, Changed)
         }
-        Difference::Attribute { id, old, new: n } => {
+        Difference::Attribute { id, old: o, new: n } => {
             let name = new.attribute_name(*id);
-            let (o, n) = (old.as_ref(), n.as_ref());
+            let (o, n) = (o.as_ref(), n.as_ref());
             let (o, n) = (
-                value(o.map(ToString::to_string)),
-                value(n.map(ToString::to_string)),
+                value(o.map(|v| describe_value(old.nodes(), v))),
+                value(n.map(|v| describe_value(new.nodes(), v))),
             );
             // Arrays and images are described by their size
             let text = match o == n {

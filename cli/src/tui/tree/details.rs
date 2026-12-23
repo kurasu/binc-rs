@@ -6,6 +6,7 @@ use binc::comments::CommentId;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
+use binc_view::references::describe_value;
 use binc_view::values::{Table, is_picture, table};
 use ratatui::prelude::*;
 use std::ops::Range;
@@ -26,6 +27,8 @@ pub enum Field {
     /// With its name
     Attribute(String),
     Comment(CommentId),
+    /// Another document to which this one refers. The root has them.
+    Source(usize),
 }
 
 pub struct Details {
@@ -86,6 +89,16 @@ pub fn details(view: &View, node: &Node, width: usize) -> Details {
             Some(Field::Tags),
         ));
     }
+    if node.id.is_root() {
+        for (id, source) in view.nodes().sources() {
+            let text = match source.name.as_str() {
+                "" => &source.address,
+                name => name,
+            };
+            let name = format!("source {id}");
+            values.push((name, short(text, NAME), Some(Field::Source(id))));
+        }
+    }
     let own = values.len();
     let mut image = None;
     for attribute in node.attributes.iter() {
@@ -94,7 +107,7 @@ pub fn details(view: &View, node: &Node, width: usize) -> Details {
             AttributeValue::Bool(true) => "✔ true".to_string(),
             AttributeValue::Bool(false) => "✘ false".to_string(),
             value => {
-                let text = short(&value.to_string(), TEXT);
+                let text = short(&describe_value(view.nodes(), value), TEXT);
                 if is_picture(value) {
                     image.get_or_insert_with(|| value.clone());
                     text

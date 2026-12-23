@@ -4,6 +4,7 @@ pub mod edit;
 pub mod files;
 pub mod login;
 pub mod read;
+pub mod sources;
 pub mod transfer;
 pub mod watch;
 

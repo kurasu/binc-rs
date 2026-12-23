@@ -9,6 +9,7 @@ use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
 use crate::operation::Operation;
 use crate::place::Place;
+use crate::source::Source;
 
 /// A step of undoing or redoing a transaction. It can be made much later than it was planned, when the document
 /// has also been changed by others. So each step knows what the transaction did, and is only made as long as
@@ -235,7 +236,7 @@ impl Step {
 /// The step that reverses an operation, which has been applied between the two states. `None` if that is not
 /// possible, and an empty list if there is nothing to do.
 ///
-/// A name that is defined for the first time stays defined, since others may already use it.
+/// A name or a source that is defined for the first time stays defined, since others may already use it.
 pub(crate) fn reverse(
     operation: &Operation,
     before: &Before,
@@ -361,7 +362,7 @@ pub(crate) fn reverse(
                 is_set: *was_set,
             }
         }
-        (_, Before::DefinedName(None)) => return Some(vec![]),
+        (_, Before::DefinedName(None) | Before::Source(None)) => return Some(vec![]),
         (Operation::DefineTypeName { id, .. }, Before::DefinedName(Some(name))) => {
             set(Operation::DefineTypeName {
                 id: *id,
@@ -378,6 +379,12 @@ pub(crate) fn reverse(
             set(Operation::DefineTagName {
                 id: *id,
                 name: name.clone(),
+            })
+        }
+        (Operation::SetSource { id, .. }, Before::Source(Some(source))) => {
+            set(Operation::SetSource {
+                id: *id,
+                source: source.clone(),
             })
         }
         (Operation::AddComment { id, text, .. }, _) => Step::RemoveComment {
@@ -429,6 +436,7 @@ pub(crate) enum Before {
     Elements(Array),
     Tag(bool),
     DefinedName(Option<String>),
+    Source(Option<Source>),
     /// The time of the last change, and the text
     CommentText(u64, String),
     /// Whether a comment is resolved or removed
@@ -490,6 +498,7 @@ impl Before {
             }
             Operation::ResolveComment { id, .. } => Before::Flag(nodes.comment(*id)?.is_resolved),
             Operation::RemoveComment { id, .. } => Before::Flag(nodes.comment(*id)?.is_removed),
+            Operation::SetSource { id, .. } => Before::Source(nodes.source(*id).cloned()),
             _ => Before::Nothing,
         })
     }
@@ -509,6 +518,7 @@ pub(crate) fn is_still_set(operation: &Operation, nodes: &NodeStore) -> bool {
         Operation::SetName { node, name } => nodes
             .get(*node)
             .is_some_and(|n| n.name.as_deref().unwrap_or_default() == name),
+        Operation::SetSource { id, source } => nodes.source(*id) == Some(source),
         _ => false,
     }
 }

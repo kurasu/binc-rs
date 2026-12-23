@@ -171,9 +171,26 @@ impl ExplorerApp {
                         ui.label(node.id.to_string());
                         ui.end_row();
 
+                        if node.id.is_root() {
+                            for (id, source) in self.application.view().nodes().sources() {
+                                ui.label(format!("source {id}"));
+                                ui.label(&source.name).on_hover_text(&source.address);
+                                ui.end_row();
+                            }
+                        }
+
                         for at in node.attributes.iter() {
                             ui.label(self.application.view().attribute_name(at.key));
-                            show_value(ui, &mut pictures, node.id, at.key, &at.value);
+                            let nodes = self.application.view().nodes();
+                            show_value(
+                                ui,
+                                &mut pictures,
+                                nodes,
+                                node.id,
+                                at.key,
+                                &at.value,
+                                on_action,
+                            );
                             ui.end_row();
                         }
 

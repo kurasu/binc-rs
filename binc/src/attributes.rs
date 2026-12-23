@@ -1,4 +1,5 @@
 use crate::array::Array;
+use crate::source::Reference;
 use crate::time::Time;
 use std::sync::Arc;
 
@@ -27,6 +28,8 @@ pub enum AttributeValue {
     Array(Array),
     /// A moment, a time on a clock, a day or a length (SP16)
     Time(Time),
+    /// A node of this document, or of one of its sources (SP17)
+    Reference(Reference),
 }
 
 /// An image in the format of a file, such as PNG (SP10)
@@ -104,7 +107,8 @@ macro_rules! from_value {
 }
 
 from_value!(String => String, bool => Bool, uuid::Uuid => Uuid, u8 => U8, u16 => U16, u32 => U32,
-    u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, f32 => F32, f64 => F64, Image => Image, Array => Array, Time => Time);
+    u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, f32 => F32, f64 => F64, Image => Image, Array => Array, Time => Time,
+    Reference => Reference);
 
 impl From<&str> for AttributeValue {
     fn from(value: &str) -> Self {
@@ -183,6 +187,7 @@ impl std::fmt::Display for AttributeValue {
             AttributeValue::Image(i) => write!(f, "{}, {} bytes", i.format_name(), i.data.len()),
             AttributeValue::Array(a) => write!(f, "{a}"),
             AttributeValue::Time(t) => write!(f, "{t}"),
+            AttributeValue::Reference(r) => write!(f, "{r}"),
         }
     }
 }
@@ -208,6 +213,7 @@ pub fn attribute_type(value: &AttributeValue) -> &str {
         AttributeValue::Image(_) => "Image",
         AttributeValue::Array(_) => "Array",
         AttributeValue::Time(_) => "Time",
+        AttributeValue::Reference(_) => "Reference",
     }
 }
 

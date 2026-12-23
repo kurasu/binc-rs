@@ -5,7 +5,8 @@ use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::operation::Operation;
-use std::collections::BTreeMap;
+use crate::source::Source;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The first id that is an alias (SP5). Aliases are never used in a document.
 pub const FIRST_ALIAS: usize = 1 << 31;
@@ -20,6 +21,8 @@ pub struct NodeStore {
     nodes: BTreeMap<NodeId, Node>,
     pub(crate) next_node_id: usize,
     pub(crate) comments: Comments,
+    /// SP17. Two of them are never the same document.
+    pub(crate) sources: BTreeMap<usize, Source>,
     is_complete: bool,
     /// The largest number of bytes in an array that this program wants to handle
     pub(crate) max_array_size: usize,
@@ -45,6 +48,9 @@ pub(crate) struct Backup {
     names: Vec<(IdKind, usize, Option<String>)>,
     /// Like the nodes
     comments: BTreeMap<CommentId, Option<Comment>>,
+    sources: BTreeMap<usize, Option<Source>>,
+    /// The aliases of nodes that were removed
+    removed: BTreeSet<NodeId>,
     /// The next ids of a node and a comment, and whether the document was complete
     state: Option<(usize, usize, bool)>,
 }
@@ -64,6 +70,7 @@ impl NodeStore {
             nodes: BTreeMap::from([(root.id, root)]),
             next_node_id: 1,
             comments: Comments::default(),
+            sources: BTreeMap::new(),
             is_complete: true,
             max_array_size: usize::MAX,
             aliases: None,
@@ -148,9 +155,12 @@ impl NodeStore {
     /// Remember what an operation is about to change. Aliases in it have to be
     /// replaced already.
     pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
-        backup
-            .state
-            .get_or_insert((self.next_node_id, self.comments.next_id, self.is_complete));
+        if backup.state.is_none() {
+            backup.state = Some((self.next_node_id, self.comments.next_id, self.is_complete));
+            if let Some(aliases) = &self.aliases {
+                backup.removed.clone_from(&aliases.removed);
+            }
+        }
         let mut keep = |id: NodeId| {
             let node = || self.nodes.get(&id).cloned();
             backup.nodes.entry(id).or_insert_with(node);
@@ -197,6 +207,10 @@ impl NodeStore {
                     backup.names.push((kind, id, old.map(str::to_string)));
                 }
             }
+            Operation::SetSource { id, .. } => {
+                let source = || self.sources.get(id).cloned();
+                backup.sources.entry(*id).or_insert_with(source);
+            }
             Operation::Transaction { .. }
             | Operation::Checkpoint { .. }
             | Operation::Snapshot { .. }
@@ -215,9 +229,15 @@ impl NodeStore {
         for (id, comment) in backup.comments {
             self.comments.restore(id, comment);
         }
+        for (id, source) in backup.sources {
+            match source {
+                Some(source) => _ = self.sources.insert(id, source),
+                None => _ = self.sources.remove(&id),
+            }
+        }
         for (kind, id, name) in backup.names.into_iter().rev() {
             let names = match kind {
-                IdKind::Node | IdKind::Comment => continue,
+                IdKind::Node | IdKind::Comment | IdKind::Source => continue,
                 IdKind::Type => &mut self.type_names,
                 IdKind::Attribute => &mut self.attribute_names,
                 IdKind::Tag => &mut self.tag_names,
@@ -228,6 +248,9 @@ impl NodeStore {
             self.comments.next_id = next_comment_id;
             self.next_node_id = next_node_id;
             self.is_complete = is_complete;
+            if let Some(aliases) = &mut self.aliases {
+                aliases.removed = backup.removed;
+            }
         }
     }
 
@@ -312,6 +335,11 @@ impl NodeStore {
             if let Some(node) = self.nodes.remove(&id) {
                 to_remove.extend(node.children);
             }
+            if let Some(aliases) = &mut self.aliases
+                && id.index() >= FIRST_ALIAS
+            {
+                aliases.removed.insert(id);
+            }
         }
         Ok(())
     }
@@ -348,7 +376,9 @@ impl NodeStore {
     pub(crate) fn define_name(&mut self, kind: IdKind, id: usize, name: &str) -> Result {
         self.check_id(id)?;
         let names = match kind {
-            IdKind::Node | IdKind::Comment => unreachable!("these are not defined by name"),
+            IdKind::Node | IdKind::Comment | IdKind::Source => {
+                unreachable!("these are not defined by name")
+            }
             IdKind::Type if id == 0 => return Err(InvalidOperation::UndefinedTypeName),
             IdKind::Type => &mut self.type_names,
             IdKind::Attribute => &mut self.attribute_names,

@@ -212,6 +212,88 @@ impl OpenFile {
     }
 }
 
+/// A file that is only read, and never locked, so that other programs can save it
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct ReadFile {
+    pub path: PathBuf,
+    /// What was read
+    contents: std::sync::Arc<Contents>,
+    /// To notice that it has changed. `None` to read it again in any case.
+    stamp: Option<Stamp>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    time: std::time::SystemTime,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Stamp {
+    fn of(path: &Path) -> Option<Stamp> {
+        let metadata = fs::metadata(path).ok()?;
+        let time = metadata.modified().ok()?;
+        // Something that is written right after reading it could have the same time
+        let age = time.elapsed().unwrap_or_else(|e| e.duration());
+        let is_old = age.as_secs() >= 2;
+        let length = metadata.len();
+        is_old.then_some(Stamp { length, time })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadFile {
+    /// The path must be canonical. As much as possible of a damaged file is read.
+    pub fn open(path: PathBuf) -> Result<(ReadFile, Document), Error> {
+        // Before reading, so that a change in between is noticed the next time
+        let stamp = Stamp::of(&path);
+        let bytes = fs::read(&path)?;
+        let (document, _) = read(&bytes)?;
+        let contents = Contents::of(&bytes).into();
+        let file = ReadFile {
+            path,
+            contents,
+            stamp,
+        };
+        Ok((file, document))
+    }
+
+    /// Returns `None` if the file is the same or can't be read now, and the document if it has changed
+    pub fn read_again(
+        mut self,
+        document: std::sync::Arc<Document>,
+    ) -> Option<(ReadFile, Option<std::sync::Arc<Document>>)> {
+        let stamp = Stamp::of(&self.path);
+        if stamp.is_some() && stamp == self.stamp {
+            return None;
+        }
+        let bytes = fs::read(&self.path).ok()?;
+        let old_length = self.contents.length;
+        let is_longer = bytes.len() >= old_length;
+        let has_same_start = is_longer && Contents::of(&bytes[..old_length]) == *self.contents;
+        self.stamp = stamp;
+        if has_same_start && bytes.len() == old_length {
+            return Some((self, None));
+        }
+        // Usually something was added. The rest doesn't have to be replayed then.
+        let mut new = document;
+        // But not if it ended in the middle of an operation, or was converted
+        let is_added = has_same_start
+            && new.journal.file_length() == old_length
+            && std::sync::Arc::make_mut(&mut new)
+                .append_operations(&bytes[old_length..])
+                .is_ok();
+        if !is_added {
+            // It may be in the middle of being written, and then it is read again the next time
+            new = read(&bytes).ok()?.0.into();
+        }
+        self.contents = Contents::of(&bytes).into();
+        Some((self, Some(new)))
+    }
+}
+
 /// Read the file at the path, which is open. On Windows, only the one who locked it can read it.
 fn read_contents(path: &Path, file: &mut File) -> io::Result<Vec<u8>> {
     if cfg!(windows) {

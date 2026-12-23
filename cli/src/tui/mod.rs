@@ -22,6 +22,7 @@ use login::{Cancel, LoginDialog, Progress};
 use menu::{At, Menu};
 use picture::Picture;
 use place::{Item, Place, Sources};
+pub use place::{storage, storage_path};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind,
@@ -39,7 +40,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use style::{accent, dim, short};
-use tree::{Exit, Tree, Wish};
+use tree::{Exit, Tree, Wanted, Wish};
 
 /// A terminal that can show pictures answers much faster than this
 const TERMINAL_TIMEOUT_MS: i32 = 300;
@@ -165,6 +166,10 @@ struct App {
     menu: Option<Menu>,
     /// Where to go once the document is closed
     next: Option<Place>,
+    /// The node to go to in the document that is opened next
+    wanted: Option<(Place, Wanted)>,
+    /// The documents that somebody left by following references, to come back to them
+    trail: Vec<(Place, Wanted)>,
     closing: Closing,
     /// A text that is to be opened in another program
     text_for_program: Option<String>,
@@ -198,6 +203,8 @@ impl App {
             has_token: false,
             menu: None,
             next: None,
+            wanted: None,
+            trail: vec![],
             closing: Closing::default(),
             text_for_program: None,
             last_words: None,
@@ -314,18 +321,30 @@ impl App {
             }
             Exit::Places => {
                 self.opening = None;
+                self.trail.clear();
                 self.close_document();
                 let notice = self.error.take();
                 self.open_folder(Place::Home, None);
                 self.error = notice;
             }
             Exit::Up if self.next.is_some() => {
+                match &self.document {
+                    // A new one that was never saved is gone
+                    Some((place, tree)) if self.wanted.is_some() && *place != Place::Home => {
+                        self.trail.push((place.clone(), tree.here()));
+                    }
+                    _ => self.trail.clear(),
+                }
                 self.close_document();
                 let notice = self.error.take();
                 if let Some(place) = self.next.take() {
                     self.start(place);
                 }
                 self.error = notice;
+            }
+            Exit::Up if !self.trail.is_empty() => {
+                self.close_document();
+                self.go_back();
             }
             Exit::Up => {
                 let place = self.document.as_ref().map(|(place, _)| place.clone());
@@ -348,6 +367,29 @@ impl App {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// Return to the document from which somebody has followed a reference. What went wrong stays on the screen.
+    fn go_back(&mut self) -> bool {
+        let Some((place, wanted)) = self.trail.pop() else {
+            return false;
+        };
+        let notice = self.error.take();
+        self.wanted = Some((place.clone(), wanted));
+        self.start(place);
+        self.error = notice;
+        true
+    }
+
+    /// Say what is wrong, and go back if somebody has only followed a reference
+    fn cannot_open(&mut self, place: &Place, problem: Problem) {
+        let is_wanted = self.wanted.as_ref().is_some_and(|(p, _)| p == place);
+        let needs_login = problem.login.is_some();
+        self.show_problem(place, problem, Some(place.clone()));
+        if is_wanted && !needs_login {
+            self.wanted = None;
+            self.go_back();
         }
     }
 
@@ -443,6 +485,8 @@ impl App {
     fn go_up(&mut self) -> bool {
         self.error = None;
         if self.opening.take().is_some() && self.document.is_none() && self.folder.is_some() {
+            self.wanted = None;
+            self.trail.clear();
             return true;
         }
         // First the end of what is going on
@@ -502,7 +546,7 @@ impl App {
                 match result {
                     Ok(true) => self.open_folder(place, None),
                     Ok(false) => self.open_document(place),
-                    Err(e) => self.show_problem(&place, e, Some(place.clone())),
+                    Err(e) => self.cannot_open(&place, e),
                 }
             }
             Event::Listed(place, result) => {
@@ -540,9 +584,13 @@ impl App {
                         let user = self.user(&place);
                         let mut tree = Tree::new(doc, &place.name(), &user, self.sender.clone());
                         tree.is_stored = self.sources.is_stored;
+                        let wanted = self.wanted.take().filter(|(p, _)| *p == place);
+                        if let Some((_, wanted)) = wanted {
+                            tree.want(wanted);
+                        }
                         self.document = Some((place, tree));
                     }
-                    Err(e) => self.show_problem(&place, e, Some(place.clone())),
+                    Err(e) => self.cannot_open(&place, e),
                 }
             }
             // Somebody didn't want to wait for these
@@ -776,6 +824,9 @@ impl App {
         }
         // Somebody stayed
         self.next = None;
+        if self.document.is_some() {
+            self.wanted = None;
+        }
         let page = match (&self.document, &self.folder) {
             (Some((_, tree)), _) => tree.page(),
             (_, Some(folder)) => folder.page(),
@@ -849,6 +900,11 @@ impl App {
             Wish::GoUp => _ = self.go_up(),
             Wish::Leave(exit) => self.leave_now(exit),
             Wish::Program(text) => self.text_for_program = Some(text),
+            Wish::Follow(following) => {
+                self.next = Some(following.place.clone());
+                self.wanted = Some((following.place, following.wanted));
+                self.leave(Exit::Up);
+            }
             Wish::Login(info) => {
                 if let Some((Place::Server(url), _)) = &self.document {
                     let server = url.server();

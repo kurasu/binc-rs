@@ -25,9 +25,11 @@ use std::time::{Duration, Instant};
 mod details;
 mod editing;
 mod history;
+mod references;
 
 pub use editing::{Exit, Wish};
 pub use history::Found;
+pub use references::{Following, Wanted};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 /// A small document is shown completely at first
@@ -138,6 +140,10 @@ pub struct Tree {
     field_lines: Vec<(Field, Range<usize>)>,
     editor: Option<Editor>,
     question: Option<Question>,
+    /// The source that the question is about
+    following: Option<Following>,
+    /// Where to go once that is there
+    wanted: Option<Wanted>,
     /// While an earlier state is shown
     history: Option<History>,
     /// The node that was picked up, until somebody puts it down
@@ -189,6 +195,8 @@ impl Tree {
             field_lines: vec![],
             editor: None,
             question: None,
+            following: None,
+            wanted: None,
             history: None,
             moving: None,
             exit: None,
@@ -209,6 +217,11 @@ impl Tree {
 
     /// Look at what happened to the document
     pub fn update(&mut self) {
+        self.update_document();
+        self.go_to_wanted();
+    }
+
+    fn update_document(&mut self) {
         let mut has_changed = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -587,6 +600,9 @@ impl Tree {
         } else if self.in_details {
             let mut keys = match &self.field {
                 Some(Field::Comment(_)) => vec![("↵", "answer"), ("e", "edit"), ("v", "resolve")],
+                Some(_) if self.selected_reference().is_some() => {
+                    vec![("↵", "go there"), ("e", "edit")]
+                }
                 Some(_) => vec![("↵", "edit")],
                 None => vec![],
             };
@@ -723,7 +739,7 @@ impl Tree {
             editor.draw(frame, whole);
         }
         if let Some(question) = self.question {
-            draw_question(frame, whole, question);
+            draw_question(frame, whole, question, self.following.as_ref());
         }
     }
 
@@ -891,7 +907,7 @@ impl Tree {
     }
 }
 
-fn draw_question(frame: &mut Frame, area: Rect, question: Question) {
+fn draw_question(frame: &mut Frame, area: Rect, question: Question, following: Option<&Following>) {
     let (title, text, keys) = match question {
         Question::Leave { can_save: true, .. } => (
             "Not saved",
@@ -907,6 +923,15 @@ fn draw_question(frame: &mut Frame, area: Rect, question: Question) {
                 .to_string(),
             vec![("d", "discard them"), ("Esc", "stay")],
         ),
+        Question::Follow => {
+            let address = following.map_or("", |f| &f.address);
+            let text = format!(
+                "This source is somewhere else, at {}. Whoever has it can see that you read it.",
+                short(address, 200)
+            );
+            let keys = vec![("↵", "open it, and don't ask again"), ("Esc", "stay")];
+            ("Another document", text, keys)
+        }
         Question::Unclear(count) => {
             let what = match count {
                 1 => "a change was".to_string(),

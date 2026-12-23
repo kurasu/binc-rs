@@ -1,7 +1,7 @@
 //! Changing a document. Every action is one transaction, so that undo takes it back as a whole.
 
 use super::details::{Field, details};
-use super::{ROOT, Tree, name};
+use super::{Following, ROOT, Tree, name};
 use crate::tui::edit::{Answer, Editor, LONGEST, Target};
 use crate::tui::place::Place;
 use crate::tui::style::short;
@@ -13,6 +13,7 @@ use binc::operation::TransactionInfo;
 use binc::transaction::Transaction;
 use binc_repo::{DocHandle, Location, LoginInfo, Notice, ServerStatus, View};
 use binc_view::input::{Typed, parse_attribute, parse_like};
+use binc_view::references::reference_target;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -33,6 +34,8 @@ pub enum Question {
     Leave { exit: Exit, can_save: bool },
     /// Changes of which nobody can tell whether the server has them (SP11)
     Unclear(usize),
+    /// Whether to open a source that is elsewhere (SP17)
+    Follow,
 }
 
 /// What a key means for the rest of the program
@@ -43,6 +46,8 @@ pub enum Wish {
     /// Leave without asking again
     Leave(Exit),
     Login(Box<LoginInfo>),
+    /// Open another document, and go to a node there
+    Follow(Following),
     /// Open this text in the program that the user prefers
     Program(String),
 }
@@ -161,7 +166,11 @@ impl Tree {
                 self.open_editor(Target::Snapshot, title.to_string(), "", false);
             }
             code if self.in_details => match code {
-                KeyCode::Enter => self.edit_field(true),
+                KeyCode::Enter => match self.follow() {
+                    Some(wish) => return wish,
+                    None => self.edit_field(true),
+                },
+                KeyCode::Char('f') => return self.follow().unwrap_or(Wish::Nothing),
                 KeyCode::Char('e' | ' ') => self.edit_field(false),
                 KeyCode::Char('a') => self.add_attribute(),
                 KeyCode::Char('x') | KeyCode::Delete => self.remove_field(),
@@ -210,7 +219,7 @@ impl Tree {
     }
 
     /// Make a change. The others see it at once, and here it doesn't glow.
-    fn edit<R>(
+    pub(super) fn edit<R>(
         &mut self,
         edit: impl FnOnce(&mut Transaction) -> Result<R, binc::error::Error>,
     ) -> Result<R, String> {
@@ -473,6 +482,10 @@ impl Tree {
         match &field {
             Field::Type => self.edit_type(),
             Field::Tags => self.edit_tag(),
+            Field::Source(_) => {
+                let text = "To change it, use the command binc source";
+                self.info = Some(text.to_string());
+            }
             Field::Comment(_) if is_answer => self.write_comment(Some(&field)),
             Field::Comment(comment) => {
                 if self.is_own(&field) {
@@ -523,6 +536,9 @@ impl Tree {
         match &field {
             Field::Type => _ = self.edit_now(|tx| tx.set_type(id, "")),
             Field::Attribute(name) => _ = self.edit_now(|tx| tx.remove_attribute(id, name)),
+            Field::Source(_) => {
+                self.info = Some("Sources stay, because references may use them".to_string());
+            }
             Field::Tags => {
                 let view = self.view();
                 let tags = view.get(id).map(|node| node.tags.clone());
@@ -622,6 +638,9 @@ impl Tree {
             Target::Attribute(id, name) => {
                 let old = value(&self.view(), id, &name);
                 let old = old.ok_or("Somebody has removed this in the meantime")?;
+                if matches!(old, AttributeValue::Reference(_)) {
+                    return self.set_reference(id, &name, &text);
+                }
                 let new = parse_like(&text, &old)?;
                 self.edit(|tx| tx.set_attribute(id, &name, new))
             }
@@ -668,6 +687,8 @@ impl Tree {
         let field = Field::Attribute(name.clone());
         if let Typed::Value(value) = typed {
             self.edit(|tx| tx.set_attribute(id, &name, value))?;
+        } else if let Typed::Reference(text) = typed {
+            self.set_reference(id, &name, &text)?;
         } else {
             // A file can be large, or on a slow disk
             let (doc, sender) = (self.doc.clone(), self.sender.clone());
@@ -796,7 +817,11 @@ impl Tree {
                 self.question = None;
                 self.doc.discard_unclear();
             }
-            (_, KeyCode::Esc) => self.question = None,
+            (Question::Follow, KeyCode::Enter) => return self.allow_following(),
+            (_, KeyCode::Esc) => {
+                self.question = None;
+                self.following = None;
+            }
             _ => {}
         }
         Wish::Nothing
@@ -846,7 +871,7 @@ fn save(doc: &DocHandle, path: Option<&Path>, info: TransactionInfo) -> Result<(
     result.map_err(|e| e.to_string())
 }
 
-fn value(view: &View, node: NodeId, attribute: &str) -> Option<AttributeValue> {
+pub(super) fn value(view: &View, node: NodeId, attribute: &str) -> Option<AttributeValue> {
     let key = view.nodes().attribute_names.get_index(attribute)?;
     view.get(node)?.get_attribute(key).cloned()
 }
@@ -859,7 +884,11 @@ fn current_text(view: &View, target: &Target) -> Option<String> {
             let kind = view.get(*id)?.type_id;
             Some(kind.map_or(String::new(), |id| view.type_name(Some(id))))
         }
-        Target::Attribute(id, name) => Some(value(view, *id, name)?.to_string()),
+        Target::Attribute(id, name) => Some(match value(view, *id, name)? {
+            // As it can be typed
+            AttributeValue::Reference(reference) => reference_target(view.nodes(), &reference),
+            value => value.to_string(),
+        }),
         Target::CommentText(id) => Some(view.nodes().comment(*id)?.text.clone()),
         _ => None,
     }

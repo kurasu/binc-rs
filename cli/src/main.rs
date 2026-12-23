@@ -3,6 +3,7 @@ mod commands;
 mod completion;
 mod json;
 mod output;
+mod references;
 mod text;
 mod tui;
 mod values;
@@ -109,7 +110,8 @@ struct Fields {
     /// Add a tag. Can be used several times.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
-    /// Attributes, such as minutes=40, text="Fry it", due:time=2027-03-20 or photo:image=~/a.jpg. Without a type, they get the one that the
+    /// Attributes, such as minutes=40, text="Fry it", due:time=2027-03-20, photo:image=~/a.jpg or
+    /// see:reference=#/Soups/Leek. Without a type, they get the one that the
     /// attribute has elsewhere in the document, or the one that the value looks like.
     #[arg(value_name = "ATTRIBUTE=VALUE")]
     attributes: Vec<String>,
@@ -249,6 +251,27 @@ enum Commands {
         message: Message,
     },
 
+    /// List the other documents to which this one refers, or add one
+    ///
+    /// Then the value of an attribute can be a node there, such as who:reference="People#/Walter Sobchak". Other
+    /// documents are only read.
+    Source {
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        document: String,
+        /// The document to add. If it was added before, it gets its new address, and it prints the same id.
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        other: Option<String>,
+        /// What to call it, instead of the name that it has
+        #[arg(long, requires = "other")]
+        name: Option<String>,
+        /// Allow that this one is opened, although it is on another server, or neither in the folder of the document nor
+        /// below it. Whoever has it can see who reads it.
+        #[arg(long, value_name = "SOURCE", conflicts_with = "other")]
+        allow: Option<String>,
+        #[command(flatten)]
+        message: Message,
+    },
+
     /// Print who changed what. The newest is the last one.
     Log {
         #[arg(add = ArgValueCompleter::new(completion::places))]
@@ -378,7 +401,8 @@ const EDIT_HELP: &str = r##"The input has one object after the other, or a list 
 
 A node is an id, or a text as in addresses. $leek is what was added before with that name in "as". Nodes are added and
 moved to the end, or "after" or "before" another node, or "first". A value can have its type, as in the output of cat:
-{"type": "u8", "value": 40}, or {"type": "time", "value": "2027-03-20"}. If one edit is wrong, none is made."##;
+{"type": "u8", "value": 40}, {"type": "time", "value": "2027-03-20"}, or {"type": "reference", "value": "#/Soups/Leek"},
+where People#2 is node 2 of the source with that name. If one edit is wrong, none is made."##;
 
 const COMPLETIONS_HELP: &str = "\
 Put this in the file that the shell reads when it starts:
@@ -446,8 +470,13 @@ fn main() -> ExitCode {
             Err(e) => e.report(cli.json),
         };
     };
+    let repo = new_repo(&logins);
     let context = Context {
-        repo: new_repo(&logins),
+        // The same answers about sources as in the full-screen program
+        repo: match tui::storage_path() {
+            Some(folder) => repo.with_permissions(folder),
+            None => repo,
+        },
         logins,
         out: Output::new(cli.json),
     };
@@ -588,6 +617,20 @@ fn run(context: &Context, command: Commands) -> Result<()> {
             };
             edit(&address.document, message, comment)
         }
+        Commands::Source {
+            document,
+            other,
+            name,
+            allow,
+            message,
+        } => match (other, allow) {
+            (Some(other), _) => {
+                let message = message.message.as_deref();
+                context.add_source(&document, &other, name.as_deref(), message)
+            }
+            (_, Some(source)) => context.allow_source(&document, &source),
+            _ => context.list_sources(&document),
+        },
         Commands::Log {
             document,
             count,

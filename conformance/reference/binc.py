@@ -281,6 +281,7 @@ class Document:
         self.attributes = {}
         self.tags = {}
         self.comments = {}
+        self.sources = {}  # the id of the document, the name and the address
         self.complete = True
 
     def node(self, node_id):
@@ -366,6 +367,13 @@ class Document:
         elif operation == 25:  # Remove Tag (SP9)
             node_id, tag = r.id(), r.id()
             self.node(node_id).tags.discard(tag)
+        elif operation == 33:  # Set Source (SP17)
+            source, document, name, address = r.id(), r.bytes(16), r.string(), r.string()
+            if source == 0:
+                raise Invalid("0 is this document")
+            if any((i == source) != (d == document) for i, (d, _, _) in self.sources.items()):
+                raise Invalid("a source is always the same document, and no other one is")
+            self.sources[source] = (document, name, address)
         elif operation == UUID:  # Set UUID (SP9)
             node_id, attribute, value = r.id(), r.id(), r.bytes(16)
             self.node(node_id).attributes[attribute] = ("uuid", str(uuid.UUID(bytes=value)))
@@ -402,6 +410,12 @@ class Document:
                 raise Invalid("only a time on the clock has a zone")
             text = f"{kind} {value} {quote(zone)}" if zone else f"{kind} {value}"
             self.node(node_id).attributes[attribute] = ("time", text)
+        elif operation == 86:  # Set Reference (SP17)
+            node_id, attribute, source, target, name = r.id(), r.id(), r.id(), r.id(), r.string()
+            if source and source not in self.sources:
+                raise Invalid("the source doesn't exist")
+            text = f"{source} {target} {quote(name)}" if name else f"{source} {target}"
+            self.node(node_id).attributes[attribute] = ("reference", text)
         elif operation == 163:  # Add Comment (SP14)
             comment = Comment(r, self.nodes, self.comments)
             self.comments[comment.id] = comment
@@ -518,6 +532,8 @@ class File:
         for kind, names in (("type", d.types), ("attribute", d.attributes), ("tag", d.tags)):
             for name_id, name in sorted(names.items()):
                 yield f"{kind} {name_id} {quote(name)}"
+        for source, (document, name, address) in sorted(d.sources.items()):
+            yield f"source {source} {uuid.UUID(bytes=document)} {quote(name)} {quote(address)}"
         to_print = [(0, "")]
         while to_print:
             node_id, indent = to_print.pop()

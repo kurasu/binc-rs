@@ -16,7 +16,7 @@ Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPEC
 | 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations. **On hold** since. | No |
 | 4 | [SP1](sp1-transactions.md) Transactions | How are operations grouped? | A header operation before the group | Yes, optional |
 | 5 | [SP5](sp5-id-allocation.md) Id allocation | How do several clients create nodes without colliding? | The server assigns the ids; files stay contiguous | No |
-| 6 | [SP4](sp4-identity-and-hash.md) Identity and hash | How is a document identified, and drift detected? | A root attribute. The hash was replaced by SP12. | Yes, optional |
+| 6 | [SP4](sp4-identity-and-hash.md) Identity | How is a document identified, and drift detected? | A root attribute. The hash was replaced by SP12. | Yes, optional |
 | 7 | [SP3](sp3-operation-size.md) Operation size | What if the size of a *known* operation doesn't match its fields? | Later fields: skip them, keep them when copying | No |
 | 8 | [Live sync protocol](live-sync-protocol.md) | Is the outline the right shape to write out in full? | Yes; the full text is now a draft to decide on | No |
 
@@ -92,7 +92,7 @@ throwaway Python prototype of about 200 lines. It ran 400 random sessions with 5
 edits and lost replies. Every run ended with all clients equal to the server, contiguous node ids, no
 transaction applied twice, and a file that a v1 reader (one that skips the new header) reads as the
 same tree. It did not cover real networking, crashes, or reordered messages; that is phase 4. The byte
-examples in SP1 and SP4 come from it, and are part of the [conformance suite](../../conformance/README.md).
+examples in SP1 come from it, and are part of the [conformance suite](../../conformance/README.md).
 
 ## Corrections to the current spec text
 

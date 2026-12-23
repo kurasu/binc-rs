@@ -359,7 +359,7 @@ works unchanged on a local file or a server URL. That is the framework's main pr
 | C4 lease persistence, scope, inflation | No leases: the server assigns ids (SP5, D3) |
 | C5 duplicate name ids | SP5 (names unique), D3 (the server reuses the existing id) |
 | C6 clamping vs verbatim append | No clamping in files (SP6); the server corrects indexes before storing (D4) |
-| C7 document identity, drift | SP4; `Open` with `doc_id` and hash; `Reset` |
+| C7 document identity, drift | SP4, SP12; `Open` with `doc_id` and hash; `Reset` |
 | C8 clients on different versions | D6 |
 | C9 decoder hardening | D5, SP3, phase 0 |
 | S1 sync waiting on inverses | D7 |

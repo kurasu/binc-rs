@@ -102,6 +102,7 @@ validate` flags files containing them, and an option to refuse writing them.
 |---|---|---|
 | **Format** (spec) | Primitives, ops, transaction records, apply semantics (SP6), document identity. | Rarely; files must stay readable. |
 | **Protocol N** (appendix) | Transport, framing, messages, session state, server behaviour. Uses the format's encoding and its revision numbering (SP1). | Independently, with its own version; a breaking change is a new protocol version. |
+| **Conventions** (idea, below) | How certain kinds of data are usually stored, such as events, tasks and people. | Independently, each with its own name and version. |
 | **Local state of an implementation** | Sidecars, caches, checkpoints. | Freely; nothing interoperates on it. |
 
 A protocol may reference anything in the format, but the format never references a protocol.
@@ -114,6 +115,31 @@ Candidates:
 A test for whether something belongs in the format: would a file still need it with no network at
 all? Transactions and document identity pass that test. Id aliases, session ids, in-flight state and
 presence do not.
+
+### Conventions for data
+
+**Idea of the spec owner, 2026-12-23. Nothing is designed or decided yet.** A layer above the format, next to the protocols: how
+certain kinds of data are usually stored, such as calendar entries, tasks and people. Conventions are shared between applications:
+- Several calendar applications work with the same data.
+- One application uses several kinds, so a planning application reads and writes the entries and people of the others.
+
+Like the protocols, conventions use the format, and the format never refers to them. A generic tool shows such data without knowing them.
+
+What helps already: types and attributes have names, `binc.type` ([SP7](spec-proposals/sp7-document-type.md)) names the kind of a document,
+and applications that change only what they know leave the rest as it is.
+
+What has to be decided:
+- **Names.** Those of types and attributes are free text, so two conventions could use `task` for different things. They need a common way to
+  be unique, such as a prefix that the document explains, or a URI.
+- **The kind of a node, not only of a document.** SP7 has one type for each document, and says that applications shouldn't edit those of
+  others. A document with tasks and people needs a rule for its parts.
+- **References** to a node in another document, so that a task can name a person. They could consist of `binc.id` and the id of the node.
+  What happens when the other document is gone, or can't be read by everybody?
+- **Versions**, and what an application does with a newer one than it knows.
+- **What to borrow.** iCalendar and vCard have the meaning of most fields, and exchange with existing programs needs them anyway.
+- **How it is written down.** SP7 left out a language for schemas. A text and test files may be enough for the first ones.
+
+A first step could be tasks, because `binc-todo` stores some already, together with people, which gives one reference to try.
 
 ### Live sync protocol
 
@@ -265,7 +291,7 @@ Spec proposals are drafted ahead of the code that needs them, so the spec owner 
 | **10. Compaction** | [SP11](spec-proposals/sp11-compaction.md), once it is accepted: `binc compact`, the setting of the server, and the rule for changes with an unknown answer. **Done 2026-12-22.** | The simulator compacts at random moments, and no change is lost or made twice. |
 | **11. Comments** | [SP14](spec-proposals/sp14-comments.md), see [below](#comments): operations with ids, undo, the live sync protocol, the API, the explorer. **Done 2026-12-22.** | Two people comment, answer and remove at the same time, also without a connection, and the simulator converges. Undo works for every comment. Nobody who has logged in can write under another name. |
 
-**In progress:** a [new command line](cli.md) with interactive browsing of servers, of which steps 0 to 3 are built: it finds, shows and edits documents, live with others. [SP15](spec-proposals/sp15-document-lists.md), which it needs for that, is built as well.
+**In progress:** a [new command line](cli.md) with interactive browsing of servers, of which all but the commands for scripts and the installation is built: it finds, shows and edits documents, live with others, and shows their history. [SP15](spec-proposals/sp15-document-lists.md), which it needs for that, is built as well.
 
 ### Comments
 
@@ -354,4 +380,5 @@ works unchanged on a local file or a server URL. That is the framework's main pr
   unsigned 24-bit integers are only read. Signed ones are in SP10.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
+- **Conventions for data** that applications share, such as tasks, events and people: see [section 5](#conventions-for-data).
 - **Schemas.** How far should [SP7](spec-proposals/sp7-document-type.md) go? Accepted: just a type URI for now.

@@ -1,7 +1,7 @@
 # Logging in to a server
 
-Status: **accepted and built** 2026-12-22, and tested with the small provider in `fake-provider`. It has
-**not been tried with a real provider yet.**
+Status: **accepted and built** 2026-12-22, and tested with the small provider in `fake-provider`.
+A login with Authelia, behind nginx, worked on 2026-12-23. **Keycloak has not been tried yet.**
 
 With only a shared token, everyone who has it can do everything, and nobody is known by name. This is how people log in
 with an existing account instead.
@@ -63,11 +63,78 @@ All binc apps can share the client.
 | Signed access tokens | Off by default: set `access_token_signed_response_alg`, for example to `RS256` | Always |
 | Audience | List it under `audience`, with `requested_audience_mode: implicit` | A hardcoded audience mapper on the client |
 | Groups | In UserInfo, with the scope `groups` | A group mapper. With full paths, the group is called `/binc`. |
-| Web apps | Allow the origin of the page under `cors`, for the `token` endpoint | Set "Web origins" |
+| Web apps | Allow the origin of the page under `cors`, for the endpoints `token` and `userinfo` | Set "Web origins" |
 
-This is from their documentation. **None of it has been tried yet.**
+The column for Keycloak is from its documentation, and **has not been tried yet.** The one for web apps hasn't either.
 
-To try it without a provider, run a fake one. It lets everyone log in as anybody, without a password, and prints a
+### Authelia
+
+With these settings, a program could log in with a browser. Refreshing the login later was not watched yet:
+
+```yaml
+identity_providers:
+  oidc:
+    lifespans:
+      custom:
+        binc:
+          access_token: '1h'
+          refresh_token: '90d'   # by default it is 90 minutes, and then everyone has to log in again after a break
+    clients:
+      - client_id: 'binc'
+        client_name: 'binc'
+        client_secret: ''
+        public: true
+        authorization_policy: 'two_factor'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'http://127.0.0.1/callback'   # programs use any port
+        audience:
+          - 'https://binc.example.com'
+        requested_audience_mode: 'implicit'
+        scopes: ['openid', 'profile', 'groups', 'offline_access']
+        grant_types:
+          - 'authorization_code'
+          - 'refresh_token'
+          - 'urn:ietf:params:oauth:grant-type:device_code'
+        response_types: ['code']
+        access_token_signed_response_alg: 'RS256'
+        token_endpoint_auth_method: 'none'
+        lifespan: 'binc'
+```
+
+- **"The requested OAuth 2.0 Client does not exist"** means that Authelia hasn't read this: it is in another file, or Authelia was not started again.
+- The names of people are not in its tokens, so both the server and the apps ask UserInfo. For web apps, `cors` therefore needs the `userinfo` endpoint as well.
+
+### nginx
+
+The site needs a certificate for its own name. Authelia must not protect it, because apps can't get past a login page:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name binc.example.com;
+    ssl_certificate     /etc/letsencrypt/live/binc.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/binc.example.com/privkey.pem;
+
+    location = /binc {
+        proxy_pass http://127.0.0.1:2525;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        # The server sends a ping every 30 seconds
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    location / { return 404; }
+}
+```
+
+### Without a provider
+
+To try the login, run a fake provider. It lets everyone log in as anybody, without a password, and prints a
 configuration for the server:
 
 ```bash
@@ -157,7 +224,7 @@ refresh it: many providers replace the refresh token each time, and end the logi
 
 ## Still to do
 
-1. Try it with Authelia and with Keycloak, and write down the settings that work.
+1. Try it with Keycloak, and with Authelia from a web page and with a code on another device, and write down the settings that work.
 2. Try the password stores of Windows and Linux.
 
 ## Decisions

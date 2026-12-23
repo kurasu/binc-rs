@@ -34,6 +34,7 @@ struct Discovery {
     authorization_endpoint: String,
     token_endpoint: String,
     device_authorization_endpoint: Option<String>,
+    userinfo_endpoint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -53,8 +54,29 @@ struct Claims {
     sub: String,
     aud: Audience,
     nonce: Option<String>,
+    #[serde(flatten)]
+    names: Names,
+}
+
+#[derive(Deserialize)]
+struct Names {
     name: Option<String>,
     preferred_username: Option<String>,
+}
+
+impl Names {
+    fn best(self) -> Option<String> {
+        let names = [self.name, self.preferred_username].into_iter();
+        names.flatten().find(|n| !n.trim().is_empty())
+    }
+}
+
+/// The answer of the UserInfo endpoint
+#[derive(Deserialize)]
+struct UserInfo {
+    sub: String,
+    #[serde(flatten)]
+    names: Names,
 }
 
 #[derive(Deserialize)]
@@ -196,13 +218,13 @@ impl Provider {
             ("code_verifier", &attempt.verifier),
         ];
         let answer = self.ask_for_token(&form).await?;
-        self.granted(answer, Some(&attempt.nonce), None)
+        self.granted(answer, Some(&attempt.nonce), None).await
     }
 
     pub async fn refresh(&self, token: &str, old: &Login) -> Result<Granted, Error> {
         let form = [("grant_type", "refresh_token"), ("refresh_token", token)];
         let answer = self.ask_for_token(&form).await?;
-        let mut granted = self.granted(answer, None, Some(old))?;
+        let mut granted = self.granted(answer, None, Some(old)).await?;
         // Not every provider replaces it
         granted.refresh_token.get_or_insert(token.to_string());
         Ok(granted)
@@ -233,11 +255,10 @@ impl Provider {
         match answer.error.as_deref() {
             Some("authorization_pending") => Ok(DeviceAnswer::Pending),
             Some("slow_down") => Ok(DeviceAnswer::SlowDown),
-            _ => Ok(DeviceAnswer::Granted(self.granted(
-                check(answer)?,
-                None,
-                None,
-            )?)),
+            _ => {
+                let granted = self.granted(check(answer)?, None, None).await?;
+                Ok(DeviceAnswer::Granted(granted))
+            }
         }
     }
 
@@ -256,7 +277,7 @@ impl Provider {
         check(self.ask(form).await?)
     }
 
-    fn granted(
+    async fn granted(
         &self,
         answer: TokenAnswer,
         nonce: Option<&str>,
@@ -266,12 +287,21 @@ impl Provider {
         let (person, name) = match (answer.id_token, old) {
             (Some(token), _) => self.read_id_token(&token, nonce)?,
             // It is only needed the first time
-            (None, Some(old)) => (old.person.clone(), old.name.clone()),
+            (None, Some(old)) => (old.person.clone(), None),
             (None, None) => return Err(problem("it doesn't say who has logged in")),
         };
         if old.is_some_and(|old| old.person != person) {
             return Err(Error::Refused("it is somebody else's now".to_string()));
         }
+        // Without a name, the id was taken
+        let known = old.map(|old| &old.name).filter(|name| **name != person);
+        let name = match name.or(known.cloned()) {
+            Some(name) => name,
+            None => {
+                let name = self.ask_for_name(&access_token, &person).await;
+                name.unwrap_or(person.clone())
+            }
+        };
         Ok(Granted {
             access_token,
             refresh_token: answer.refresh_token,
@@ -281,9 +311,26 @@ impl Provider {
         })
     }
 
+    /// Some providers, such as Authelia, don't put the name in the ID token. Nothing depends on it, so it is no problem
+    /// if this fails.
+    async fn ask_for_name(&self, access_token: &str, person: &str) -> Option<String> {
+        let url = check_url(self.discovery.userinfo_endpoint.as_ref()?).ok()?;
+        let answer = self.http.get(url).bearer_auth(access_token).send().await;
+        let answer = answer.ok()?.error_for_status().ok()?;
+        let info: UserInfo = answer.json().await.ok()?;
+        // Section 5.3.2 of OpenID Connect: anything else is about somebody else
+        info.names.best().filter(|_| info.sub == person)
+    }
+
+    /// Who has logged in, and the name if the token has it.
+    ///
     /// The token came from the provider directly and encrypted, so the signature is not needed, see section 3.1.3.7 of
     /// OpenID Connect. The server checks the one that matters.
-    fn read_id_token(&self, token: &str, nonce: Option<&str>) -> Result<(String, String), Error> {
+    fn read_id_token(
+        &self,
+        token: &str,
+        nonce: Option<&str>,
+    ) -> Result<(String, Option<String>), Error> {
         let claims = token.split('.').nth(1).unwrap_or_default();
         let claims = BASE64_URL_SAFE_NO_PAD.decode(claims).map_err(problem)?;
         let claims: Claims = serde_json::from_slice(&claims).map_err(problem)?;
@@ -297,10 +344,7 @@ impl Provider {
         if nonce.is_some() && claims.nonce.as_deref() != nonce {
             return Err(problem("the ID token is not for this login"));
         }
-        let names = [claims.name, claims.preferred_username].into_iter();
-        let name = names.flatten().find(|n| !n.trim().is_empty());
-        let name = name.unwrap_or(claims.sub.clone());
-        Ok((claims.sub, name))
+        Ok((claims.sub, claims.names.best()))
     }
 }
 

@@ -189,6 +189,8 @@ fn device() {
     let (repo, logins) = setup.program("user");
     let doc = repo.open(&setup.url).unwrap();
     let info = wait_for_login(&doc);
+    // The name has to come from somewhere else then
+    setup.provider.change(|s| s.has_full_tokens = false);
     let login = logins.start_device(&setup.url, &info).unwrap();
     let url = format!("{}?user_code={}&login=bob", login.page(), login.code());
     let waiting = std::thread::spawn(move || login.finish(&RUNNING));

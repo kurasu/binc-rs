@@ -73,7 +73,7 @@ Of what one could expect:
 - Pictures can be replaced but not changed.
 - The reason why a server can't be reached is the raw text of the library.
 
-Not tried: Linux and Windows, a real provider for logins, screen readers.
+Not tried: Linux and Windows, screen readers.
 
 ## Large documents
 

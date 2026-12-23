@@ -27,7 +27,7 @@ pub const PEOPLE: [(&str, &str); 3] = [("alice", "binc"), ("bob", "binc"), ("mal
 pub struct Settings {
     /// In seconds
     pub token_lifetime: u64,
-    /// Whether access tokens have the name and the groups. Otherwise only UserInfo does.
+    /// Whether tokens have the name, and access tokens the groups. Otherwise only UserInfo does, as with Authelia.
     pub has_full_tokens: bool,
     /// Answer everything with an error
     pub is_down: bool,
@@ -163,7 +163,9 @@ impl State {
             .insert(refresh_token.clone(), (login, person.to_string()));
         let mut id_token = self.claims(issuer, person);
         id_token["aud"] = CLIENT_ID.into();
-        id_token["name"] = person.into();
+        if self.settings.has_full_tokens {
+            id_token["name"] = person.into();
+        }
         if let Some(nonce) = nonce {
             id_token["nonce"] = nonce.into();
         }

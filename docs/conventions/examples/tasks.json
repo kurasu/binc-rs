@@ -44,5 +44,6 @@
     { "node": 12, "name": "Tell the neighbours", "status": "waiting" },
     { "node": 13, "name": "Decorate", "status": "needs-action" },
     { "node": 15, "name": "Water the flowers", "status": "needs-action" }
-  ]
+  ],
+  "events": []
 }

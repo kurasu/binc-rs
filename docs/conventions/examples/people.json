@@ -26,5 +26,6 @@
       "contacts": [{ "kind": "chat", "value": "@priya" }]
     }
   ],
-  "tasks": []
+  "tasks": [],
+  "events": []
 }

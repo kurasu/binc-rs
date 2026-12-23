@@ -16,12 +16,16 @@ const TASK: &str = "binc.task";
 const PERSON: &str = "binc.person";
 const CONTACT: &str = "binc.contact";
 const PARTICIPANT: &str = "binc.participant";
+const EVENT: &str = "binc.event";
+const CHANGE: &str = "binc.event.change";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
 const PEOPLE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b01");
 const TASKS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b02");
 const ASSIGNED: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b03");
+const EVENTS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b05");
+const REPEATING: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b06");
 const NOWHERE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b04");
 
 /// One brown pixel
@@ -223,6 +227,214 @@ fn assigned() -> Result<Document> {
     })
 }
 
+/// Add something that starts at a time, with attributes that are all texts, except for times
+fn plan(
+    tx: &mut Transaction,
+    parent: NodeId,
+    name: &str,
+    start: &str,
+    others: &[(&str, &str)],
+) -> Edit<NodeId> {
+    let mut attributes = vec![("start", time(start))];
+    for (attribute, value) in others {
+        let is_time = ["duration", "of"].contains(attribute);
+        let value = if is_time {
+            time(value)
+        } else {
+            (*value).into()
+        };
+        attributes.push((attribute, value));
+    }
+    add(tx, parent, EVENT, name, &attributes)
+}
+
+/// Everything with a time zone is in the past, because countries can still change the rules for later years
+fn events() -> Result<Document> {
+    document(EVENTS, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let people = tx.add_source(PEOPLE, "People", "people.binc")?;
+        let party = add(tx, root, "", "Spring party", &[])?;
+        let meeting = [
+            ("duration", "PT1H30M"),
+            ("location", "Room 1"),
+            ("text", "Bring your ideas.\nAnd a pen."),
+            ("uid", "9b0d7c1a-3d5e-4f0e-8f5b-1c2d3e4f5a02"),
+        ];
+        let start = "2026-03-12T18:00[Europe/Berlin]";
+        let meeting = plan(tx, party, "Planning", start, &meeting)?;
+        tx.set_tag(meeting, "important")?;
+        let tom = Reference::to(people, NodeId::new(7), "Tom");
+        let guest = [("person", tom.into()), ("reply", "accepted".into())];
+        add(tx, meeting, PARTICIPANT, "Tom", &guest)?;
+        add(tx, meeting, PARTICIPANT, "Somebody from the venue", &[])?;
+        // Still a task, although it is in an event
+        add(tx, meeting, TASK, "Print the plan", &[])?;
+        // Summer time begins in that night
+        let start = "2026-03-28T19:00[Europe/Berlin]";
+        plan(tx, party, "Party", start, &[("duration", "PT8H")])?;
+        let start = "2026-03-28T09:00[Europe/Berlin]";
+        plan(tx, party, "Rent a van", start, &[("duration", "P1D")])?;
+        let trip = [("duration", "P3D"), ("status", "tentative")];
+        plan(tx, root, "Company trip", "2026-06-12", &trip)?;
+        // Hours don't fit to a day
+        let hours = [("duration", "PT5H")];
+        plan(tx, root, "Open day", "2026-06-20", &hours)?;
+        // At 7:00, wherever somebody is
+        plan(tx, root, "Wake-up call", "2026-03-29T07:00", &[])?;
+        let start = "2026-03-20T15:00[America/New_York]";
+        plan(tx, root, "Video call", start, &[("duration", "PT1H")])?;
+        // A time zone that nobody knows
+        let start = "2026-04-01T12:00[Example/Nowhere]";
+        plan(tx, root, "Call the station", start, &[("duration", "PT1H")])?;
+        let start = "2026-05-02T20:00[Europe/Berlin]";
+        plan(tx, root, "Concert", start, &[("status", "cancelled")])?;
+        // From another program, or a later version
+        let postponed = [("status", "postponed")];
+        plan(tx, root, "Market", "2026-05-09", &postponed)?;
+        // Not times that somebody can plan with
+        plan(tx, root, "Webinar", "2026-03-25T17:00Z", &[])?;
+        let soon = [
+            ("start", "soon".into()),
+            ("com.example.color", "red".into()),
+        ];
+        add(tx, root, EVENT, "Fireworks", &soon)?;
+        // In something that only one application knows, and in a task
+        let note = add(tx, root, "com.example.note", "Ideas", &[])?;
+        plan(tx, note, "Picnic", "2026-07-04", &[])?;
+        let tent = add(tx, root, TASK, "Set up the tent", &[])?;
+        let start = "2026-03-27T08:00[Europe/Berlin]";
+        plan(tx, tent, "Delivery", start, &[("duration", "PT30M")])?;
+        Ok(())
+    })
+}
+
+fn repeating() -> Result<Document> {
+    document(REPEATING, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let people = tx.add_source(PEOPLE, "People", "people.binc")?;
+        let tom = Reference::to(people, NodeId::new(7), "Tom Reed");
+
+        // Everything that can change
+        let weekly = [
+            ("duration", "PT1H30M"),
+            ("repeat", "FREQ=WEEKLY;COUNT=4"),
+            ("location", "Room 1"),
+        ];
+        let start = "2026-03-16T10:00[Europe/Berlin]";
+        let weekly = plan(tx, root, "Weekly meeting", start, &weekly)?;
+        let accepted = ("reply", "accepted".into());
+        let guest = [("person", tom.clone().into()), accepted.clone()];
+        add(tx, weekly, PARTICIPANT, "Tom Reed", &guest)?;
+        add(tx, weekly, PARTICIPANT, "Lena Fischer", &[accepted])?;
+        let cancelled = [
+            ("of", time("2026-03-23T10:00")),
+            ("status", "cancelled".into()),
+        ];
+        add(tx, weekly, CHANGE, "", &cancelled)?;
+        let long = [
+            ("of", time("2026-03-30T10:00")),
+            ("start", time("2026-03-30T14:00[Europe/Berlin]")),
+            ("duration", time("PT3H")),
+            ("location", "Room 2".into()),
+        ];
+        let long = add(tx, weekly, CHANGE, "Long meeting", &long)?;
+        // The same person with another name, somebody without a reference, and somebody new
+        let guest = [("person", tom.into()), ("reply", "tentative".into())];
+        add(tx, long, PARTICIPANT, "Tom", &guest)?;
+        let declined = [("reply", "declined".into())];
+        add(tx, long, PARTICIPANT, "Lena Fischer", &declined)?;
+        add(tx, long, PARTICIPANT, "A guest", &[])?;
+        // One more. The time zone was another one before, but that doesn't count.
+        let extra = [("of", time("2026-04-02T10:00[America/New_York]"))];
+        add(tx, weekly, CHANGE, "", &extra)?;
+
+        // Two people have changed the same time, and in the end there is no location
+        let reading = [
+            ("duration", "PT2H"),
+            ("repeat", "FREQ=WEEKLY;COUNT=2"),
+            ("location", "Library"),
+        ];
+        let start = "2026-05-05T19:00[Europe/Berlin]";
+        let reading = plan(tx, root, "Reading club", start, &reading)?;
+        let first = [
+            ("of", time("2026-05-12T19:00")),
+            ("status", "tentative".into()),
+            ("location", "Room 3".into()),
+        ];
+        add(tx, reading, CHANGE, "", &first)?;
+        let second = [
+            ("of", time("2026-05-12T19:00")),
+            ("start", time("2026-05-13")),
+            ("location", "".into()),
+        ];
+        add(tx, reading, CHANGE, "", &second)?;
+
+        // Changes that have no effect: of another kind, and of no time
+        let choir = [("repeat", "FREQ=WEEKLY;COUNT=2")];
+        let choir = plan(tx, root, "Choir", "2026-01-07", &choir)?;
+        for of in [Some(time("2026-01-14T10:00")), None] {
+            let mut change = vec![("status", "cancelled".into())];
+            change.extend(of.map(|of| ("of", of)));
+            add(tx, choir, CHANGE, "", &change)?;
+        }
+
+        // The clocks change: it is skipped, happens twice, and is at another time in UTC
+        let backup = [("duration", "PT1H"), ("repeat", "FREQ=DAILY;COUNT=3")];
+        let start = "2026-03-28T02:30[Europe/Berlin]";
+        plan(tx, root, "Backup", start, &backup)?;
+        let start = "2026-10-25T02:30[Europe/Berlin]";
+        let hours = [("duration", "PT2H")];
+        let maintenance = plan(tx, root, "Maintenance", start, &hours)?;
+        // It doesn't repeat, but there is one more
+        let extra = [("of", time("2026-11-01T02:30"))];
+        add(tx, maintenance, CHANGE, "", &extra)?;
+        let start = "2026-10-21T10:00[Europe/Berlin]";
+        let rule = "FREQ=DAILY;INTERVAL=2;UNTIL=20261029T090000Z";
+        plan(tx, root, "Watering", start, &[("repeat", rule)])?;
+
+        // The other forms of UNTIL
+        let rule = "FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20260116T070000";
+        let run = [("duration", "PT45M"), ("repeat", rule)];
+        plan(tx, root, "Morning run", "2026-01-05T07:00", &run)?;
+        let rule = "FREQ=DAILY;UNTIL=20260703";
+        let cleaning = [("repeat", rule)];
+        plan(tx, root, "Cleaning", "2026-07-01", &cleaning)?;
+
+        // The start is not a Tuesday, but the first of the three
+        let rule = "FREQ=WEEKLY;BYDAY=TU;COUNT=3";
+        let course = [("duration", "PT2H"), ("repeat", rule)];
+        let start = "2026-09-03T18:00[Europe/Berlin]";
+        plan(tx, root, "Course", start, &course)?;
+
+        // Days that don't exist in every month or year
+        let rent = [("repeat", "FREQ=MONTHLY;COUNT=3")];
+        plan(tx, root, "Pay the rent", "2026-01-31", &rent)?;
+        let leap = [("repeat", "FREQ=YEARLY")];
+        plan(tx, root, "Leap day", "2024-02-29", &leap)?;
+
+        // The last Friday, and the last day of work
+        let start = "2026-01-30T12:00[Europe/Berlin]";
+        let lunch = [("repeat", "FREQ=MONTHLY;BYDAY=-1FR")];
+        plan(tx, root, "Team lunch", start, &lunch)?;
+        let rule = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3";
+        plan(
+            tx,
+            root,
+            "Close the books",
+            "2026-01-30",
+            &[("repeat", rule)],
+        )?;
+
+        // No program can know this one
+        let walk = [("repeat", "every full moon")];
+        plan(tx, root, "Night walk", "2026-01-03T20:00", &walk)?;
+        // There is no such day after the first
+        let rule = "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30";
+        plan(tx, root, "Never again", "2026-02-01", &[("repeat", rule)])?;
+        Ok(())
+    })
+}
+
 /// All example files, with their contents
 pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/conventions/examples");
@@ -231,6 +443,8 @@ pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
         ("people.binc", people()?),
         ("tasks.binc", tasks()?),
         ("assigned.binc", assigned()?),
+        ("events.binc", events()?),
+        ("repeating.binc", repeating()?),
     ] {
         let mut bytes = vec![];
         document.write(&mut bytes)?;

@@ -24,7 +24,7 @@ itself which person somebody is, and has to ask once. More would need a change t
 
 ## `binc.participant`
 
-Somebody who takes part in a [task](task.md) or an event, as a node in it.
+Somebody who takes part in a [task](task.md) or an [event](event.md), as a node in it.
 
 | Field | Value |
 |---|---|

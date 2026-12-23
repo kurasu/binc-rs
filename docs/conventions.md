@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided, except [some details of repeated events](conventions/event.md#to-confirm). Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -112,26 +112,11 @@ that tools show, such as `2027-01-11T18:00:00[Europe/Berlin]`, and that text is 
 The meaning comes from iCalendar and vCard, because everybody has data in those. Names are those of their newer forms in JSON,
 [JSCalendar](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendarbis/) and [JSContact](https://www.rfc-editor.org/rfc/rfc9553.html), where they are easier to understand.
 
-### Tasks and people
-
-These have their own pages, with [example files](conventions/examples):
+Each has its own page, with [example files](conventions/examples):
 
 - [`binc.task`](conventions/task.md)
 - [`binc.person`](conventions/person.md), with `binc.contact` and `binc.participant`
-
-### `binc.event`
-
-| Field | Value | iCalendar |
-|---|---|---|
-| `start` | A planned time. The only field that has to be there. | `DTSTART` |
-| `duration` | A length, such as `PT1H30M`, or in days, such as `P2D`, if `start` is a day. It isn't the end, so that moving an event changes one value. | `DURATION` |
-| `status` | Missing: `confirmed`. `tentative`, `cancelled`. | `STATUS` |
-| `location` | String | `LOCATION` |
-| `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO`. Most languages have a library for it. It is text because it is a rule and not a time. If it has an end (`UNTIL`), that is a date inside of the text. | `RRULE` |
-| Nodes of type `binc.participant` | [Somebody who takes part](conventions/person.md#bincparticipant) | `ATTENDEE`, `PARTSTAT` |
-| Nodes of type `binc.event.change` | One time of a repeated event that is different: `of` is when it would have been, a time of the same kind as `start`, and the other fields are what changes. `cancelled` takes it out. | `RECURRENCE-ID`, `EXDATE` |
-
-If the start of a repeated event changes, `of` has to change with it, by the program that does it. iCalendar has the same problem.
+- [`binc.event`](conventions/event.md), with `binc.event.change`
 
 ### Not now
 
@@ -150,22 +135,27 @@ Rights are for whole documents. So what not everybody may see has to be in anoth
 
 As text, with **example files** next to it: a document, and what a program should find in it. There is no language for schemas, as decided in SP7.
 
-There is one page for each convention, with its own list of changes. They don't belong to binc v2, so that neither has to wait for the other. [Tasks](conventions/task.md) and [people](conventions/person.md) have one so far. Events are only described [here](#bincevent).
+There is one page for each convention, with its own list of changes. They don't belong to binc v2, so that neither has to wait for the other.
 
 ### Example files
 
-They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all tasks and people in it, in the order of the document. To test a program, read the first and compare what it has found:
+They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks and events in it, in the order of the document. To test a program, read the first and compare what it has found:
 
 - `node` is the id in the document. All names are those of the fields, and what is missing or unknown is left out.
-- `status` is always there, and `needs-action` if nothing else is known. Its other values are as in the document.
+- `status` is always there, and `needs-action` or `confirmed` if nothing else is known. Its other values are as in the document.
 - Times are written as in [SP16](spec-proposals/sp16-times.md#text).
 - A reference has the `name` to show, and also the `node` if it was found, with the address of its `document` if that is another one.
 - Tags are sorted by name. A `photo` has its format and the number of bytes.
+- An event has `times`, the first ten at which it takes place, in the order of the times that they had before any change. Each has:
+    - `start`, on the clock there. If the clock skips that time, it is the one that the clock shows instead.
+    - `last`, the last day, for days. Otherwise `end`, on the same clock, if it has one.
+    - `moment`, which is the start in UTC, if the time zone is known.
+    - `of`, only if it isn't the same as `start`, and the fields that are different this time.
 - Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in.
 
 A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
 
-`conformance/reference/conventions.py` finds the same, in about 170 lines of Python:
+`conformance/reference/conventions.py` finds the same, in about 260 lines of Python, and `repeating.py` next to it has the rules for repeating:
 
 ```bash
 python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc

@@ -138,7 +138,7 @@ cargo run -p binc-conformance -- check-server 127.0.0.1:2526 /path/of/the/direct
 
 ## Conventions
 
-The [conventions for data](../docs/conventions.md), such as tasks and people, have example files of their own, because they are not a part of the format. `reference/conventions.py` finds what is in them.
+The [conventions for data](../docs/conventions.md), such as tasks and people, have example files of their own, because they are not a part of the format. `reference/conventions.py` finds what is in them, and `reference/repeating.py` when an event takes place.
 
 ## Running the tests
 

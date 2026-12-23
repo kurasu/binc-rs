@@ -25,6 +25,8 @@ use binc_repo::{DocumentUrl, LoginInfo, Token, TokenFuture, Tokens};
 use oidc::{Granted, Provider};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use web_time::SystemTime;
@@ -58,6 +60,12 @@ impl std::error::Error for Error {}
 
 /// Tokens that expire this soon are replaced
 const MARGIN: Duration = Duration::from_secs(20);
+
+/// The password store usually answers at once
+#[cfg(not(target_arch = "wasm32"))]
+const STORE_PATIENCE: Duration = Duration::from_secs(2);
+#[cfg(not(target_arch = "wasm32"))]
+const STORE_WAITS: &str = "waiting for the password store of this computer, which may be asking for permission in another window";
 
 /// A login that is in use
 #[derive(Clone)]
@@ -221,9 +229,56 @@ impl Tokens for Logins {
         } else {
             let _ = sender.send(Ok(None));
         }
-        Box::pin(async {
+        let answer = async {
             let stopped = |_| Err("the login failed because of a bug".to_string());
             receiver.await.unwrap_or_else(stopped)
-        })
+        };
+        #[cfg(target_arch = "wasm32")]
+        return Box::pin(answer);
+        // macOS asks for permission in a window that is easy to miss, also again when a program has changed. The next
+        // attempt gets the token if the user has allowed it by then.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let logins = self.clone();
+            Box::pin(async move {
+                tokio::pin!(answer);
+                loop {
+                    tokio::select! {
+                        answer = &mut answer => return answer,
+                        () = tokio::time::sleep(STORE_PATIENCE) => {
+                            if logins.0.store.is_waiting.load(Ordering::Relaxed) {
+                                return Err(STORE_WAITS.to_string());
+                            }
+                        }
+                    }
+                }
+            })
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// As when macOS asks the user for permission
+    #[test]
+    fn password_store_that_waits() {
+        let folder = std::env::temp_dir().join(format!("binc-login-waits-{}", std::process::id()));
+        let logins = Logins::in_folder(&folder);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = DocumentUrl::parse("bincs://example.com").unwrap();
+        let ask =
+            || runtime.block_on(async { logins.token(&server, None).await.map(|t| t.is_some()) });
+        let guard = runtime.block_on(logins.0.refreshing.lock());
+        logins.0.store.is_waiting.store(true, Ordering::Relaxed);
+        assert_eq!(ask(), Err(STORE_WAITS.to_string()));
+        logins.0.store.is_waiting.store(false, Ordering::Relaxed);
+        drop(guard);
+        assert_eq!(ask(), Ok(false));
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

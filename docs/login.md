@@ -206,7 +206,8 @@ Two more things follow from this:
   tokens are only kept in memory. After loading the page again, one click is enough while the provider remembers the
   user.
 
-Programs keep the refresh token in the system's password store, so that nobody has to log in every hour. If there is
+Programs keep the refresh token in the system's password store, so that nobody has to log in every hour. macOS asks for
+permission in a window of its own when another program wants to read it, and also when a program was built again. If there is
 none, they use a file that only the user can read. Several programs can share a login, so only one at a time may
 refresh it: many providers replace the refresh token each time, and end the login if an old one is used.
 

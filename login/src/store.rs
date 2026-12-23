@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use web_time::SystemTime;
 
 /// What programs are called in the password store
@@ -18,6 +19,8 @@ pub(crate) struct Store {
     /// For the locks, and for the logins that are not in the password store. Without it, nothing is stored.
     folder: Option<PathBuf>,
     use_password_store: bool,
+    /// Whether the password store hasn't answered yet. It may be asking the user for permission.
+    pub is_waiting: AtomicBool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,7 +43,15 @@ impl Store {
         Store {
             folder,
             use_password_store,
+            is_waiting: AtomicBool::new(false),
         }
+    }
+
+    fn wait_for<T>(&self, answer: impl FnOnce() -> T) -> T {
+        self.is_waiting.store(true, Ordering::Relaxed);
+        let answer = answer();
+        self.is_waiting.store(false, Ordering::Relaxed);
+        answer
     }
 
     fn path(&self, server: &str, extension: &str) -> Option<PathBuf> {
@@ -73,7 +84,7 @@ impl Store {
             // This is newer than what may be in the password store, see `save`
             Some(Ok(text)) => Some(text),
             Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(local_error(e)),
-            _ => match self.entry(server).map(|e| e.get_password()) {
+            _ => match (self.entry(server)).map(|e| self.wait_for(|| e.get_password())) {
                 Some(Ok(text)) => Some(text),
                 None | Some(Err(keyring::Error::NoEntry)) => None,
                 Some(Err(e)) => {
@@ -135,7 +146,7 @@ impl Store {
         let text = serde_json::to_string(&stored).map_err(local_error)?;
         let path = self.path(server, "json");
         if let Some(entry) = self.entry(server) {
-            match entry.set_password(&text) {
+            match self.wait_for(|| entry.set_password(&text)) {
                 Ok(()) => {
                     return match path.map(fs::remove_file) {
                         Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(local_error(e)),

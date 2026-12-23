@@ -392,7 +392,8 @@ impl Tree {
             });
         });
         if may_add {
-            return add(window, cx);
+            // The tree is in use until this returns
+            return window.defer(cx, move |window, cx| add(window, cx));
         }
         let title = format!("Add {type_name} to a document of another application?");
         let text = format!(

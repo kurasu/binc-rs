@@ -660,6 +660,40 @@ fn events() {
     test.picture("a change of a wrong time");
 }
 
+/// Tasks, people and events can be added anywhere, but in a document of another application only after a question
+fn adding() {
+    let mut test = Test::new();
+    test.click("start New");
+    let root = |test: &mut Test, choice: &str| {
+        let at = test.part_of("node 0", (0.5, 0.5));
+        test.click_at(at, MouseButton::Right);
+        test.click(choice);
+    };
+    root(&mut test, "choice Add event inside");
+    test.write("Choir");
+    test.keys("enter");
+    let new = test.read(Store::selected);
+    assert_eq!(test.name(new), "Choir");
+    assert_ne!(test.text(new, "uid"), "");
+    test.picture("new event");
+
+    test.transact(|tx| tx.set_string(ROOT, "binc.type", "https://example.com/drawing"));
+    let count = test.view().nodes().len();
+    root(&mut test, "choice Add task inside");
+    test.picture("question about another application");
+    test.keys("escape");
+    assert_eq!(test.view().nodes().len(), count);
+    root(&mut test, "choice Add task inside");
+    test.click("answer Add");
+    test.write("Draw");
+    test.keys("enter");
+    let new = test.read(Store::selected);
+    assert_eq!(test.name(new), "Draw");
+    // Now it has one, and the next one is added at once
+    root(&mut test, "choice Add task inside");
+    assert_eq!(test.view().nodes().len(), count + 2);
+}
+
 /// The form for people, and references to them
 fn people() {
     let mut test = Test::open(&example("people"));
@@ -1311,12 +1345,13 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 14] = [
+    let all: [(&str, fn()); 15] = [
         ("typing", typing),
         ("values", values),
         ("mouse", mouse),
         ("tasks", tasks),
         ("events", events),
+        ("adding", adding),
         ("people", people),
         ("comments", comments),
         ("history", history),

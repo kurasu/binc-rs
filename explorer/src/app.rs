@@ -19,8 +19,8 @@ use binc::node_id::NodeId;
 use binc_repo::{Location, ServerStatus};
 use binc_view::search::Query;
 use gpui::{
-    Action, AnyElement, App, Bounds, ClipboardItem, Context, DragMoveEvent, Empty, Entity,
-    FocusHandle, Focusable, Menu, MenuItem, PathPromptOptions, SharedString, Subscription,
+    Action, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, DragMoveEvent, Empty,
+    Entity, FocusHandle, Focusable, Menu, MenuItem, PathPromptOptions, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*,
     px, size,
 };
@@ -198,36 +198,39 @@ pub fn open_window(
 
 /// Show a document, and a node in it. A window that has it already comes to the front.
 pub fn show(place: Place, node: Option<NodeId>, cx: &mut App) {
-    // The window that asks for this may be in use now
-    cx.defer(move |cx| {
-        let windows = explorers(cx);
-        let has_it = |w: &&WindowHandle<Explorer>| {
-            let store = w.read(cx).ok().map(|e| e.parts.store.read(cx));
-            store.is_some_and(|s| s.place().as_ref() == Some(&place))
-        };
-        if let Some(window) = windows.iter().find(has_it).copied() {
-            let _ = window.update(cx, |this, window, cx| {
-                window.activate_window();
-                if let Some(node) = node {
-                    this.parts
-                        .store
-                        .update(cx, |store, cx| store.select(node, cx));
-                }
-            });
-            return;
-        }
-        let is_unused = |w: &WindowHandle<Explorer>| {
-            let explorer = w.read(cx).ok();
-            explorer.is_some_and(|e| e.parts.store.read(cx).is_unused())
-        };
-        let open = move |this: &mut Explorer, cx: &mut Context<Explorer>| {
-            this.change(cx, |store, cx| store.open(place, node, cx));
-        };
-        match windows.into_iter().find(is_unused) {
-            Some(window) => _ = window.update(cx, |this, _, cx| open(this, cx)),
-            None => open_window(cx, open),
-        }
-    });
+    // The window that asks for this may be in use now. `defer` would do nothing while the program starts.
+    let showing = async move |cx: &mut AsyncApp| cx.update(|cx| show_now(place, node, cx));
+    cx.spawn(showing).detach();
+}
+
+fn show_now(place: Place, node: Option<NodeId>, cx: &mut App) {
+    let windows = explorers(cx);
+    let has_it = |w: &&WindowHandle<Explorer>| {
+        let store = w.read(cx).ok().map(|e| e.parts.store.read(cx));
+        store.is_some_and(|s| s.place().as_ref() == Some(&place))
+    };
+    if let Some(window) = windows.iter().find(has_it).copied() {
+        let _ = window.update(cx, |this, window, cx| {
+            window.activate_window();
+            if let Some(node) = node {
+                this.parts
+                    .store
+                    .update(cx, |store, cx| store.select(node, cx));
+            }
+        });
+        return;
+    }
+    let is_unused = |w: &WindowHandle<Explorer>| {
+        let explorer = w.read(cx).ok();
+        explorer.is_some_and(|e| e.parts.store.read(cx).is_unused())
+    };
+    let open = move |this: &mut Explorer, cx: &mut Context<Explorer>| {
+        this.change(cx, |store, cx| store.open(place, node, cx));
+    };
+    match windows.into_iter().find(is_unused) {
+        Some(window) => _ = window.update(cx, |this, _, cx| open(this, cx)),
+        None => open_window(cx, open),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

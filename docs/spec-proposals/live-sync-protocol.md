@@ -329,7 +329,7 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each document, and deleting documents.
+- Rights for each document. Moving and deleting documents is proposed in [SP18](sp18-move-and-delete.md).
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the

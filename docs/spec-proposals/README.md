@@ -72,6 +72,10 @@ applications may edit what they know in the documents of others.
 **Accepted by the spec owner on 2026-12-23,** also for the conventions: [SP17](sp17-references.md), documents that use the nodes of other documents: a list of sources, with the id 33, and an
 attribute type for references, with the id 86. Implemented.
 
+## Round 11
+
+**Proposed on 2026-12-23,** and waiting for a decision: [SP18](sp18-move-and-delete.md), moving, renaming and deleting documents on a server, with a trash. It only adds to the live sync protocol, and not to the format.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

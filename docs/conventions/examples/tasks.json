@@ -16,6 +16,12 @@
           "name": "Look at rooms",
           "status": "in-process",
           "tasks": [{ "node": 5, "name": "The one at the lake", "status": "needs-action" }]
+        },
+        {
+          "node": 17,
+          "name": "Get the key",
+          "status": "needs-action",
+          "tasks": [{ "node": 18, "name": "Ask who has it", "status": "needs-action" }]
         }
       ]
     },

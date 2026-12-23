@@ -43,44 +43,44 @@ A program that makes a reference writes the name into it, also for a person in t
 
 ## Examples
 
-[`people.binc`](examples/people.binc) and [what is in it](examples/people.json). Some have everything, and some only a name. Donny has a birthday that isn't a day, and a kind of contact that is unknown. The last two have other types, so they
+[`people.binc`](examples/people.binc) and [what is in it](examples/people.json). Some have everything, and some only a name. Priya Nair has a birthday that isn't a day, and a kind of contact that is unknown. The last two have other types, so they
 aren't people for a program that follows this page.
 
 ```
-Bowling team  #1
-  Walter Sobchak  binc.person  uid=2f1c1c1e-5a0b-4a57-8a55-6f7d6a1d9a10  organization=Sobchak Security  birthday=1946-05-01  #2
+Planning team  #1
+  Walter Sobchak  binc.person  uid=2f1c1c1e-5a0b-4a57-8a55-6f7d6a1d9a10  organization=Example Events  birthday=1980-05-01  #2
     binc.contact  kind=email  value=walter@example.com  label=work  #3
     binc.contact  kind=phone  value=+1 555 0100  #4
-    binc.contact  kind=address  value=1 Example Street\nLos Angeles  label=home  #5
+    binc.contact  kind=address  value=1 Example Street\nExampletown  label=home  #5
     binc.contact  kind=url  value=https://example.com/walter  #6
-  The Dude  binc.person  birthday=--12-04  photo=PNG, 69 bytes  #7
-Maude Lebowski  binc.person  #8
-Donny  binc.person  birthday=in May  com.example.color=red  #9
-  binc.contact  kind=ham-radio  value=KD9XYZ  com.example.band=40  #10
-  League 1990  com.example.trophy  #11
+  Tom Reed  binc.person  birthday=--08-17  photo=PNG, 69 bytes  #7
+Ines Costa  binc.person  #8
+Priya Nair  binc.person  birthday=in May  com.example.color=red  #9
+  binc.contact  kind=chat  value=@priya  com.example.order=2  #10
+  Vegetarian  com.example.diet  #11
 Not a person for others  person  #12
 Not known yet  binc.person2  #13
 ```
 
 [`assigned.binc`](examples/assigned.binc) and [what is in it](examples/assigned.json). Tasks with people from the same document and from `people.binc`. Some have other names now than in the reference, and some can't be found:
 
-- "Wash the car" and "Clean the shoes" mean nodes that are gone. For the second one, not even the name is known.
-- "Drive the limousine" uses a document that doesn't exist.
-- "Oil the lane" has a text and not a reference.
+- "Cancel the lease" and "Return the keys" mean nodes that are gone. For the second one, not even the name is known.
+- "Drive the van" uses a document that doesn't exist.
+- "Water the plants" has a text and not a reference.
 
 ```
-Jackie Treehorn  binc.person  #1
-League  #2
-  Order drinks  binc.task  assignee=Jackie Treehorn (#1)  #3
-  Bring the rug  binc.task  assignee=Walter (People#2)  #4
-  Wash the car  binc.task  assignee=Theodore (People#999)  #5
-  Clean the shoes  binc.task  assignee=#998  #6
-  Drive the limousine  binc.task  assignee=Brandt (Others#2)  #7
-  Oil the lane  binc.task  assignee=Maude  #8
-  Prepare the final  binc.task  assignee=Walter Sobchak (People#2)  #9
-    Dude  binc.participant  person=The Dude (People#7)  reply=accepted  #10
-    Jackie Treehorn  binc.participant  person=Jackie Treehorn (#1)  reply=declined  #11
-    Somebody from the bar  binc.participant  #12
+Lena Fischer  binc.person  #1
+Office move  #2
+  Order drinks  binc.task  assignee=Lena Fischer (#1)  #3
+  Pack the books  binc.task  assignee=Walter (People#2)  #4
+  Cancel the lease  binc.task  assignee=Karl (People#999)  #5
+  Return the keys  binc.task  assignee=#998  #6
+  Drive the van  binc.task  assignee=Marco (Others#2)  #7
+  Water the plants  binc.task  assignee=Ines  #8
+  Carry the desks  binc.task  assignee=Walter Sobchak (People#2)  #9
+    Tom  binc.participant  person=Tom Reed (People#7)  reply=accepted  #10
+    Lena Fischer  binc.participant  person=Lena Fischer (#1)  reply=declined  #11
+    A neighbour  binc.participant  #12
 ```
 
 ## Changes

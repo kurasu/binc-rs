@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided, except [one question about smaller tasks](conventions/task.md#open). Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -195,6 +195,7 @@ What building it has shown:
 - **When two tasks are joined** by an edit, everything that the program doesn't know goes along, but comments can't be moved to another node. If the first one is an empty line, only that is removed, so the task
   stays the same one for others.
 - **A converted task has no `completed`,** because the time is unknown. So a program has to expect that.
+- **Tasks in groups** are shown as if the groups weren't there. Moving a task next to one in a group puts it into that group, and a `status` of anything that isn't a task is left alone.
 - **The name in a reference** should also be written for people in the same document. It is all that is left to show after they were removed.
 
 It doesn't show `due`, `start`, `text`, or `binc.participant` yet, but keeps them. It also only shows tasks in its own documents.

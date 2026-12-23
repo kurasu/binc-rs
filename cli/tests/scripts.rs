@@ -716,7 +716,7 @@ fn use_sources(s: &Script, place: &str) {
     let at = |doc: &str, node: &str| format!("{doc}#{node}");
     assert_eq!(run(&["new", &people]).text(), "");
     assert_eq!(run(&["new", &plan]).text(), "");
-    run(&["add", &people, "--name", "Donny"]).text();
+    run(&["add", &people, "--name", "Priya"]).text();
     run(&["add", &people, "--name", "Walter Sobchak"]).text();
     assert_eq!(run(&["source", &plan]).text(), "");
     let added = ["source", &plan, &people, "--name", "People"];
@@ -738,18 +738,18 @@ fn use_sources(s: &Script, place: &str) {
     run(&["add", &plan, "--name", "Pay", "who=1#1"]).text();
     let text = run(&["tree", &plan]);
     assert!(text.text().contains("who=Walter Sobchak (People#2)"));
-    assert!(text.text().contains("who=Donny (People#1)"));
+    assert!(text.text().contains("who=Priya (People#1)"));
     assert_eq!(run(&["cat", &at(&plan, "1"), "who"]).text(), "People#2\n");
-    let missing = run(&["set", &at(&plan, "1"), "who=People#/Maude", "--json"]);
+    let missing = run(&["set", &at(&plan, "1"), "who=People#/Ines", "--json"]);
     assert_eq!(missing.failed(), (3, "not_found".to_string()));
     let unknown = run(&["set", &at(&plan, "1"), "who=Nobody#1", "--json"]);
     assert_eq!(unknown.failed(), (2, "usage".to_string()));
 
     // Nodes of the same document, also one that is new
     let edits = r#"
-        {"op": "add", "name": "Bowling", "as": "game", "attributes": {"after": {"type": "reference", "value": "/Pay"}}}
+        {"op": "add", "name": "Concert", "as": "game", "attributes": {"after": {"type": "reference", "value": "/Pay"}}}
         {"op": "set", "node": "/Pay", "attributes": {"before": {"type": "reference", "value": "$game"}, "who": "People#2"}}
-        {"op": "add", "parent": "$game", "name": "Lane", "attributes": {"in": {"type": "reference", "node": 3}}}
+        {"op": "add", "parent": "$game", "name": "Stage", "attributes": {"in": {"type": "reference", "node": 3}}}
     "#;
     let made = run_edit(s, &plan, edits);
     assert_eq!(made.code, 0, "{}", made.error);
@@ -760,13 +760,13 @@ fn use_sources(s: &Script, place: &str) {
     assert!(
         run(&["cat", &at(&plan, "2")])
             .text()
-            .contains("Bowling (#3)")
+            .contains("Concert (#3)")
     );
 
     // An edit can't add a source and read it at once, since nobody may have looked at the JSON
     let id = &run(&["cat", &people, "--json"]).json()[0]["attributes"]["binc.id"]["value"];
     let source = json!({"document": id, "name": "New", "address": "people.binc"});
-    let reference = json!({"type": "reference", "source": source, "node": 1, "name": "Donny"});
+    let reference = json!({"type": "reference", "source": source, "node": 1, "name": "Priya"});
     let first = json!({"op": "set", "node": 1, "attributes": {"a": reference}});
     let second =
         r#"{"op": "set", "node": 1, "attributes": {"b": {"type": "reference", "value": "New#1"}}}"#;
@@ -780,15 +780,15 @@ fn use_sources(s: &Script, place: &str) {
     assert_eq!(run(&["cat", &at(&fresh, "1"), "b"]).text(), "New#1\n");
 
     // In a copy, the references lead to the copies, and otherwise to where they did before
-    let exported = run(&["export", &at(&plan, "/Bowling")]);
+    let exported = run(&["export", &at(&plan, "/Concert")]);
     let lines = String::from_utf8(exported.output).unwrap();
     let copy = format!("{place}copy.binc");
     run(&["new", &copy]).text();
     run(&["add", &copy, "--name", "First"]).text();
     let imported = s.run_with(&["import", "-", &copy], &lines);
     assert_eq!(imported.text(), "#2\n");
-    let lane = &run(&["cat", &at(&copy, "3"), "--json"]).json()[0]["attributes"]["in"];
-    assert_eq!((&lane["node"], lane.get("source")), (&json!(2), None));
+    let stage = &run(&["cat", &at(&copy, "3"), "--json"]).json()[0]["attributes"]["in"];
+    assert_eq!((&stage["node"], stage.get("source")), (&json!(2), None));
     let after = &run(&["cat", &at(&copy, "2"), "--json"]).json()[0]["attributes"]["after"];
     assert_eq!((&after["node"], &after["name"]), (&json!(2), &json!("Pay")));
     assert_eq!(after["source"]["address"], "plan.binc");

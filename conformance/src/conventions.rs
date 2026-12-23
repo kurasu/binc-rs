@@ -67,17 +67,17 @@ fn people() -> Result<Document> {
     document(PEOPLE, |tx| {
         let root = NodeId::ROOT_NODE;
         // Only for order
-        let team = add(tx, root, "", "Bowling team", &[])?;
+        let team = add(tx, root, "", "Planning team", &[])?;
         let walter = [
             ("uid", "2f1c1c1e-5a0b-4a57-8a55-6f7d6a1d9a10".into()),
-            ("organization", "Sobchak Security".into()),
-            ("birthday", time("1946-05-01")),
+            ("organization", "Example Events".into()),
+            ("birthday", time("1980-05-01")),
         ];
         let walter = add(tx, team, PERSON, "Walter Sobchak", &walter)?;
         for (kind, value, label) in [
             ("email", "walter@example.com", "work"),
             ("phone", "+1 555 0100", ""),
-            ("address", "1 Example Street\nLos Angeles", "home"),
+            ("address", "1 Example Street\nExampletown", "home"),
             ("url", "https://example.com/walter", ""),
         ] {
             let mut contact = vec![("kind", kind.into()), ("value", value.into())];
@@ -86,23 +86,23 @@ fn people() -> Result<Document> {
             }
             add(tx, walter, CONTACT, "", &contact)?;
         }
-        let dude = [("birthday", time("--12-04")), ("photo", photo.into())];
-        add(tx, team, PERSON, "The Dude", &dude)?;
+        let tom = [("birthday", time("--08-17")), ("photo", photo.into())];
+        add(tx, team, PERSON, "Tom Reed", &tom)?;
         // Only a name, and not below anything
-        add(tx, root, PERSON, "Maude Lebowski", &[])?;
+        add(tx, root, PERSON, "Ines Costa", &[])?;
         // Values and nodes that nobody has to know, but keep: the birthday is a text
-        let donny = [
+        let priya = [
             ("birthday", "in May".into()),
             ("com.example.color", "red".into()),
         ];
-        let donny = add(tx, root, PERSON, "Donny", &donny)?;
-        let ham = [
-            ("kind", "ham-radio".into()),
-            ("value", "KD9XYZ".into()),
-            ("com.example.band", AttributeValue::U8(40)),
+        let priya = add(tx, root, PERSON, "Priya Nair", &priya)?;
+        let chat = [
+            ("kind", "chat".into()),
+            ("value", "@priya".into()),
+            ("com.example.order", AttributeValue::U8(2)),
         ];
-        add(tx, donny, CONTACT, "", &ham)?;
-        add(tx, donny, "com.example.trophy", "League 1990", &[])?;
+        add(tx, priya, CONTACT, "", &chat)?;
+        add(tx, priya, "com.example.diet", "Vegetarian", &[])?;
         // Similar names, which mean something else
         add(tx, root, "person", "Not a person for others", &[])?;
         add(tx, root, "binc.person2", "Not known yet", &[])?;
@@ -163,6 +163,10 @@ fn tasks() -> Result<Document> {
         // In something that only one application knows
         let note = add(tx, root, "com.example.note", "Garden", &[])?;
         add(tx, note, TASK, "Water the flowers", &[])?;
+        // Still a part of "Book a room"
+        let later = add(tx, room, "", "Later", &[])?;
+        let key = add(tx, later, TASK, "Get the key", &[])?;
+        add(tx, key, TASK, "Ask who has it", &[])?;
         Ok(())
     })
 }
@@ -182,39 +186,39 @@ fn assigned() -> Result<Document> {
         let there =
             |source, node, name| -> AttributeValue { Reference::to(source, node, name).into() };
         // Those in the source
-        let (walter, dude) = (NodeId::new(2), NodeId::new(7));
+        let (walter, tom) = (NodeId::new(2), NodeId::new(7));
 
-        let jackie = add(tx, root, PERSON, "Jackie Treehorn", &[])?;
-        let league = add(tx, root, "", "League", &[])?;
+        let lena = add(tx, root, PERSON, "Lena Fischer", &[])?;
+        let office = add(tx, root, "", "Office move", &[])?;
         // Their names were others before
-        let drinks = [("assignee", here(jackie, "Jackie"))];
-        add(tx, league, TASK, "Order drinks", &drinks)?;
-        let rug = [("assignee", there(people, walter, "Walter"))];
-        add(tx, league, TASK, "Bring the rug", &rug)?;
+        let drinks = [("assignee", here(lena, "Lena"))];
+        add(tx, office, TASK, "Order drinks", &drinks)?;
+        let books = [("assignee", there(people, walter, "Walter"))];
+        add(tx, office, TASK, "Pack the books", &books)?;
         // They were removed, one from the source and one from this document
-        let car = [("assignee", there(people, NodeId::new(999), "Theodore"))];
-        add(tx, league, TASK, "Wash the car", &car)?;
+        let lease = [("assignee", there(people, NodeId::new(999), "Karl"))];
+        add(tx, office, TASK, "Cancel the lease", &lease)?;
         let gone = [("assignee", here(NodeId::new(998), ""))];
-        add(tx, league, TASK, "Clean the shoes", &gone)?;
+        add(tx, office, TASK, "Return the keys", &gone)?;
         // The source can't be opened
-        let limousine = [("assignee", there(nowhere, walter, "Brandt"))];
-        add(tx, league, TASK, "Drive the limousine", &limousine)?;
+        let van = [("assignee", there(nowhere, walter, "Marco"))];
+        add(tx, office, TASK, "Drive the van", &van)?;
         // Not a reference
-        let lane = [("assignee", "Maude".into())];
-        add(tx, league, TASK, "Oil the lane", &lane)?;
-        let final_game = [("assignee", there(people, walter, "Walter Sobchak"))];
-        let final_game = add(tx, league, TASK, "Prepare the final", &final_game)?;
+        let plants = [("assignee", "Ines".into())];
+        add(tx, office, TASK, "Water the plants", &plants)?;
+        let desks = [("assignee", there(people, walter, "Walter Sobchak"))];
+        let desks = add(tx, office, TASK, "Carry the desks", &desks)?;
         let guest = [
-            ("person", there(people, dude, "The Dude")),
+            ("person", there(people, tom, "Tom Reed")),
             ("reply", "accepted".into()),
         ];
-        add(tx, final_game, PARTICIPANT, "Dude", &guest)?;
+        add(tx, desks, PARTICIPANT, "Tom", &guest)?;
         let guest = [
-            ("person", here(jackie, "Jackie Treehorn")),
+            ("person", here(lena, "Lena Fischer")),
             ("reply", "declined".into()),
         ];
-        add(tx, final_game, PARTICIPANT, "Jackie Treehorn", &guest)?;
-        add(tx, final_game, PARTICIPANT, "Somebody from the bar", &[])?;
+        add(tx, desks, PARTICIPANT, "Lena Fischer", &guest)?;
+        add(tx, desks, PARTICIPANT, "A neighbour", &[])?;
         Ok(())
     })
 }

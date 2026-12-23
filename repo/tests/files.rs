@@ -519,10 +519,10 @@ fn a_source_is_read_while_others_edit_it() {
     let events = source.subscribe();
 
     // The other program can still save. This adds to the file.
-    add(&people, "Donny");
+    add(&people, "Priya");
     people.save().unwrap();
-    wait_for("Donny is there", || source_names(&source).len() == 2);
-    assert_eq!(source_names(&again), ["Walter", "Donny"]);
+    wait_for("Priya is there", || source_names(&source).len() == 2);
+    assert_eq!(source_names(&again), ["Walter", "Priya"]);
     assert_eq!(events.try_iter().collect::<Vec<_>>(), [Event::Changed]);
     // This replaces it
     people.compact(Keep::Nothing).unwrap().unwrap();
@@ -538,7 +538,7 @@ fn a_source_is_read_while_others_edit_it() {
     drop(people);
     let old = fs::read(&people_path).unwrap();
     let people = Repo::new().open(&people_path).unwrap();
-    add(&people, "Maude");
+    add(&people, "Ines");
     let new = people.to_bytes().unwrap();
     drop(people);
     let half = old.len() + (new.len() - old.len()) / 2;
@@ -546,7 +546,7 @@ fn a_source_is_read_while_others_edit_it() {
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(source_names(&source).len(), 2);
     fs::write(&people_path, &new).unwrap();
-    wait_for("Maude is there", || source_names(&source).len() == 3);
+    wait_for("Ines is there", || source_names(&source).len() == 3);
 
     // What was there stays when the file is gone
     fs::remove_file(&people_path).unwrap();

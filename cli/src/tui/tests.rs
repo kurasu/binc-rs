@@ -763,7 +763,7 @@ fn following_references() {
         });
         added.unwrap()
     };
-    add(&people, "Donny");
+    add(&people, "Priya");
     let walter = add(&people, "Walter Sobchak");
     let source = plan.add_source(&people, "People").unwrap();
     let task = add(&plan, "Book a room");
@@ -812,9 +812,9 @@ fn following_references() {
     s.press(KeyCode::Char('e'));
     s.wait_for("People#2");
     s.press(KeyCode::Backspace);
-    s.type_text("/Donny");
+    s.type_text("/Priya");
     s.press(KeyCode::Enter);
-    s.wait_for("Donny (People#1)");
+    s.wait_for("Priya (People#1)");
     s.press(KeyCode::Char('e'));
     s.type_text("2");
     s.press(KeyCode::Enter);

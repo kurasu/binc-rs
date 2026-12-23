@@ -1,7 +1,8 @@
 //! The fields for what is in the document. All of them store what was typed in the same way: texts at once, and what has
 //! to be read first, such as a time, at the end.
 
-use crate::conventions::{TimeUse, attribute};
+use crate::conventions::{EVENT, TimeUse, attribute, has_type};
+use crate::events;
 use crate::field::{Field, FieldEvent};
 use crate::store::Store;
 use crate::theme::Theme;
@@ -108,6 +109,11 @@ impl Slot {
                 let time = text.parse::<Time>().ok().filter(|t| time_use.accepts(t));
                 let examples = time_use.examples();
                 let time = time.ok_or_else(|| format!("Write it as {examples}"))?;
+                let nodes = store.shown().nodes();
+                if name == "start" && nodes.get(id).is_some_and(|n| has_type(nodes, n, EVENT)) {
+                    let edit = events::Moved::new(nodes, id, &time);
+                    return store.edit_values(cx, |tx| edit.apply(tx));
+                }
                 store.edit_values(cx, |tx| tx.set_attribute(id, name, time))
             }
         }
@@ -237,6 +243,16 @@ impl Fields {
                     bound.base = now;
                 }
             }
+        }
+    }
+
+    /// The same as if somebody types it
+    pub fn set(&mut self, id: NodeId, slot: &Slot, text: &str, cx: &mut Context<Self>) {
+        let key = (id, slot.clone());
+        if let Some(bound) = self.fields.get(&key) {
+            bound.field.clone().update(cx, |f, cx| f.set_text(text, cx));
+            self.finish(&key, false, cx);
+            cx.notify();
         }
     }
 

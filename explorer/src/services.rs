@@ -1,6 +1,7 @@
 //! What all windows share: open documents, logins, and what was used last
 
 use crate::places::Recent;
+use binc::time::Time;
 use binc_login::Logins;
 use binc_repo::Repo;
 use gpui::Global;
@@ -53,6 +54,18 @@ impl Services {
         let name = server.and_then(|server| self.logins.name(server));
         name.unwrap_or_else(|| self.user.clone())
     }
+}
+
+/// The time zone of this computer, such as `Europe/Berlin`. Empty if nobody knows.
+pub fn time_zone() -> String {
+    let zone = jiff::tz::TimeZone::system();
+    zone.iana_name().unwrap_or_default().to_string()
+}
+
+pub fn today() -> Option<Time> {
+    let today = jiff::ZonedDateTime::now().date();
+    let (month, day) = (today.month() as u32, today.day() as u32);
+    Time::day(today.year().into(), month, day)
 }
 
 /// In milliseconds since 1970

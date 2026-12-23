@@ -46,7 +46,7 @@ fn example(name: &str) -> PathBuf {
     let to = folder().join("examples");
     std::fs::create_dir_all(&to).unwrap();
     // Others in the same folder are the sources
-    for name in ["tasks", "people", "assigned"] {
+    for name in ["tasks", "people", "assigned", "events", "repeating"] {
         let name = format!("{name}.binc");
         if !to.join(&name).exists() {
             std::fs::copy(from.join(&name), to.join(&name)).unwrap();
@@ -564,6 +564,100 @@ fn tasks() {
     test.click("tab All values");
     test.picture("all values of a task");
     assert!(test.is_drawn("field due"));
+}
+
+/// The form for events, their rules, and single times that are different
+fn events() {
+    let mut test = Test::open(&example("repeating"));
+    test.store(|store, cx| store.expand_all(cx));
+    // A single time is known by when it is, not by its status
+    assert_eq!(test.rows()[4], "--Mon 2026-03-23 10:00");
+    test.click("node 1");
+    test.picture("event");
+    // Moving it moves the times that are different as well
+    test.fill("field start", "2026-03-17 11:00[Europe/Berlin]");
+    test.keys("enter");
+    assert_eq!(
+        test.text(node(1), "start"),
+        "2026-03-17T11:00:00[Europe/Berlin]"
+    );
+    assert_eq!(
+        test.text(node(4), "of"),
+        "2026-03-24T11:00:00[Europe/Berlin]"
+    );
+    assert_eq!(
+        test.text(node(5), "of"),
+        "2026-03-31T11:00:00[Europe/Berlin]"
+    );
+    test.keys("escape");
+    test.act(app::Undo);
+    assert_eq!(
+        test.text(node(1), "start"),
+        "2026-03-16T10:00:00[Europe/Berlin]"
+    );
+    assert_eq!(test.text(node(4), "of"), "2026-03-23T10:00:00");
+
+    // Another rule keeps the end
+    test.click("choice of repeat 1");
+    test.click("choice Every day");
+    assert_eq!(test.text(node(1), "repeat"), "FREQ=DAILY;COUNT=4");
+    test.click("end of the rule");
+    test.click("choice On a day…");
+    test.write("2026-04-02");
+    test.picture("end of a rule");
+    test.keys("enter");
+    // In UTC, after summer time has begun
+    assert_eq!(
+        test.text(node(1), "repeat"),
+        "FREQ=DAILY;UNTIL=20260402T080000Z"
+    );
+    test.click("end of the rule");
+    test.click("choice There is no end");
+    assert_eq!(test.text(node(1), "repeat"), "FREQ=DAILY");
+    test.click("choice of repeat 1");
+    test.click("choice Never");
+    assert!(test.value(node(1), "repeat").is_none());
+
+    // One time is cancelled, and another one gets a different place
+    test.click("node 13");
+    let before = test.view().get(node(13)).unwrap().children.len();
+    test.click("cancel time 0");
+    let change = *test.view().get(node(13)).unwrap().children.last().unwrap();
+    assert_eq!(test.text(change, "of"), "2026-01-07");
+    assert_eq!(test.text(change, "status"), "cancelled");
+    test.click("change time 0");
+    let change = test.read(Store::selected);
+    assert_eq!(test.text(change, "of"), "2026-01-14");
+    let after = test.view().get(node(13)).unwrap().children.len();
+    assert_eq!(after, before + 2);
+    test.fill("field location", "Church");
+    assert_eq!(test.text(change, "location"), "Church");
+    test.picture("different time");
+    test.click("event");
+    assert_eq!(test.read(Store::selected), node(13));
+    test.picture("event with different times");
+
+    // There is no location this time, or the one of the event
+    test.click("node 5");
+    test.click("field location");
+    test.keys("cmd-a backspace");
+    test.click("none location");
+    assert_eq!(test.text(node(5), "location"), "");
+    assert!(test.value(node(5), "location").is_some());
+    test.click("none location");
+    assert!(test.value(node(5), "location").is_none());
+
+    // What can't be read is shown, and stays
+    test.click("node 27");
+    test.picture("unknown rule");
+    test.fill("field start", "2026-01-04 20:00");
+    test.keys("enter");
+    assert_eq!(test.text(node(27), "repeat"), "every full moon");
+    assert!(!test.is_drawn("end of the rule"));
+    test.store(|store, cx| store.select(node(28), cx));
+    test.picture("an event that never takes place");
+    test.store(|store, cx| store.select(node(9), cx));
+    test.picture("a change of a wrong time");
 }
 
 /// The form for people, and references to them
@@ -1217,11 +1311,12 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 13] = [
+    let all: [(&str, fn()); 14] = [
         ("typing", typing),
         ("values", values),
         ("mouse", mouse),
         ("tasks", tasks),
+        ("events", events),
         ("people", people),
         ("comments", comments),
         ("history", history),

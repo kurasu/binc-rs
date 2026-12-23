@@ -4,7 +4,7 @@ use crate::conventions::{self, TASK};
 use crate::editing::{Step, Zone, drop_position};
 use crate::field::{Field, FieldEvent, bind};
 use crate::icons::Icon;
-use crate::overlays::{Entry, Parts};
+use crate::overlays::{Entry, Parts, Run};
 use crate::services::now;
 use crate::store::{ROOT, Store};
 use crate::theme::Theme;
@@ -20,6 +20,7 @@ use gpui::{
 };
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 pub const ROW_HEIGHT: f32 = 24.;
 const COLUMN_WIDTH: f32 = 240.;
@@ -124,6 +125,13 @@ pub fn node_title(view: &View, node: &Node) -> SharedString {
     // The first text in it is the id of the document
     if node.id == ROOT && node.get_name().is_none_or(str::is_empty) {
         return "Document".into();
+    }
+    // The status or the place of a single time says less than when it is
+    if node.get_name().is_none_or(str::is_empty)
+        && conventions::has_type(view.nodes(), node, conventions::EVENT_CHANGE)
+        && let Some(of) = conventions::time(view.nodes(), node.id, "of")
+    {
+        return crate::events::show_time(of).into();
     }
     if let Some(title) = title(node) {
         // One line, and not a whole book
@@ -361,6 +369,45 @@ impl Tree {
         cx.notify();
     }
 
+    /// Another application may not know what to do with these nodes, so ask first if it has none of them
+    fn add_with_type(
+        &mut self,
+        type_name: &'static str,
+        parent: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.store(cx).shown();
+        let document_type = view.document_type().map(str::to_string);
+        let may_add = conventions::may_add(view.nodes(), document_type.as_deref(), type_name);
+        let entity = cx.entity();
+        let add: Run = Rc::new(move |window, cx| {
+            entity.update(cx, |this, cx| {
+                let store = this.parts.store.clone();
+                let new = store.update(cx, |store, cx| store.add_typed(type_name, parent, cx));
+                if let Some(id) = new {
+                    this.reveal(cx);
+                    this.rename(id, window, cx);
+                }
+            });
+        });
+        if may_add {
+            return add(window, cx);
+        }
+        let title = format!("Add {type_name} to a document of another application?");
+        let text = format!(
+            "Its type is {}, and it has no such nodes yet. The application may ignore them.",
+            document_type.unwrap_or_default()
+        );
+        let answers = vec![
+            ("Add", add),
+            ("Cancel", Rc::new(|_: &mut Window, _: &mut App| {}) as Run),
+        ];
+        self.parts.overlays.update(cx, |overlays, cx| {
+            overlays.ask(title, text, answers, window, cx);
+        });
+    }
+
     fn context_menu(
         &mut self,
         id: NodeId,
@@ -392,6 +439,19 @@ impl Tree {
                     act(|this, _, window, cx| this.add(false, window, cx)),
                 ));
             }
+            for (text, icon, type_name) in [
+                ("Add task inside", Icon::Box, TASK),
+                ("Add person inside", Icon::Person, conventions::PERSON),
+                ("Add event inside", Icon::Calendar, conventions::EVENT),
+            ] {
+                let entity = cx.entity();
+                entries.push(Entry::new(text, Some(icon), move |window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.add_with_type(type_name, id, window, cx);
+                    });
+                }));
+            }
+            entries.push(Entry::Line);
             entries.push(Entry::new(
                 "Rename",
                 Some(Icon::Pencil),

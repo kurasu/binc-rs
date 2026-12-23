@@ -3,6 +3,7 @@ pub mod browser;
 pub mod comments;
 pub mod conventions;
 pub mod editing;
+pub mod events;
 pub mod field;
 pub mod fields;
 pub mod forms;

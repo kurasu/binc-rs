@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
+binc-conventions = { path = "../conventions" }
 binc-login = { path = "../login" }
 binc-repo = { path = "../repo" }
 binc-view = { path = "../view" }
@@ -15,6 +16,8 @@ gpui = { version = "0.3", default-features = false, features = ["font-kit", "way
 # With runtime_shaders, a Mac doesn't need Xcode's Metal toolchain, which is a separate download
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false }
+# For the time zone of this computer
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 log = "0.4.25"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }

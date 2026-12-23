@@ -23,5 +23,8 @@ cargo run --release -p binc-cli -- add soups.binc --name "Leek and potato" --typ
 
 The [plan](docs/cli.md) for it has the details, and the [roadmap](docs/roadmap.md) the rest.
 
-There are also couple of gui apps (using egui) to try out things including binc explorer which is supposed to become
-a generic viewer editor-thing.
+The [explorer](explorer/README.md) is a program with windows that shows and edits any document, in files and on servers:
+
+```bash
+cd explorer && cargo run --release
+```

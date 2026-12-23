@@ -25,6 +25,3 @@ Cargo.lock
 /target
 .idea
 .DS_Store
-
-# Written by trunk
-/explorer-egui/dist

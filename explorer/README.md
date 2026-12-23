@@ -1,7 +1,7 @@
 # binc-explorer
 
 Shows and edits any [binc](https://github.com/kurasu/binc) document, in files and on servers. Written with
-[GPUI](https://gpui.rs). It is meant to replace the explorer in `explorer-egui`, which is still there.
+[GPUI](https://gpui.rs). It replaced an older one with egui, which is in the git history before 2026-12-23.
 
 ```bash
 cargo run --release

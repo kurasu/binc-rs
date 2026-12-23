@@ -20,7 +20,7 @@ The application code is the same in every case. Several pieces make up the frame
 | **Protocol appendices** | Spec owner | One or more protocols built on the format, shipped with the spec. Each reuses the format's encoding and is versioned on its own (section 5). |
 | **binc-rs** (this repo) | | Reference implementation: library, unified document API, server, CLI, conformance runner. |
 | **Generic tools** | | The explorer (generic editor and the framework's developer tool), CLI, validator. |
-| **Example apps** | | Notes and issues: they show how to build on the framework. |
+| **Example apps** | | `binc-todo` and the web client `binc-leptos`, in repositories of their own: they show how to build on the framework. |
 | Other implementations | | The Java one exists today. The design has to stay implementable by others. |
 
 **Layering rule:** the file format is the stable contract. A protocol is a binding on top of it with
@@ -212,7 +212,7 @@ doc.undo();
 doc.status();                         // Local | Connecting | Synced | Offline { pending }
 ```
 
-- Reads and transactions are synchronous and local: they work the same in an egui frame, a CLI or a
+- Reads and transactions are synchronous and local: they work the same in a window, a CLI or a
   server.
 - Network I/O runs in the background: tokio natively, `wasm-bindgen-futures` in the browser. Events
   arrive on a channel.
@@ -231,10 +231,9 @@ doc.status();                         // Local | Connecting | Synced | Offline {
 This is sync-protocol state, so it stays out of the format (layering rule, section 1). The sidecar uses the same record
 encoding.
 
-**D11. GUI toolkit: egui, upgraded to its current version** (the reasoning is in revision 1 of this
-roadmap, in git history). A short spike tests a tree view on 100k nodes, long text in attribute
-editing, IME input, and WebSocket on wasm (`ewebsock`). Tauri remains the fallback if a polished,
-native-feeling product becomes the goal.
+**D11. GUI toolkit: GPUI.** The explorer was written again with it, and on 2026-12-23 the older one with egui and its two example
+apps were removed. With them went the version of the explorer for browsers. The reasons for egui at the time are in revision 1 of this
+roadmap, in git history. Web pages use `binc-repo` directly, as `binc-leptos` does.
 
 **D12. Performance is a high priority in the format and the protocol.** Every proposal says what it costs with large documents, and
 measures it. In particular, nothing may force all data through one serial stream, because processors get more cores, but a single
@@ -263,8 +262,7 @@ user of `binc-repo` in a browser.
 | `binc-server` | Server binary and library: tokio and axum, one actor per document. | `binc`, `binc-protocol` |
 | `binc-cli` | `binc` tool (local paths and server URLs, both through `binc-repo`). | `binc-repo` |
 | `binc-conformance` | Test vectors (data only) and a runner. | `binc`, `binc-protocol` |
-| `binc-explorer` | Generic editor and developer tool, which also knows the types of the [conventions](conventions.md). It is written again with GPUI, in `explorer/`. The old one with egui is in `explorer-egui/` until then. | `binc-repo`, `binc-view` |
-| `examples/notes`, `examples/issues` | Example apps written only against `binc-repo`. | `binc-repo` |
+| `binc-explorer` | Generic editor and developer tool, which also knows the types of the [conventions](conventions.md). It is written with GPUI, in `explorer/`, which is a workspace of its own. | `binc-repo`, `binc-view` |
 
 The old protocol is gone since the web client was moved to the new one, 2026-12-22. What a page still lacks is storage:
 changes that were not sent are lost when it is closed, after a warning.
@@ -327,7 +325,7 @@ on the framework looks like.
 **Architecture:**
 - `explorer-core`: app state and a `Command` enum. Its only dependencies are `binc-repo` and `binc`,
   so it is unit-testable without a UI.
-- Thin egui views on top.
+- Thin views on top, with GPUI (D11).
 - Notifications instead of blocking dialogs.
 - Repaint when `DocHandle` events arrive.
 - A visible-rows list rebuilt when the revision or the set of expanded nodes changes.
@@ -343,11 +341,11 @@ on the framework looks like.
    dropped.
 6. History: view the document at any revision (periodic in-memory checkpoints); diffs derived from
    the transactions between two revisions.
-7. Browser build via `trunk`.
+7. Browser build. The old explorer had one, the new one doesn't.
 8. Type-aware views driven by SP7 document types.
 
-**Example apps:** move notes and issues to `examples/`. Rewrite them against `binc-repo` only, so each
-works unchanged on a local file or a server URL. That is the framework's main promise, demonstrated.
+**Example apps:** `binc-todo` works unchanged on a local file or a server URL, written only against `binc-repo`. That is the framework's
+main promise, demonstrated. The first two, notes and issues, were removed with egui (D11).
 
 ## 10. Review findings and where they are resolved
 

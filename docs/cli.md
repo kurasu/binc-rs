@@ -146,12 +146,12 @@ binc-repo ── documents, live changes, login
     │
 binc-view (new) ── visible rows, selection, search, words for changes, values as text
     │                         │
-binc-cli ── commands      gui ── the explorer
+binc-cli ── commands      binc-explorer
     └─ tui ── screens
 ```
 
-- **`binc-view`** has what the explorer and the terminal both need, without drawing. Much of it is in `explorer-egui/src` already: `describe_operation` and
-  `describe_difference` in `history.rs`, walking the tree in `app.rs`, and values. It is the `explorer-core` of the [roadmap](roadmap.md#9-the-explorer-and-the-example-apps).
+- **`binc-view`** has what the explorer and the terminal both need, without drawing. Much of it was in the old explorer: `describe_operation` and
+  `describe_difference`, walking the tree, and values. It is the `explorer-core` of the [roadmap](roadmap.md#9-the-explorer-and-the-example-apps).
 - **The screens** follow one pattern: an event changes the state, and drawing only reads it. Keys, changes to documents and answers from servers are all events in
   one channel. So a test sends events and compares the screen, without a terminal.
 - **Nothing blocks drawing.** Opening, lists and logins happen in other threads.
@@ -169,7 +169,7 @@ binc-cli ── commands      gui ── the explorer
 | Step | Contents | Done when |
 |---|---|---|
 | **0. Trial** | Two days at most: a folder on a server and a tree with 100,000 nodes in Ratatui, also with a picture | We like how it feels, and scrolling takes less than 16 ms for each frame. Otherwise we choose again. |
-| **1. Basis** | Safe text, `binc-view` taken out of `gui`, the lasting connection | The explorer works as before. No control character gets through. |
+| **1. Basis** | Safe text, `binc-view` taken out of the explorer, the lasting connection | The explorer works as before. No control character gets through. |
 | **2. Browsing** | Places, folders, preview, login, opening documents to read them, search | You can find and read any document on a server without typing an address |
 | **3. Live editing** | Editing, presence, comments, undo, unclear changes | Two terminals and the explorer edit one document, and the server is killed meanwhile |
 | **4. Commands** | The table above, `--json`, exit codes, completion | A script makes, edits and compares documents, on files and on a server, in the tests |

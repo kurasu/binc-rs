@@ -2,8 +2,8 @@
 
 Rust implementation of the **binc** file format (spec: https://github.com/kurasu/binc). A binc file is
 an append-only **journal of operations** that, replayed in order, builds a tree of nodes. This repo is
-experimental: it carries operations beyond the v1 spec, a toy network protocol, a CLI/server, and egui
-apps. ~6k lines total; reading a whole module is usually cheaper than searching.
+experimental: it carries operations beyond the v1 spec, a toy network protocol, a CLI/server, and an
+explorer. Reading a whole module is usually cheaper than searching.
 
 ## Layout (Cargo workspace)
 
@@ -20,7 +20,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `binc-conventions` | `conventions/` | What applications share about the types in `docs/conventions`: when an event takes place. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
-| `explorer-egui` | `explorer-egui/` | The old explorer, until the new one with GPUI in `explorer/` replaces it. Lib `bincgui` + bins `binc-explorer-egui`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
+| `binc-explorer` | `explorer/` | The explorer, which shows and edits any document, with forms for the types in `docs/conventions`. With GPUI, and outside the workspace. |
 
 ## Core model (`binc/src`)
 
@@ -195,25 +195,29 @@ all that are kept. `binc-view/input.rs` turns typed text into values, and `binc-
 cargo run --release -p binc-cli -- binc://localhost
 ```
 
-## The old explorer (`explorer-egui/src`)
+## Explorer (`explorer/`)
 
-`app.rs`: `Application` wraps a `DocHandle`, its current `View` and UI state. Changes go through `edit_document`; UI widgets emit `GuiAction`s handled by
-`process_action`. While `past` is set, an earlier state is shown and nothing can be edited. `tree.rs` and `column.rs`
-are the two tree views, `history.rs` the transactions and what they changed,
-`comments.rs` the comments on the selected node, with the texts that were not sent yet in `UiState::drafts`, `login.rs` the dialog for logging in, `values.rs` shows attributes, with pictures and tables, `importer.rs` imports XML into a document, with `binc-view`. "Connect…" opens or uploads a document by its address. Ids change when the
-server confirms a node, so `refresh` resolves those in `UiState`. Bins live in `src/bin/`.
+A program with GPUI 0.3. **It is a workspace of its own,** so that its many dependencies don't affect the other crates: run `cargo` in that folder, also for `fmt`, `clippy` and tests. Its README
+has the features, what is missing, and how long things take with large documents.
 
-```bash
-cargo run -p explorer-egui --bin binc-explorer-egui
-```
+`app.rs` has the windows and all commands. `store.rs` is the document of a window with everything that is known about it, and draws nothing. The parts of the window only read it: `browser.rs` (folders
+and servers), `tree.rs` (tree and columns, where only visible rows are drawn), `inspector.rs` (the selected node), `history.rs`, `comments.rs`, `overlays.rs` (menus and dialogs). `editing.rs` adds, moves and
+removes nodes, each as one transaction. `field.rs` is the text field, which GPUI doesn't have, and `fields.rs` connects it with values. What takes long, such as opening and searching, runs in other threads.
 
-The explorer also runs in a browser, where nothing may block: `files.rs` has the dialogs for both, and results arrive
-as `Tasks`. Errors go through `Application::report`, never a dialog that waits. egui's fonts lack some symbols, such as →,
-so add new ones to the test `symbols_are_in_the_font`.
+`conventions.rs` and `events.rs` have the edits of tasks, people and events, without drawing, and `forms/` their forms. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place comes from
+`binc-conventions`.
 
 ```bash
-cd explorer-egui && trunk serve
+cd explorer && cargo run --release
 ```
+
+`tests/ui.rs` clicks and types in windows that aren't on the screen, and runs real servers. It only works on a Mac, and CI doesn't run it. After a change to the layout, look at the pictures that it writes. With names, only those tests run:
+
+```bash
+cd explorer && EXPLORER_PICTURES=/tmp/pictures cargo test --test ui -- tasks events
+```
+
+After a change to `repo`, `view`, `login` or `conventions`, also run its tests, because `cargo test --workspace` doesn't. To try it by hand, set `HOME` and `BINC_LOGIN_DIR` to temporary folders.
 
 ## Conventions (`conventions/src`)
 
@@ -239,9 +243,8 @@ cargo test --workspace
 ```
 
 Tests: unit tests inside `binc` modules (`node_store`, `readwrite`, `operation`, …), integration
-tests in `binc/tests/tests.rs` (with a file from old binc-rs in `binc/tests/files`), property tests in `binc/tests/properties.rs`, and `gui` tests for
-navigation and XML import. CI (`.github/workflows/rust.yml`) runs on pushes/PRs to `main` and `next`,
-and requires these to be clean as well:
+tests in `binc/tests/tests.rs` (with a file from old binc-rs in `binc/tests/files`), property tests in `binc/tests/properties.rs`. CI (`.github/workflows/rust.yml`) runs on pushes/PRs to `main` and `next`,
+and requires these to be clean as well, which don't include the explorer:
 
 ```bash
 cargo fmt --all --check
@@ -280,11 +283,7 @@ them without `cfg(not(target_arch = "wasm32"))`. Tests only run natively, so aft
 started again:
 
 ```bash
-cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-conventions -- -D warnings
-```
-
-```bash
-cargo clippy --target wasm32-unknown-unknown -p explorer-egui --lib --bin binc-explorer-egui -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-view -p binc-conventions -- -D warnings
 ```
 
 ## Plans
@@ -303,8 +302,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
   `binc-repo` by path), `../binc-todo` (a todo application with GPUI, which uses the crates by path) and `../pbinc`
   (Python) are separate repositories. Check format changes against them.
-- A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the GUI are
-  gaps between the current children; `Application::move_node` converts them.
+- A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
+  gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.

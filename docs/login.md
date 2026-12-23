@@ -117,7 +117,7 @@ The names of people are then checked:
 | `binc-server` | Reading the configuration, checking tokens, and closing connections when tokens expire. |
 | `binc-login` | Getting, storing and refreshing tokens, for programs and web pages. Tests put the logins in a folder with `BINC_LOGIN_DIR`. |
 | `binc-repo` | A hook that is asked for a token, and an event when somebody has to log in. It knows nothing of OpenID Connect, so an application can also get tokens in its own way. |
-| Explorer, notes, issues, web client | "Log in" and "Log out", instead of only a field for the token. |
+| Explorer, web client | "Log in" and "Log out", instead of only a field for the token. |
 | `binc` command | `binc login <address>` and `binc logout <address>`. |
 
 Two more things follow from this:

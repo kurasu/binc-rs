@@ -2,8 +2,9 @@
 
 use binc::array::{Array, ElementType};
 use binc::attributes::{AttributeValue, Image};
-use image::{ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
+use std::sync::Arc;
 
 /// How many rows and columns of an array are shown
 pub const ROWS: usize = 16;
@@ -25,6 +26,30 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
     /// Whether there are more rows, and more columns
     pub more: [bool; 2],
+}
+
+/// The image in a file. The error says what the file is instead, whatever its name is.
+pub fn read_image(bytes: impl Into<Arc<[u8]>>) -> Result<Image, String> {
+    let bytes = bytes.into();
+    Image::new(bytes.clone()).ok_or_else(|| {
+        let start = &bytes[..bytes.len().min(4)];
+        let found = match &bytes[..] {
+            [] => "is empty".to_string(),
+            [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] => match brand.get(..4) {
+                Some(b"avif" | b"avis") => "is an AVIF image".to_string(),
+                Some(b"heic" | b"heix" | b"heim" | b"heis" | b"mif1" | b"msf1") => {
+                    "is a HEIC image".to_string()
+                }
+                _ => "is a video, or an image that isn't known here".to_string(),
+            },
+            [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => {
+                "is a TIFF or raw image".to_string()
+            }
+            [b'%', b'P', b'D', b'F', ..] => "is a PDF".to_string(),
+            _ => format!("begins with {start:02X?}"),
+        };
+        format!("the file {found}. It has to be a PNG, JPEG, GIF or WebP image")
+    })
 }
 
 /// Whether a value can be shown as a picture. An image from a document can still turn out to be damaged.
@@ -60,10 +85,20 @@ fn decode(image: &Image, largest: usize) -> Result<Picture, String> {
     limits.max_image_height = Some(1 << 15);
     limits.max_alloc = Some(1 << 28);
     let mut reader = ImageReader::with_format(Cursor::new(&image.data[..]), format);
-    reader.limits(limits);
-    let decoded = reader
-        .decode()
-        .map_err(|e| format!("The image can't be shown: {e}"))?;
+    reader.limits(limits.clone());
+    let decode = || {
+        let mut decoder = reader.into_decoder()?;
+        limits.reserve(decoder.total_bytes())?;
+        // Cameras store pictures as the sensor has them, with a note on how to turn them
+        let orientation = decoder.orientation();
+        let mut decoded = DynamicImage::from_decoder(decoder)?;
+        if let Ok(orientation) = orientation {
+            decoded.apply_orientation(orientation);
+        }
+        Ok(decoded)
+    };
+    let decoded =
+        decode().map_err(|e: image::ImageError| format!("The image can't be shown: {e}"))?;
     let original = [decoded.width() as usize, decoded.height() as usize];
     let small = match original.iter().any(|s| *s > largest) {
         true => decoded.thumbnail(largest as u32, largest as u32),
@@ -205,6 +240,35 @@ mod tests {
         assert!(picture(&damaged.into(), 1024).is_err());
         let data = image.data;
         assert!(picture(&Image { format: 77, data }.into(), 1024).is_err());
+    }
+
+    #[test]
+    fn photos_are_turned() {
+        let wide = image::RgbImage::from_pixel(40, 10, image::Rgb([255, 0, 0]));
+        let mut bytes = Cursor::new(vec![]);
+        wide.write_to(&mut bytes, ImageFormat::Jpeg).unwrap();
+        let bytes = bytes.into_inner();
+        // The same with Exif, where the orientation (0x0112) is 6: turn it to the right
+        let exif = b"\xFF\xE1\x00\x22Exif\0\0MM\x00\x2A\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00";
+        let turned = [&bytes[..2], exif, &bytes[2..]].concat();
+        for (bytes, size) in [(bytes, [40, 10]), (turned, [10, 40])] {
+            let shown = picture(&read_image(bytes).unwrap().into(), 1024).unwrap();
+            assert_eq!((shown.original, shown.size), (size, size));
+        }
+    }
+
+    #[test]
+    fn other_files() {
+        for (bytes, found) in [
+            (&b""[..], "is empty"),
+            (b"\0\0\0\x24ftypheic\0\0", "HEIC"),
+            (b"\0\0\0\x24ftyp", "video"),
+            (b"MM\0\x2A\0", "TIFF"),
+            (b"\xFF", "[FF]"),
+        ] {
+            let error = read_image(bytes).unwrap_err();
+            assert!(error.contains(found), "{error}");
+        }
     }
 
     #[test]

@@ -13,13 +13,14 @@ use binc::node_id::NodeId;
 use binc::time::Time;
 use binc_view::input::{TYPES, Typed, parse_as, type_of};
 use binc_view::search::Query;
-use binc_view::values::{is_picture, table};
+use binc_view::values::{is_picture, read_image, table};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, PathPromptOptions, Pixels, Point, SharedString,
     Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Choose the name of a new attribute, and then its type
@@ -215,26 +216,66 @@ pub fn set_from_file(
     is_image: bool,
     cx: &mut Context<Store>,
 ) {
-    let shown = path.display().to_string();
+    // Files from Photos are in folders with very long names
+    let shown = path.file_name().unwrap_or(path.as_os_str());
+    let shown = shown.to_string_lossy().into_owned();
     let reading = cx.background_spawn(async move {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         match is_image {
-            false => Ok(AttributeValue::from(bytes)),
-            true => Image::new(bytes)
-                .map(AttributeValue::from)
-                .ok_or("this is not a PNG, JPEG, GIF or WebP image".to_string()),
+            false => Ok((AttributeValue::from(bytes), false)),
+            true => image_from_file(bytes),
         }
     });
     cx.spawn(async move |this, cx| {
         let result = reading.await;
         let _ = this.update(cx, |store, cx| match result {
-            Ok(value) => {
-                store.try_edit(cx, |tx| tx.set_attribute(id, &name, value));
+            Ok((value, is_converted)) => {
+                let done = store.try_edit(cx, |tx| tx.set_attribute(id, &name, value));
+                if is_converted && done.is_some() {
+                    let text = format!("{shown} was converted to JPEG, because documents can't have images in its format.");
+                    store.tell(text, cx);
+                }
             }
             Err(e) => store.tell(format!("{shown} can't be used: {e}"), cx),
         });
     })
     .detach();
+}
+
+/// The image, and whether it had to be converted. The name of a file doesn't matter: Photos also calls others `.jpeg`.
+fn image_from_file(bytes: Vec<u8>) -> Result<(AttributeValue, bool), String> {
+    let bytes: Arc<[u8]> = bytes.into();
+    match read_image(bytes.clone()) {
+        Ok(image) => Ok((image.into(), false)),
+        Err(_) if bytes.is_empty() => Err("the file is empty".to_string()),
+        Err(e) => match convert_to_jpeg(&bytes) {
+            Some(image) => Ok((image.into(), true)),
+            None => Err(e),
+        },
+    }
+}
+
+/// Macs can read HEIC, TIFF and the raw images of cameras, with a program that all of them have
+fn convert_to_jpeg(bytes: &[u8]) -> Option<Image> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let folder = std::env::temp_dir().join(format!("binc-explorer-image-{}", Uuid::new_v4()));
+    std::fs::create_dir(&folder).ok()?;
+    let convert = || {
+        let (from, to) = (folder.join("original"), folder.join("image.jpg"));
+        std::fs::write(&from, bytes).ok()?;
+        let mut sips = std::process::Command::new("/usr/bin/sips");
+        sips.args(["-s", "format", "jpeg", "-s", "formatOptions", "90"]);
+        let output = sips.arg(&from).arg("--out").arg(&to).output().ok()?;
+        if !output.status.success() {
+            log::info!("sips: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Image::new(std::fs::read(&to).ok()?)
+    };
+    let image = convert();
+    let _ = std::fs::remove_dir_all(&folder);
+    image
 }
 
 /// Write the bytes of a value to a file

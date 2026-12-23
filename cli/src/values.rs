@@ -1,7 +1,8 @@
 //! What somebody types, as values and paths
 
-use binc::attributes::{AttributeValue, Image};
+use binc::attributes::AttributeValue;
 use binc_view::input::Typed;
+use binc_view::values::read_image;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -32,9 +33,8 @@ pub fn read_value(typed: Typed) -> Result<AttributeValue, String> {
         Typed::Value(value) => Ok(value),
         Typed::Binary(path) => Ok(read(&path)?.into()),
         Typed::Image(path) => {
-            let image = Image::new(read(&path)?);
-            let error = "The file is not a PNG, JPEG, GIF or WebP image";
-            Ok(image.ok_or(error)?.into())
+            let image = read_image(read(&path)?);
+            Ok(image.map_err(|e| format!("{path}: {e}"))?.into())
         }
         Typed::Reference(_) => Err("a reference can't be used here".to_string()),
     }

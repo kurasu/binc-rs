@@ -814,7 +814,18 @@ impl Explorer {
         let store = self.store(cx);
         let mut result = vec![];
         let theme = cx.global::<Theme>().clone();
-        let line = |text: SharedString, buttons: Vec<AnyElement>| {
+        let line = |text: SharedString, buttons: Vec<AnyElement>, cx: &App| {
+            let copied = text.to_string();
+            let copy = icon_button(
+                SharedString::from(format!("copy {text}")),
+                Icon::Copy,
+                "Copy the text",
+                cx,
+            )
+            .mark(|| "copy message".to_string())
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            });
             div()
                 .flex_none()
                 .px_3()
@@ -832,6 +843,7 @@ impl Explorer {
                         .text_color(theme.warning)
                         .child(text),
                 )
+                .child(copy)
                 .children(buttons)
                 .into_any_element()
         };
@@ -861,7 +873,7 @@ impl Explorer {
                     });
                 }),
             );
-            result.push(line(message.into(), vec![close.into_any_element()]));
+            result.push(line(message.into(), vec![close.into_any_element()], cx));
         }
         if let Some((place, reason)) = failed {
             let again = button(
@@ -875,7 +887,7 @@ impl Explorer {
                 cx,
             );
             let text = format!("{place} can't be opened: {reason}");
-            result.push(line(text.into(), vec![again]));
+            result.push(line(text.into(), vec![again], cx));
         }
         if let Some((server, page)) = login {
             let host = Place::Server(server).to_string();
@@ -898,6 +910,7 @@ impl Explorer {
             result.push(line(
                 text.into(),
                 copy.into_iter().chain([cancel]).collect(),
+                cx,
             ));
         } else if let Some(status) = status.filter(|s| !s.text.is_empty()) {
             let buttons = match status.server {
@@ -923,7 +936,7 @@ impl Explorer {
                 }
                 _ => vec![],
             };
-            result.push(line(status.text.into(), buttons));
+            result.push(line(status.text.into(), buttons, cx));
         }
         if unclear > 0 {
             let text = match unclear {
@@ -940,18 +953,18 @@ impl Explorer {
                 button("Send again", send, cx),
                 button("Discard", discard, cx),
             ];
-            result.push(line(text.into(), buttons));
+            result.push(line(text.into(), buttons, cx));
         }
         if is_past {
             let text = "This is an earlier state, which can't be changed.";
             let back = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.change(cx, Store::back_to_now);
             };
-            result.push(line(text.into(), vec![button("Back to now", back, cx)]));
+            result.push(line(text.into(), vec![button("Back to now", back, cx)], cx));
         } else if is_unknown {
             let text =
                 "This document has changes that this version doesn't know, so it can only be read.";
-            result.push(line(text.into(), vec![]));
+            result.push(line(text.into(), vec![], cx));
         }
         result
     }

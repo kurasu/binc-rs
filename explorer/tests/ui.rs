@@ -13,6 +13,7 @@ use binc_explorer::places::{Place, Recent};
 use binc_explorer::services::Services;
 use binc_explorer::store::{ROOT, Store};
 use binc_explorer::tree::node_title;
+use binc_explorer::values::set_from_file;
 use binc_explorer::widgets::Marks;
 use binc_login::Logins;
 use binc_repo::{Location, Repo, View};
@@ -372,6 +373,7 @@ fn values() {
     assert_eq!(test.read(Store::selected), id);
     std::thread::sleep(Duration::from_millis(200));
     test.picture("values");
+    image_files(&mut test, id);
 
     // Texts are stored with every key
     test.fill("field title", "Another");
@@ -892,6 +894,48 @@ fn commands() {
     drop(test);
     let mut test = Test::open(&example("tasks"));
     assert!(test.view().get(found[0]).is_none());
+}
+
+/// Photos gives HEIC images names that end in `.jpeg`
+fn image_files(test: &mut Test, id: NodeId) {
+    let own = folder().join("images");
+    std::fs::create_dir_all(&own).unwrap();
+    let (png, heic) = (own.join("a.png"), own.join("photo.jpeg"));
+    let blue = image::RgbImage::from_pixel(64, 48, image::Rgb([0, 0, 255]));
+    blue.save(&png).unwrap();
+    let mut sips = std::process::Command::new("/usr/bin/sips");
+    sips.args(["-s", "format", "heic"]).arg(&png).arg("--out");
+    assert!(sips.arg(&heic).output().unwrap().status.success());
+    assert_eq!(&std::fs::read(&heic).unwrap()[4..12], b"ftypheic");
+    let set = |test: &mut Test, path: &Path| {
+        let (name, path) = ("photo".to_string(), path.to_path_buf());
+        test.store(|store, cx| set_from_file(store, id, name, path, true, cx));
+        test.wait("a message", |store| !store.messages.is_empty());
+    };
+    set(test, &heic);
+    let photo = test.value(id, "photo");
+    let Some(AttributeValue::Image(photo)) = photo else {
+        panic!("{photo:?}");
+    };
+    assert_eq!(photo.format_name(), "JPEG");
+    test.picture("converted image");
+    test.store(|store, _| store.messages.clear());
+
+    // What is no image stays out, and the reason can be copied
+    let wrong = own.join("wrong.jpeg");
+    std::fs::write(&wrong, "<html>").unwrap();
+    set(test, &wrong);
+    let message = test.read(|store| store.messages[0].clone());
+    assert!(
+        message.starts_with("wrong.jpeg can't be used: "),
+        "{message}"
+    );
+    test.click("copy message");
+    let copied = test.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied, Some(message));
+    test.picture("message");
+    test.store(|store, _| store.messages.clear());
+    test.keys("cmd-z");
 }
 
 /// Files that are damaged or not from this version, XML, and folders

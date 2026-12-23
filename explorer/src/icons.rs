@@ -14,6 +14,7 @@ macro_rules! icons {
 
 icons! {
     Plus = "M12 5v14M5 12h14";
+    Copy = "M9 9h11v11H9zM5 15H4V4h11v1";
     Close = "M6 6l12 12M18 6 6 18";
     Right = "M9.5 6l6 6-6 6";
     Down = "M6 9.5l6 6 6-6";

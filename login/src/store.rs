@@ -1,26 +1,46 @@
-//! Where programs keep refresh tokens: in the password store of the system, or in a file that only the user can read
+//! Where programs keep refresh tokens: in files that only the user can read.
+//!
+//! They are encrypted with a key that is in the password store of the system. The key never changes, because macOS asks
+//! the user before a program may read something there, and twice more before it may change it, while refresh tokens change
+//! every hour. Without a password store, the files are not encrypted.
 
 use crate::{Error, Login};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use binc_repo::LoginInfo;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use uuid::Uuid;
 use web_time::SystemTime;
 
 /// What programs are called in the password store
 const SERVICE: &str = "binc";
 /// The extension of files with the address of a server that has a login
 const SERVER: &str = "server";
+/// The name of the key in the password store
+const KEY: &str = "key for logins";
+/// The extensions of files with a login that is encrypted, and one that isn't. There is only one of them.
+const ENCRYPTED: &str = "login";
+const PLAIN: &str = "json";
+const NONCE_SIZE: usize = 24;
+
+type Key = [u8; 32];
 
 pub(crate) struct Store {
-    /// For the locks, and for the logins that are not in the password store. Without it, nothing is stored.
+    /// Without it, nothing is stored
     folder: Option<PathBuf>,
     use_password_store: bool,
     /// Whether the password store hasn't answered yet. It may be asking the user for permission.
     pub is_waiting: AtomicBool,
+    /// Once it is known, so that the user is asked only once
+    key: Mutex<Option<Key>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +64,7 @@ impl Store {
             folder,
             use_password_store,
             is_waiting: AtomicBool::new(false),
+            key: Mutex::default(),
         }
     }
 
@@ -69,36 +90,77 @@ impl Store {
         Some(file)
     }
 
-    fn entry(&self, server: &str) -> Option<keyring::Entry> {
+    fn entry(&self, name: &str) -> Option<keyring::Entry> {
         let entry = self
             .use_password_store
-            .then(|| keyring::Entry::new(SERVICE, server));
+            .then(|| keyring::Entry::new(SERVICE, name));
         entry.and_then(Result::ok)
+    }
+
+    /// Something from the password store. The error is `None` if it isn't there, or a reason why nobody can tell.
+    fn read_entry(&self, name: &str) -> Result<String, Option<String>> {
+        let entry = self.entry(name).ok_or(Some("there is none".to_string()))?;
+        self.wait_for(|| entry.get_password()).map_err(|e| match e {
+            keyring::Error::NoEntry => None,
+            e => Some(e.to_string()),
+        })
+    }
+
+    /// The key for all logins. `None` if there is none, or if the password store can't be used.
+    fn key(&self, create: bool) -> Option<Key> {
+        let mut known = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        if known.is_some() || !self.use_password_store {
+            return *known;
+        }
+        // Two programs must not make different ones
+        let _lock = self.lock(KEY);
+        *known = match self.read_entry(KEY) {
+            Ok(text) => {
+                let key = BASE64_STANDARD.decode(text).ok();
+                key.and_then(|key| key.try_into().ok())
+            }
+            Err(None) if create => {
+                // Each UUID has 122 random bits
+                let random = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+                let key: Key = Sha256::digest(random.map(Uuid::into_bytes).concat()).into();
+                let text = BASE64_STANDARD.encode(key);
+                let result = self.entry(KEY)?;
+                let result = self.wait_for(|| result.set_password(&text));
+                let result =
+                    result.inspect_err(|e| log::info!("the password store can't be used: {e}"));
+                result.ok().map(|()| key)
+            }
+            Err(None) => None,
+            Err(Some(e)) => {
+                // Not an error, because most servers can be used without a login
+                log::warn!("the password store can't be read: {e}");
+                None
+            }
+        };
+        *known
     }
 
     /// The login, which has no access token
     pub fn load(&self, server: &str) -> Result<Option<Login>, Error> {
-        let path = self.path(server, "json");
-        let file = path.map(fs::read_to_string);
-        let text = match file {
-            // This is newer than what may be in the password store, see `save`
-            Some(Ok(text)) => Some(text),
-            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(local_error(e)),
-            _ => match (self.entry(server)).map(|e| self.wait_for(|| e.get_password())) {
-                Some(Ok(text)) => Some(text),
-                None | Some(Err(keyring::Error::NoEntry)) => None,
-                Some(Err(e)) => {
-                    // Not an error, because most servers can be used without a login
-                    log::warn!("the password store can't be read: {e}");
-                    None
-                }
-            },
+        let read = |extension: &str| match self.path(server, extension).map(fs::read) {
+            Some(Ok(bytes)) => Ok(Some(bytes)),
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(local_error(e)),
+            _ => Ok(None),
+        };
+        let text = if let Some(text) = read(PLAIN)? {
+            Some(text)
+        } else if let Some(bytes) = read(ENCRYPTED)? {
+            self.key(false)
+                .and_then(|key| decrypt(&key, server, &bytes))
+        } else {
+            // Older versions had the login itself there
+            self.read_entry(server).ok().map(String::into_bytes)
         };
         let Some(text) = text else {
             return Ok(None);
         };
         // One that can't be read is as good as none
-        let stored = serde_json::from_str::<Stored>(&text).ok();
+        let stored = serde_json::from_slice::<Stored>(&text).ok();
         Ok(stored.map(|stored| Login {
             info: LoginInfo {
                 issuer: stored.issuer,
@@ -143,41 +205,67 @@ impl Store {
             name: login.name.clone(),
             refresh_token,
         };
-        let text = serde_json::to_string(&stored).map_err(local_error)?;
-        let path = self.path(server, "json");
-        if let Some(entry) = self.entry(server) {
-            match self.wait_for(|| entry.set_password(&text)) {
-                Ok(()) => {
-                    return match path.map(fs::remove_file) {
-                        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(local_error(e)),
-                        _ => Ok(()),
-                    };
-                }
-                // Windows only has space for short ones, and on Linux there may be none
-                Err(e) => log::info!("the password store can't be used: {e}"),
-            }
+        let text = serde_json::to_vec(&stored).map_err(local_error)?;
+        let encrypted = self.key(true).and_then(|key| encrypt(&key, server, &text));
+        let (extension, other, bytes) = match encrypted {
+            Some(bytes) => (ENCRYPTED, PLAIN, bytes),
+            None => (PLAIN, ENCRYPTED, text),
+        };
+        let Some(path) = self.path(server, extension) else {
+            return Ok(());
+        };
+        let has_file = |e: &str| self.path(server, e).is_some_and(|p| p.exists());
+        let is_first = !has_file(extension) && !has_file(other);
+        write_private(&path, &bytes).map_err(local_error)?;
+        if is_first && let Some(entry) = self.entry(server) {
+            // One of an older version, which is not needed any more
+            let _ = self.wait_for(|| entry.delete_credential());
         }
-        match path {
-            Some(path) => write_private(&path, text.as_bytes()).map_err(local_error),
-            None => Ok(()),
+        self.remove(server, other)
+    }
+
+    fn remove(&self, server: &str, extension: &str) -> Result<(), Error> {
+        match self.path(server, extension).map(fs::remove_file) {
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(local_error(e)),
+            _ => Ok(()),
         }
     }
 
+    /// The key stays, because other logins need it
     pub fn delete(&self, server: &str) -> Result<(), Error> {
-        for extension in ["json", SERVER] {
-            let Some(path) = self.path(server, extension) else {
-                break;
-            };
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(local_error(e)),
-                _ => {}
-            }
+        for extension in [PLAIN, ENCRYPTED, SERVER] {
+            self.remove(server, extension)?;
         }
+        // From older versions
         match self.entry(server).map(|e| e.delete_credential()) {
             None | Some(Ok(()) | Err(keyring::Error::NoEntry)) => Ok(()),
             Some(Err(e)) => Err(local_error(e)),
         }
     }
+}
+
+/// The server is a part of it, so that nobody can give a login to another server by renaming a file
+fn encrypt(key: &Key, server: &str, text: &[u8]) -> Option<Vec<u8>> {
+    let random = [Uuid::new_v4(), Uuid::new_v4()].map(Uuid::into_bytes);
+    let random = Sha256::digest(random.concat());
+    let nonce: [u8; NONCE_SIZE] = random[..NONCE_SIZE].try_into().ok()?;
+    let payload = Payload {
+        msg: text,
+        aad: server.as_bytes(),
+    };
+    let cipher = XChaCha20Poly1305::new(&(*key).into());
+    let encrypted = cipher.encrypt(&XNonce::from(nonce), payload).ok()?;
+    Some([&nonce[..], &encrypted].concat())
+}
+
+fn decrypt(key: &Key, server: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, encrypted) = bytes.split_first_chunk::<NONCE_SIZE>()?;
+    let payload = Payload {
+        msg: encrypted,
+        aad: server.as_bytes(),
+    };
+    let cipher = XChaCha20Poly1305::new(&(*key).into());
+    cipher.decrypt(&XNonce::from(*nonce), payload).ok()
 }
 
 /// Replace a file with one that nobody else can read
@@ -252,6 +340,36 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn encrypted_files() {
+        let folder = std::env::temp_dir().join(format!("binc-encrypted-{}", std::process::id()));
+        let store = Store::new(Some(folder.clone()), false);
+        // As if it came from the password store
+        *store.key.lock().unwrap() = Some([7; 32]);
+        check(&store, "server");
+        store.save("server", &login(Some("token-one"))).unwrap();
+        let path = store.path("server", ENCRYPTED).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(!store.path("server", PLAIN).unwrap().exists());
+        let find = |text: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+        assert!(!find(b"token-one") && !find(b"example.com"));
+        // For another server, with another key, or when it is damaged, it is as good as none
+        assert!(decrypt(&[7; 32], "server", &bytes).is_some());
+        assert!(decrypt(&[7; 32], "other", &bytes).is_none());
+        assert!(decrypt(&[8; 32], "server", &bytes).is_none());
+        fs::write(path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(store.load("server").unwrap().is_none());
+        for length in [0, 10, NONCE_SIZE] {
+            assert!(decrypt(&[7; 32], "server", &bytes[..length]).is_none());
+        }
+        // Without the password store, it takes the place of the other one
+        *store.key.lock().unwrap() = None;
+        store.save("server", &login(Some("x"))).unwrap();
+        assert!(!store.path("server", ENCRYPTED).unwrap().exists());
+        assert!(store.load("server").unwrap().is_some());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     /// Uses the password store of whoever runs it, so only on request
     #[test]
     #[ignore]
@@ -261,7 +379,6 @@ mod tests {
             &Store::new(Some(folder.clone()), true),
             "test of binc-login",
         );
-        // Nothing was written to files
-        assert!(!folder.exists());
+        fs::remove_dir_all(folder).unwrap();
     }
 }

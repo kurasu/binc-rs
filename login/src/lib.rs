@@ -159,13 +159,11 @@ impl Logins {
     fn add(&self, server: &str, info: LoginInfo, granted: Granted) -> Result<String, Error> {
         let login = Login::new(info, granted);
         let name = login.name.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let result = self.0.store.save(server, &login);
-        #[cfg(target_arch = "wasm32")]
-        let result = Ok(());
         // It can be used until the token expires, even if it can't be stored
-        self.current().insert(server.to_string(), login);
-        result.map(|()| name)
+        self.current().insert(server.to_string(), login.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.store.save(server, &login)?;
+        Ok(name)
     }
 
     async fn get(&self, server: String, refused: Option<String>) -> Result<Option<Token>, String> {

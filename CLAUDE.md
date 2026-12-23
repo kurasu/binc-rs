@@ -134,7 +134,7 @@ the changes, and they are never sent with the token of somebody else.
 
 The design is in `docs/login.md`. `Logins` implements `Tokens`: it refreshes tokens, one program at a time, because
 refresh tokens work only once. `oidc.rs` talks to the provider, `native.rs` has the browser and the device code,
-`web.rs` the login window of web pages, and `store.rs` the password store of the system. **Tests must not use that:** use
+`web.rs` the login window of web pages, and `store.rs` the files with logins, and their key in the password store of the system. **Tests must not use that:** use
 `Logins::in_folder`, or the variable `BINC_LOGIN_DIR` for programs. The one test that does is ignored. In a web page,
 `main` calls `finish_in_popup` first.
 

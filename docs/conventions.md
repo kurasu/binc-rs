@@ -1,7 +1,7 @@
 # Conventions for data
 
 Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
-for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md). The [decisions](#decisions) are at the end.
+for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
 
@@ -184,10 +184,21 @@ On 2026-12-23, with the commands of `binc` and a small program that isn't part o
 - **Ids of removed nodes** are not used again, on files and on a server. For files, that was also tried after compaction. So they would be safe in one document, but not beyond.
 - **Full names** work in the command line, such as `binc add plan.binc --type binc.task com.example.color=red`.
 
-## What it would mean for binc-todo
+## In binc-todo
 
-It is the natural first application, with a small change: `item` becomes `binc.task`, and the tag `done` becomes `status=completed`. `note`, its color, and the tags `pinned`, `archived` and `trashed` are its own data and stay. Any program that
-knows tasks could then show and finish what is in a note. Documents from before need a conversion.
+It is the first application that follows this, since 2026-12-23. Its items are of type `binc.task`, with `status` and `completed` instead of a tag, and one person can be the `assignee`. People are in the
+notes, or in other documents that it only reads. `note`, its color, and the tags `pinned`, `archived` and `trashed` are its own data and stayed. `binc` could assign and finish a task in its notes without knowing
+anything about it. Documents from before are converted when they are opened.
+
+What building it has shown:
+
+- **Finishing a task with everything in it** leaves those that are `cancelled` as they are, and reopening it doesn't bring them back.
+- **When two tasks are joined** by an edit, everything that the program doesn't know goes along, but comments can't be moved to another node. If the first one is an empty line, only that is removed, so the task
+  stays the same one for others.
+- **A converted task has no `completed`,** because the time is unknown. So a program has to expect that.
+- **The name in a reference** should also be written for people in the same document. It is all that is left to show after they were removed.
+
+It doesn't show `due`, `start`, `text`, or `binc.participant` yet, but keeps them. It also only shows tasks in its own documents.
 
 ## Decisions
 

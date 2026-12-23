@@ -137,7 +137,7 @@ Decided on 2026-12-23:
 - **References** to a node are a type of attribute, also to nodes of other documents ([SP17](spec-proposals/sp17-references.md)). Each document has a list of its sources, so that a planning tool can use the people of an
   address book, for example. Built on the same day.
 
-The first step is tasks and people in `binc-todo`, with somebody assigned to a task. Events come after that.
+The first step, tasks and people in `binc-todo` with somebody assigned to a task, is built. Next are example files for both, and then events.
 
 ### Live sync protocol
 

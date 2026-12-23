@@ -31,7 +31,7 @@ def moment(time, zone):
 
 
 def numbers(text, largest, smallest=1):
-    if not re.fullmatch(r"[+-]?\d{1,4}(,[+-]?\d{1,4})*", text):
+    if not re.fullmatch(r"[+-]?\d{1,9}(,[+-]?\d{1,9})*", text):
         raise UnknownRule
     found = [int(n) for n in text.split(",")]
     if any(not smallest <= abs(n) <= largest for n in found):
@@ -47,15 +47,15 @@ class Rule:
         if self.frequency not in FREQUENCIES or len(rule) + 1 != len(parts):
             raise UnknownRule
         self.start = start
-        self.interval = numbers(rule.pop("INTERVAL", "1"), 9999)[0]
-        self.count = numbers(rule.pop("COUNT"), 9999)[0] if "COUNT" in rule else None
+        self.interval = numbers(rule.pop("INTERVAL", "1"), 999_999_999)[0]
+        self.count = numbers(rule.pop("COUNT"), 999_999_999)[0] if "COUNT" in rule else None
         self.until = rule.pop("UNTIL", None)
         self.months = numbers(rule.pop("BYMONTH"), 12) if "BYMONTH" in rule else []
         self.month_days = numbers(rule.pop("BYMONTHDAY"), 31) if "BYMONTHDAY" in rule else []
         self.positions = numbers(rule.pop("BYSETPOS"), 366) if "BYSETPOS" in rule else []
         self.weekdays = []
         for weekday in rule.pop("BYDAY").split(",") if "BYDAY" in rule else []:
-            match = re.fullmatch(r"([+-]?[1-9]\d?)?(MO|TU|WE|TH|FR|SA|SU)", weekday)
+            match = re.fullmatch(r"([+-]?(?:[1-9]|[1-4]\d|5[0-3]))?(MO|TU|WE|TH|FR|SA|SU)", weekday)
             if not match or match[1] and self.frequency in ("DAILY", "WEEKLY"):
                 raise UnknownRule
             self.weekdays.append((int(match[1] or 0), WEEKDAYS.index(match[2])))

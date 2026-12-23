@@ -17,6 +17,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 | `fake-provider` | `fake-provider/` | A provider for OpenID Connect, for tests and for trying logins by hand. |
 | `binc-view` | `view/` | What the explorer and the terminal both show, without drawing: rows of the tree, changes in words, values, search, typed values. |
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
+| `binc-conventions` | `conventions/` | What applications share about the types in `docs/conventions`: when an event takes place. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `explorer-egui` | `explorer-egui/` | The old explorer, until the new one with GPUI in `explorer/` replaces it. Lib `bincgui` + bins `binc-explorer-egui`, `binc-notes`, `binc-issues` (eframe/egui 0.31). |
@@ -214,6 +215,19 @@ so add new ones to the test `symbols_are_in_the_font`.
 cd explorer-egui && trunk serve
 ```
 
+## Conventions (`conventions/src`)
+
+`event.rs` — `Event::read` for a node of type `binc.event`, then `times`, which can have no end, or `between` for the days that a calendar shows. It skips what is before those, except with `COUNT`. An `Occurrence`
+has the name, the location and the people at that time, with all changes. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
+
+```bash
+BINC_SEEDS=20 cargo test -p binc-conventions -- --ignored
+```
+
+```bash
+cargo run --release -p binc-conventions --example speed
+```
+
 ## Build and test
 
 ```bash
@@ -260,13 +274,13 @@ After changing a decoder, fuzz it (targets `journal` and `sync`; needs nightly a
 cargo +nightly fuzz run journal -- -max_total_time=60 -malloc_limit_mb=64
 ```
 
-`binc`, `binc-protocol`, `binc-repo`, `binc-login` and `binc-view` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
+`binc`, `binc-protocol`, `binc-repo`, `binc-login`, `binc-view` and `binc-conventions` also compile for `wasm32`, for web pages. Don't add native-only dependencies to
 them without `cfg(not(target_arch = "wasm32"))`. Tests only run natively, so after a change to `repo/src/remote.rs` or
 `transport_web.rs`, try the web client (`trunk serve` in `../binc-leptos`) with a `binc-server` that is stopped and
 started again:
 
 ```bash
-cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-conventions -- -D warnings
 ```
 
 ```bash

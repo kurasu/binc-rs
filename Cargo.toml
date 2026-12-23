@@ -3,6 +3,7 @@ members = [
     "binc",
     "cli",
     "conformance",
+    "conventions",
     "explorer-egui",
     "fake-provider",
     "login",

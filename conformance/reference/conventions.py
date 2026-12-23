@@ -246,7 +246,7 @@ class Conventions:
             end=planned_text(kind, end, zone) if end and kind == CLOCK else None,
             moment=in_utc and in_utc.replace(tzinfo=None).isoformat() + "Z",
             name=last(lambda c: c.name or None),
-            status=same("status") or None,
+            status=last(lambda c: self.string(c, "status") or None),
             location=same("location"),
             text=same("text"),
             participants=people if (people := self.participants(node, *changes)) != self.participants(node) else None,

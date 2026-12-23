@@ -23,7 +23,7 @@ jobs:
     - name: Clippy for web pages
       run: |
         rustup target add wasm32-unknown-unknown
-        cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -- -D warnings
+        cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-conventions -- -D warnings
         cargo clippy --target wasm32-unknown-unknown -p explorer-egui --lib --bin binc-explorer-egui -- -D warnings
     - name: Build
       run: cargo build --verbose
@@ -43,3 +43,5 @@ jobs:
       run: python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
     - name: Check the examples of the conventions with Python
       run: python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc
+    - name: Compare random events with Python
+      run: cargo test -p binc-conventions -- --ignored

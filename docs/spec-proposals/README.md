@@ -74,7 +74,8 @@ attribute type for references, with the id 86. Implemented.
 
 ## Round 11
 
-**Proposed on 2026-12-23,** and waiting for a decision: [SP18](sp18-move-and-delete.md), moving, renaming and deleting documents on a server, with a trash. It only adds to the live sync protocol, and not to the format.
+**Accepted by the spec owner on 2026-12-23:** [SP18](sp18-move-and-delete.md), moving, renaming and deleting documents on a server, with a trash. It only adds to the live sync protocol, and not to the format. Implemented, with
+[four details changed](sp18-move-and-delete.md#changed-while-it-was-built).
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

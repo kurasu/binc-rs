@@ -146,6 +146,8 @@ come with **protocol test vectors**: recorded message exchanges and the
 expected resulting journals, so that other implementations can check themselves. They are in
 [`conformance/`](../conformance/README.md#the-protocol).
 
+Documents can be renamed, moved and deleted on a server since 2026-12-23, with a trash ([SP18](spec-proposals/sp18-move-and-delete.md)). Rights for each folder are still missing.
+
 ## 6. Design decisions (binc-rs and framework)
 
 **D1. The server orders edits; clients apply their own edits optimistically.** No CRDT: a CRDT

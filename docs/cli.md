@@ -104,6 +104,7 @@ lists their ids.
 | `add`, `set`, `unset`, `mv`, `rm` | Edit nodes. Each command is one transaction, `-m` gives it a message. | |
 | `edit` | Read many edits from the input, as JSON, and make them one transaction | |
 | `comment` | Add, answer, resolve | |
+| `rename` (or `move`), `delete`, `restore`, `trash` | Documents and folders on a server ([SP18](spec-proposals/sp18-move-and-delete.md)). `mv` and `rm` are for nodes. | |
 | `source` | List the other documents to which this one refers, or add one ([SP17](spec-proposals/sp17-references.md)) | |
 | `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
 | `watch` | Print changes as they happen | |
@@ -162,7 +163,7 @@ binc-cli ── commands      binc-explorer
 - The details of SP15, for servers and for folders.
 - `Logins` that lists its servers.
 
-**Not possible yet:** deleting and renaming on a server, because the protocol has no messages for it. The program leaves them out until there is a proposal.
+**Added later:** deleting and renaming on a server, for which the protocol had no messages at first ([SP18](spec-proposals/sp18-move-and-delete.md)).
 
 ## Steps
 
@@ -255,7 +256,41 @@ Known limits:
 - Several moves of one node after each other are undone together, because they are one edit in the journal.
 - With the same document of a server open twice on one computer, only the first program stores changes without a connection. The other one asks before it
   is closed with some.
-- Deleting and renaming documents isn't possible, because the protocol has no messages for it.
+
+### Renaming and deleting on a server, as it is built
+
+| Keys | What they do |
+|---|---|
+| `R` | Rename the selected document or folder, or the open document. With a path, it goes to another folder: `/old/` keeps the name, and `/old/plan.binc` changes both. |
+| `x` in a folder | Put it into the trash of the server, after a question |
+| `T` in a folder | Show the trash. There, `x` removes something for good, and `b` puts it back. |
+| `b` in a document | Put it back, if it is in the trash or gone |
+
+- **A document that somebody else moves stays open,** and the list of places has its new address. An old address leads to the new one.
+- **If somebody deletes it,** the program says so. It still works in the trash, so nothing that was typed is lost.
+- **If it was removed for good,** the program asks whether to put it back from the copy here, or to discard that. `!` asks again.
+- For files on this computer, there are other programs.
+
+As commands:
+
+```bash
+binc rename binc://nas.local/team/plan.binc /old/
+```
+
+```bash
+binc delete binc://nas.local/team/plan.binc
+```
+
+```bash
+binc trash binc://nas.local
+```
+
+```bash
+binc restore binc://nas.local/team/plan.binc
+```
+
+`rename` corrects the relative addresses of sources (SP17) in a document that gets into another folder. `delete` asks before something in the trash is removed for good, or needs `--yes`. `restore` takes the old address or the one in the trash,
+and also a new one.
 
 ### History and polish, as it is built
 
@@ -310,6 +345,8 @@ Known limits:
 - Integers with 64 bits are strings, and so are NaN and infinity. Binary data, images and arrays are Base64. `tree` and `cat` print only their sizes, and `export` and
   `cat DOCUMENT ATTRIBUTE` everything.
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
+- `rename` and `restore` print `{"address": …, "corrected_sources": 1}`, and `delete` `{"address": …, "forever": false}` for each address. `trash` prints one object for each thing in it: `address` in the trash, `old_address`,
+  `deleted` in milliseconds since 1970 or null, `directory` and `type`.
 - References ([SP17](spec-proposals/sp17-references.md)) are `{"type": "reference", "value": "People#2", "node": 2, "name": "Walter Sobchak", "source": {"id": 1, "document": …, "name": "People", "address": "people.binc"}}`,
   without `source` for a node of the same document. To write one, the `value` is enough, also with names, such as `/Soups/Leek`, or the `node` with the `source`.
 - Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.

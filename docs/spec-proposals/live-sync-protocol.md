@@ -68,6 +68,8 @@ From the client:
 | 5 | Submit | varint channel, bytes transactions, varints places, varint [revision](#positions-in-arrays) | Accepted |
 | 6 | Close | varint channel | Done |
 | 7 | Present | varint channel, string name, varints ids of the selected nodes | Done |
+| 8 | Move | string path, uuid document id or none, string [new path](#moving-and-deleting) | Done |
+| 9 | Delete | string path, uuid document id or none | Done |
 
 From the server:
 
@@ -79,8 +81,9 @@ From the server:
 | 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
 | 69 | Appended | varint channel, varint revision after it, hash at that revision, bytes operations |
 | 70 | Accepted | varint number of transactions, bool whether one was rejected, string reason or empty |
-| 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. For code 2 also where to [log in](#logging-in), if that is possible. |
+| 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. For code 2 also where to [log in](#logging-in), if that is possible. For code 6 also string path where it is now, or empty. |
 | 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
+| 73 | Moved | varint channel, string new path, or empty if the document is gone |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
 this connection, which the server picks.
@@ -307,6 +310,28 @@ that never sends `Present` gets no `Person`, and nobody hears about it.
 
 A server from before this addition answers with `Error` 5, and the client then doesn't try again on that connection.
 
+## Moving and deleting
+
+[SP18](sp18-move-and-delete.md) has the reasons, and examples.
+
+- **`Move`** gives a document, another file or a directory with everything in it another path. Missing directories in the new path are made. Nothing is ever replaced: if there is something, the answer is `Error` 7. A directory can't be moved
+  into itself, `Error` 8.
+- **`Delete`** moves it to `.trash/<time>/<old path>`, such as `.trash/20261223T170102Z/team/plan.binc`, with the time in UTC. If that directory exists, it is `20261223T170102Z-2` and so on. **What is in the trash already is removed for
+  good,** and the path `.trash` empties it.
+- With an id, both only do something if the document at the path has it. The answer comes once it survives a crash.
+- Everybody who has a document open that was moved gets `Moved`, also the one who asked. The channel stays open, and nothing else changes. If the document was removed for good, the path is empty, and the channel is closed.
+- In the trash, `List`, `Open` and `Submit` work as elsewhere, and `Move` puts something back. The list of the top directory doesn't have `.trash`, and only `Delete` puts something into it.
+- Other names with a dot at the start can be refused.
+
+**The server remembers moves,** also when it is started again. If there is nothing at a path, or a document with another id than the client asked for, it looks where that went: it begins with the newest move from that path or from a directory
+above it, and follows those that came later than the one before. If that doesn't lead to a document with the id, it tries the next older move. It answers with `Error` 6 and the new path. Moves can be forgotten once they lead to nothing.
+
+- After `Open`, the client uses the new path by itself, and tells the application. After other requests, it is up to the user.
+- If a document is gone, the client keeps its copy and all changes that were not sent, until the user puts the document back with `Create`, or discards it. That is also so if there is another document at the path.
+- If the reply to `Move` or `Delete` is lost, the client can send it again, with the id if it knows it. A `Move` that is done already is answered with `Done`, or with `Error` 6 and the path that the client wanted. A `Delete` is done if the
+  path in `Error` 6 is in the trash, or empty.
+- A client can send `Submit`, `Present` or `Close` for a channel that the server has just closed. The answer to the first two is `Error` 6, and to `Close` it is `Done`.
+
 ## Losing the connection
 
 If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
@@ -329,7 +354,7 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each document. Moving and deleting documents is proposed in [SP18](sp18-move-and-delete.md).
+- Rights for each document, also for deleting it for good.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -377,3 +402,8 @@ And also **accepted 2026-12-22**:
 
 14. **[Logging in](#logging-in)**, with the fields of error 2 and the errors 11 and 12. Older clients ignore the fields,
     and keep trying after the new errors, so it needs no new protocol version.
+
+**Accepted 2026-12-23**:
+
+15. **[Moving and deleting](#moving-and-deleting)** (SP18), with `Move`, `Delete` and `Moved`, and the path in error 6. Older clients ignore
+    `Moved`, and older servers answer with error 5, so it needs no new protocol version.

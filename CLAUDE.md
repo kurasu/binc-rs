@@ -100,7 +100,7 @@ Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
-clients that send it themselves, and is never stored. `frame.rs` and `transport.rs` carry messages, for the server and
+clients that send it themselves, and is never stored. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures,
@@ -118,6 +118,8 @@ snapshot for reading; an edit copies the document while there is one, so drop vi
 this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `Error::Server` means that the server refused something, and `NotFound`, `NoConnection` and `LoginNeeded` are separate. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only
 appends when it can, otherwise replaces the file, and never overwrites a damaged file or changes by others.
+`Repo::move_to`, `move_document`, `delete` and `trash` are for documents on servers (SP18). The address of an open document can change at any time: ask `location`, and never keep it. `Event::Moved` tells when, and it needs no lock of
+the document, since edits need it. `is_in_trash` and `is_gone` have to be shown by every application, with `restore` and `discard`.
 `sources.rs` opens sources (SP17) only for reading, files without a lock, which a thread reads again when they have changed. Those on other servers or outside of the folder need `allow_source` first, and a document from a server never leads to a local file.
 `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
 server, which stays open. `list_with` returns the details, also for local folders. `cache.rs`
@@ -156,6 +158,7 @@ Changes are written by `Storage::append` and only safe after `Storage::sync`. Th
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
 Lists are made by other threads, at most 8 at a time, because large folders take long. Beyond that, the engine makes them itself.
 `Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
+`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `--keep-trash 30d` empties that by age, which is also off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:
@@ -188,7 +191,7 @@ document here or on a server, or `Home`, the list of `recent.rs` with what was u
 transaction, `edit.rs` the dialog for typing, and `tree/details.rs` the values next to the tree. `tree/history.rs` shows earlier states, which a thread
 finds with `binc-view/past.rs`. Drawing uses `Tree::view`, which is the state that is shown, and edits are refused while that is an earlier one. **New keys
 have to be added to `menu.rs`,** the list of all commands, which is also the help. `tree/references.rs` follows references, also to other documents, and `App::trail` is the way back. Ids change when the server confirms a node, so `use_confirmed_ids` resolves
-all that are kept. `binc-view/input.rs` turns typed text into values, and `binc-view/xml.rs` imports XML. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
+all that are kept. `moving.rs` renames, deletes and restores on servers, with `binc-view/moving.rs`. `binc-view/input.rs` turns typed text into values, and `binc-view/xml.rs` imports XML. `login.rs` is the dialog for logging in. Trying it changes that list, so set `HOME` and
 `BINC_LOGIN_DIR` to a temporary folder. Opened documents of servers are stored below `HOME` as well. Views of the current state are never kept. Tests send events and look at the text on a `TestBackend`. Times: `docs/cli.md`.
 
 ```bash
@@ -202,7 +205,7 @@ has the features, what is missing, and how long things take with large documents
 
 `app.rs` has the windows and all commands. `store.rs` is the document of a window with everything that is known about it, and draws nothing. The parts of the window only read it: `browser.rs` (folders
 and servers), `tree.rs` (tree and columns, where only visible rows are drawn), `inspector.rs` (the selected node), `history.rs`, `comments.rs`, `overlays.rs` (menus and dialogs). `editing.rs` adds, moves and
-removes nodes, each as one transaction. `field.rs` is the text field, which GPUI doesn't have, and `fields.rs` connects it with values. What takes long, such as opening and searching, runs in other threads.
+removes nodes, each as one transaction. `moving.rs` renames, deletes and restores documents on servers. `field.rs` is the text field, which GPUI doesn't have, and `fields.rs` connects it with values. What takes long, such as opening and searching, runs in other threads.
 
 `conventions.rs` and `events.rs` have the edits of tasks, people and events, without drawing, and `forms/` their forms. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place comes from
 `binc-conventions`.

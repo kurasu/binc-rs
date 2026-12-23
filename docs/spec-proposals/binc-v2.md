@@ -31,6 +31,7 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Comments, with answers, next to the nodes | [SP14](sp14-comments.md) | 163–166 |
 | Compaction: removing the history before some point, and keeping the rest | [SP11](sp11-compaction.md) | |
 | Lists of documents on a server with their size, time, id and type | [SP15](sp15-document-lists.md) | |
+| Moving and deleting documents on a server, with a trash | [SP18](sp18-move-and-delete.md) | |
 
 All of them are decided and in use, but only v1 is stable until v2 is published (SP9).
 

@@ -1,6 +1,6 @@
 # SP18: Moving and deleting documents
 
-Status: **proposed** to the spec owner on 2026-12-23. Not implemented. Format change: none. Two requests, one message from the server and one field in the
+Status: **accepted** by the spec owner on 2026-12-23, and implemented. A few details were [changed while it was built](#changed-while-it-was-built). Format change: none. Two requests, one message from the server and one field in the
 [live sync protocol](live-sync-protocol.md), without a new version of it.
 
 ## Problem
@@ -72,8 +72,7 @@ A client can send all of it again:
   the new path that the client wanted, which it takes as done.
 - `Delete`: the answer is `Error` 6. If its path is in the trash or empty, the client takes that as done. With another path, somebody has moved the document, and it isn't deleted.
 - A client should always give the id if it knows it. Without one, repeating a `Delete` could put a new document at the same path in the trash.
-- `Create`: a document that was moved by somebody else before the reply arrived must not be made twice. So if the path was moved, and the document at the new path starts with exactly these operations, the answer
-  is `Done`.
+- `Create`: as before. If somebody else has moved the document before the reply arrived, there are two of them afterwards.
 
 ### Messages that cross
 
@@ -88,7 +87,7 @@ The client keeps the changes of that `Submit`.
 | Walter deletes a document while Anna types | Anna's program says that it is in the trash, and offers to restore it. All that was typed is in it. |
 | Anna was offline for a week, with changes, and Walter has deleted it | The program finds it in the trash, sends the changes, and says so |
 | The same, but the trash was emptied | The program keeps its copy and the changes, and says that the document is gone. Anna can put it back on the server with its whole history, or discard it. **Nothing on Anna's computer is discarded without asking.** |
-| A plan has `people.binc` as a source, which was moved | It is still found. The program can offer to correct the address. |
+| A plan has `people.binc` as a source, which was moved | It is still found, unless there is another document at the old address now. The program can offer to correct the address. |
 
 An application should not let anybody start editing a document in the trash, because it may be removed for good. That is up to the application, and the server accepts such changes, so that none is lost.
 
@@ -118,8 +117,8 @@ An application should not let anybody start editing a document in the trash, bec
 
 ## What it costs
 
-A move is one change of a name on the disk, also for a large folder, and one line in a file with the moves. Both are synced together with everything else that has arrived. `Open` only looks at the moves if it doesn't find the
-document, so nothing gets slower. It hasn't been measured yet.
+A move is one change of a name on the disk, also for a large folder, and one line in a file with the moves. Both are synced before the server goes on, so each move costs as much as a change that is stored alone. `Open` only looks at the moves if it doesn't find the
+document, so nothing gets slower. It hasn't been measured.
 
 ## In binc-rs
 
@@ -129,7 +128,18 @@ document, so nothing gets slower. It hasn't been measured yet.
 3. **Command line:** commands for it, in the full-screen program as well. The names have to be decided there, since `mv` and `rm` are for nodes.
 4. **Explorer:** rename, move and delete in the browser, and a view of the trash.
 
-The todo application and the web client only need the message that a document is in the trash.
+All four are built. The todo application and the web client follow a document that was moved, but still need the messages that it is in the trash, or gone.
+
+## Changed while it was built
+
+- **`Create` has no rule for moved documents.** The proposal said that the answer is `Done` if the path was moved, and the document at the new path starts with exactly these operations. But then nobody could delete a document and upload the
+  same file again: the answer would be `Done`, and nothing would be there.
+- **A move is on the disk before the server goes on,** instead of together with everything else that has arrived. If a crash kept only the new name or only the line about the move, nobody would find the document by its old path.
+- **There is another document at the old path, and the client has changes that were not sent.** If the server can't find the old one by its id, it is gone, and the client keeps its copy with the changes, as after the trash was emptied. Before,
+  the changes were given up with a message.
+- **What the trash shows.** Its paths don't tell whether a folder was deleted or the only document in it. Programs show the document in that case. Putting it back does the same for both.
+
+The simulator ran 20,000 random series with moves, deleting, restoring and crashes. No accepted change was lost, and none was stored twice.
 
 ## Examples
 
@@ -145,9 +155,11 @@ The todo application and the web client only need the message that a document is
 49 00 01 00                             Moved: channel 1 is gone, and closed
 ```
 
-## To be decided
+## Decided
 
-| # | Question | Suggested |
+All six were accepted as suggested, on 2026-12-23.
+
+| # | Question | Answer |
 |---|---|---|
 | 1 | `Move` and `Delete`, for documents and whole folders? | Yes |
 | 2 | Is deleting a move to the folder `.trash`, and only deleting something there is for good? | Yes |

@@ -162,7 +162,7 @@ impl From<binc_repo::Error> for Failure {
             Error::Document(e) => return e.into(),
             Error::Io(e) => return e.into(),
             Error::Address(_) => Kind::Usage,
-            Error::NotFound(_) => Kind::NotFound,
+            Error::NotFound(_) | Error::Moved(_) => Kind::NotFound,
             Error::NoConnection(_) | Error::NotReceived => Kind::NoConnection,
             Error::LoginNeeded(_) => {
                 let text = format!("{e}. Use this command first: binc login <address>");

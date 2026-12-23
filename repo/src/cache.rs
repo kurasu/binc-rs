@@ -137,12 +137,22 @@ impl Pending {
 
 /// The files for one document. No other program uses them at the same time.
 pub(crate) struct Cache {
+    folder: PathBuf,
+    /// The address that belongs to the files
+    pub url: String,
     /// The path without an extension
     path: PathBuf,
     document: Option<OpenFile>,
     saved_revision: usize,
     saved_pending: Vec<u8>,
     _lock: File,
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// What was stored
@@ -158,12 +168,11 @@ impl Cache {
     /// Open the files for a document. Fails with `ResourceBusy` if another program has it open.
     pub fn open(folder: &Path, url: &str) -> io::Result<Stored> {
         fs::create_dir_all(folder)?;
-        let name = Sha256::digest(url);
-        let name: String = name[..16].iter().map(|b| format!("{b:02x}")).collect();
-        let path = fs::canonicalize(folder)?.join(name);
-        let file = File::create(path.with_extension("lock"))?;
-        lock(&file).map_err(|_| io::Error::from(io::ErrorKind::ResourceBusy))?;
+        let folder = fs::canonicalize(folder)?;
+        let (path, file) = Cache::lock(&folder, url)?;
         let mut cache = Cache {
+            folder,
+            url: url.to_string(),
             path,
             document: None,
             saved_revision: 0,
@@ -206,6 +215,54 @@ impl Cache {
             pending,
             damaged,
         })
+    }
+
+    /// The files for an address, without an extension
+    fn lock(folder: &Path, url: &str) -> io::Result<(PathBuf, File)> {
+        let name = Sha256::digest(url);
+        let name: String = name[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let path = folder.join(name);
+        let file = File::create(path.with_extension("lock"))?;
+        lock(&file).map_err(|_| io::Error::from(io::ErrorKind::ResourceBusy))?;
+        Ok((path, file))
+    }
+
+    /// Use the files for the address in `pending` from now on, because the document has moved. The next `save_document`
+    /// has to follow. Returns whether that was possible: otherwise another program uses them, or they have changes of
+    /// their own, and everything stays here. The server leads whoever opens the old address to the new one.
+    pub fn move_to(&mut self, pending: &Pending) -> io::Result<bool> {
+        let (path, file) = match Cache::lock(&self.folder, &pending.url) {
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => return Ok(false),
+            result => result?,
+        };
+        let new = Cache {
+            folder: self.folder.clone(),
+            url: pending.url.clone(),
+            path,
+            document: None,
+            saved_revision: 0,
+            saved_pending: vec![],
+            _lock: file,
+        };
+        match fs::read(new.pending_path()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(bytes) => match Pending::decode(&bytes) {
+                Ok(other) if other.unconfirmed.drafts.is_empty() => {}
+                _ => return Ok(false),
+            },
+        }
+        // It is of something that was there before, or older than this one
+        remove(&new.document_path())?;
+        // If this ends in between, both have the same changes, and the server knows them by their ids
+        let old = std::mem::replace(self, new);
+        if let Err(e) = self.save_pending(pending) {
+            *self = old;
+            return Err(e);
+        }
+        remove(&old.pending_path())?;
+        remove(&old.document_path())?;
+        Ok(true)
     }
 
     fn pending_path(&self) -> PathBuf {

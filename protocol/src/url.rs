@@ -1,5 +1,6 @@
 //! The address of a document: `binc://host/path`, `bincs://host/path` or `binc+tcp://host:port/path`
 
+use crate::moves::Deleted;
 use std::fmt::{Display, Formatter};
 
 /// The port of `binc://` if none is given
@@ -122,6 +123,15 @@ impl DocumentUrl {
     pub fn server(&self) -> DocumentUrl {
         DocumentUrl {
             path: String::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Where this was before it was put into the trash (SP18). The same address if it isn't there.
+    pub fn without_trash(&self) -> DocumentUrl {
+        let old = Deleted::read(&self.path).map_or(self.path.as_str(), |deleted| deleted.path);
+        DocumentUrl {
+            path: old.to_string(),
             ..self.clone()
         }
     }

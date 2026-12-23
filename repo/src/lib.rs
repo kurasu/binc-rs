@@ -37,9 +37,12 @@ mod sources;
 mod time;
 mod timeline;
 mod tokens;
+#[cfg(not(target_arch = "wasm32"))]
+mod trash;
 mod view;
 
 pub use binc_protocol::message::{Details, Entry, FileInfo, Kind, LoginInfo, Presence};
+pub use binc_protocol::moves::{Deleted, TRASH, is_in_trash};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use handle::{DocHandle, History, Keep, Location, Removed, Repo};
@@ -47,6 +50,8 @@ pub use remote::ServerStatus;
 pub use sources::{SourceHandle, SourcePlace, SourceTarget, document_id, source_address};
 pub use timeline::{LogEntry, Timeline};
 pub use tokens::{Token, TokenFuture, Tokens};
+#[cfg(not(target_arch = "wasm32"))]
+pub use trash::Trashed;
 pub use view::View;
 
 use binc::error::Problem;
@@ -71,6 +76,8 @@ pub enum Error {
     Server(String),
     /// There is no such document or directory on the server. This is what it said.
     NotFound(String),
+    /// It is at this address on the server now, because somebody has moved or deleted it
+    Moved(String),
     /// The server can't be reached, for this reason
     NoConnection(String),
     /// The server only lets people in who have logged in here
@@ -109,6 +116,7 @@ impl Display for Error {
             | Error::Server(text)
             | Error::NotFound(text)
             | Error::NoConnection(text) => write!(f, "{text}"),
+            Error::Moved(url) => write!(f, "somebody has moved it, and it is {url} now"),
             Error::LoginNeeded(_) => write!(f, "you have to log in to use this server"),
             Error::NotReceived => {
                 write!(f, "the document has not been received from the server yet")

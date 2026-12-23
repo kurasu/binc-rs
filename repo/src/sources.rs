@@ -137,7 +137,8 @@ fn find(document: &Location, address: &str) -> Result<SourcePlace, Error> {
     match document {
         Location::Memory => Err(invalid("it starts at the document, which is not saved yet")),
         Location::Server { url, .. } => {
-            let url = parse_url(url)?;
+            // What is in the trash still has the sources that it had before
+            let url = parse_url(url)?.without_trash();
             let mut folder = parts(&url.path);
             folder.pop();
             let path = follow(folder, address)?.join("/");
@@ -179,7 +180,7 @@ fn find_file(_: &Path, _: &str) -> Result<SourcePlace, Error> {
 pub fn source_address(document: &Location, other: &SourceTarget) -> Result<String, Error> {
     match (document, other) {
         (Location::Server { url: from, .. }, SourceTarget::Server(to)) => {
-            let from = parse_url(from)?;
+            let from = parse_url(from)?.without_trash();
             Ok(match from.server() == to.server() {
                 true => relative(&parts(&from.path), &parts(&to.path)),
                 false => to.to_string(),
@@ -312,6 +313,33 @@ impl DocHandle {
     fn source(&self, id: usize) -> Result<Source, Error> {
         let source = self.view().nodes().source(id).cloned();
         source.ok_or(Error::Document(InvalidOperation::SourceNotFound(id).into()))
+    }
+
+    /// Correct the relative addresses of sources after the document was moved to another place. Needed if it was moved alone,
+    /// but not for documents in a directory that was moved, and not for those in the trash. Returns how many have changed.
+    ///
+    /// For a document on a server, call this once it is at the new place, see `Event::Moved`.
+    pub fn correct_sources(&self, old: &Location) -> Result<usize, Error> {
+        let new = self.location();
+        let mut corrected = vec![];
+        for (id, source) in self.view().nodes().sources() {
+            // An absolute one is still right, and one that never led anywhere stays as it is
+            if !source.address.contains("://")
+                && let Ok(place) = find(old, &source.address)
+                && let Ok(address) = source_address(&new, &place.target)
+                && address != source.address
+            {
+                corrected.push((id, source.name.clone(), address));
+            }
+        }
+        if !corrected.is_empty() {
+            self.transact(|tx| {
+                corrected
+                    .iter()
+                    .try_for_each(|(id, name, address)| tx.set_source(*id, name, address))
+            })?;
+        }
+        Ok(corrected.len())
     }
 
     /// Open a source of this document for reading. It is a document of its own, which can change at any time. Its

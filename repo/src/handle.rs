@@ -23,6 +23,7 @@ use binc_protocol::directory;
 #[cfg(not(target_arch = "wasm32"))]
 use binc_protocol::message::Details;
 use binc_protocol::message::{Entry, Presence};
+use binc_protocol::moves::is_in_trash;
 use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+use uuid::Uuid;
 
 /// Gives access to documents. A program usually has one.
 #[derive(Clone, Default)]
@@ -43,7 +45,7 @@ pub(crate) struct Shared {
     access: Access,
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
-    remotes: HashMap<String, Weak<Remote>>,
+    remotes: Vec<Weak<Remote>>,
     permissions: Permissions,
     permissions_folder: Option<PathBuf>,
     /// Files that are only read, because they are sources (SP17)
@@ -196,8 +198,8 @@ impl Repo {
         let mut shared = lock(&self.shared);
         #[cfg(not(target_arch = "wasm32"))]
         shared.lists.remove(&server.to_string());
-        for remote in shared.remotes.values().filter_map(Weak::upgrade) {
-            if remote.url().server() == server {
+        for remote in shared.remotes.iter().filter_map(Weak::upgrade) {
+            if *remote.server() == server {
                 remote.set_token(&shared.access.fixed);
                 remote.tokens_changed();
             }
@@ -297,9 +299,10 @@ impl Repo {
 
     fn open_url(&self, url: &str) -> Result<DocHandle, Error> {
         let url = parse_url(url)?;
-        let key = url.to_string();
         let mut shared = lock(&self.shared);
-        if let Some(remote) = shared.remotes.get(&key).and_then(Weak::upgrade) {
+        // Its address can be another one than when it was opened
+        let mut remotes = shared.remotes.iter().filter_map(Weak::upgrade);
+        if let Some(remote) = remotes.find(|remote| remote.url() == url) {
             let status = remote.read(|s| s.status());
             if matches!(
                 status,
@@ -316,8 +319,8 @@ impl Repo {
             shared.access.clone(),
             shared.storage.as_deref(),
         )?);
-        shared.remotes.retain(|_, remote| remote.strong_count() > 0);
-        shared.remotes.insert(key, Arc::downgrade(&remote));
+        shared.remotes.retain(|remote| remote.strong_count() > 0);
+        shared.remotes.push(Arc::downgrade(&remote));
         Ok(self.handle(Inner::Remote(remote)))
     }
 
@@ -339,19 +342,65 @@ impl Repo {
             return Ok(directory::list(path, details, true, &known)?);
         };
         let url = parse_url(url)?;
-        let lists = {
-            let mut shared = lock(&self.shared);
-            let server = url.server().to_string();
-            match shared.lists.get(&server) {
-                Some(lists) => lists.clone(),
-                None => {
-                    let lists = Lists::new(url.clone(), shared.access.clone())?;
-                    shared.lists.insert(server, lists.clone());
-                    lists
-                }
-            }
-        };
-        lists.get(&url.path, details)
+        self.lists(&url)?.get(&url.path, details)
+    }
+
+    /// The connection for the lists of a server
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lists(&self, url: &DocumentUrl) -> Result<Lists, Error> {
+        let mut shared = lock(&self.shared);
+        let server = url.server().to_string();
+        if let Some(lists) = shared.lists.get(&server) {
+            return Ok(lists.clone());
+        }
+        let lists = Lists::new(url.clone(), shared.access.clone())?;
+        shared.lists.insert(server, lists.clone());
+        Ok(lists)
+    }
+
+    /// Give a document or a directory on a server another address there. Those who have it open keep it open. Fails if
+    /// there is something at the new address. The id is that of the document, if it is known: then nothing happens if there
+    /// is another one by now, and `Error::Moved` tells where this one is.
+    ///
+    /// Waits for the answer. If there is none, it can be tried again. The sources (SP17) of a document that gets into another
+    /// directory should follow, see `DocHandle::correct_sources`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn move_to(&self, url: &str, id: Option<Uuid>, new_url: &str) -> Result<(), Error> {
+        let (url, new_url) = (parse_url(url)?, parse_url(new_url)?);
+        if url.server() != new_url.server() {
+            return Err(remote::other_server());
+        }
+        let access = self.access();
+        remote::block_on(remote::move_to(url, access, id, new_url.path))
+    }
+
+    /// `move_to` for browsers, where nothing can wait
+    #[cfg(target_arch = "wasm32")]
+    pub async fn move_to_async(
+        &self,
+        url: &str,
+        id: Option<Uuid>,
+        new_url: &str,
+    ) -> Result<(), Error> {
+        let (url, new_url) = (parse_url(url)?, parse_url(new_url)?);
+        if url.server() != new_url.server() {
+            return Err(remote::other_server());
+        }
+        remote::move_to(url, self.access(), id, new_url.path).await
+    }
+
+    /// Put a document or a directory of a server into the trash there, where it can still be opened and changed, see
+    /// `trash` and `DocHandle::restore`. **What is in the trash already is removed for good,** and the address of the
+    /// trash itself empties it. Otherwise like `move_to`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete(&self, url: &str, id: Option<Uuid>) -> Result<(), Error> {
+        remote::block_on(remote::delete(parse_url(url)?, self.access(), id))
+    }
+
+    /// `delete` for browsers, where nothing can wait
+    #[cfg(target_arch = "wasm32")]
+    pub async fn delete_async(&self, url: &str, id: Option<Uuid>) -> Result<(), Error> {
+        remote::delete(parse_url(url)?, self.access(), id).await
     }
 
     /// The contents of a directory on a server. This is `list` for browsers, where nothing can wait.
@@ -664,10 +713,59 @@ impl DocHandle {
                 }
             }
             Inner::Remote(remote) => remote.read(|state| Location::Server {
-                url: remote.url().to_string(),
+                url: state.url().to_string(),
                 status: state.status(),
                 pending: state.replica().drafts().len(),
             }),
+        }
+    }
+
+    /// Whether somebody has put the document into the trash of the server. It still works, but can be removed for good at
+    /// any time. So an application should say that, offer `restore`, and not let anybody start editing.
+    pub fn is_in_trash(&self) -> bool {
+        match &self.inner {
+            Inner::Local(_) => false,
+            Inner::Remote(remote) => is_in_trash(&remote.url().path),
+        }
+    }
+
+    /// Whether the document was on the server, but isn't any more. This is the last copy, with the changes that have not been
+    /// sent. The user can put it back with `restore`, save it with `save_as`, or give it up with `discard`.
+    pub fn is_gone(&self) -> bool {
+        match &self.inner {
+            Inner::Local(_) => false,
+            Inner::Remote(remote) => remote.read(|state| state.is_gone()),
+        }
+    }
+
+    /// Put a document back that is in the trash, or gone, with its whole history. Without an address, that is where it was
+    /// before. Fails if there is something else. Waits for the answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn restore(&self, url: Option<&str>) -> Result<(), Error> {
+        let Inner::Remote(remote) = &self.inner else {
+            return Ok(());
+        };
+        let to = url.map(parse_url).transpose()?;
+        remote::block_on(remote::restore(remote, self.repo.access(), to))
+    }
+
+    /// `restore` for browsers, where nothing can wait
+    #[cfg(target_arch = "wasm32")]
+    pub async fn restore_async(&self, url: Option<&str>) -> Result<(), Error> {
+        let Inner::Remote(remote) = &self.inner else {
+            return Ok(());
+        };
+        let to = url.map(parse_url).transpose()?;
+        remote::restore(remote, self.repo.access(), to).await
+    }
+
+    /// Give up a document that is gone, with the changes that have not been sent. Nothing is left of it on this computer.
+    /// Does nothing if it isn't gone.
+    pub fn discard(&self) {
+        if let Inner::Remote(remote) = &self.inner
+            && self.is_gone()
+        {
+            remote.discard();
         }
     }
 

@@ -9,7 +9,8 @@ use binc::operation::{Operation, TransactionInfo};
 use binc::source::Reference;
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
 use binc_repo::{
-    Details, DocHandle, Entry, Error, Event, Kind, Location, Notice, Repo, ServerStatus,
+    Details, DocHandle, DocumentUrl, Entry, Error, Event, Kind, Location, Notice, Repo,
+    ServerStatus,
 };
 use binc_server::{Config, start};
 use proxy::Proxy;
@@ -721,6 +722,192 @@ fn history_is_removed() {
     drop(docs);
     drop(running);
     fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The addresses in the trash, without the time
+fn trash(repo: &Repo, server: &Server) -> Vec<String> {
+    let trash = repo.trash(&server.url("")).unwrap();
+    let mut paths: Vec<_> = trash.iter().map(|t| t.url.without_trash().path).collect();
+    paths.sort();
+    paths
+}
+
+fn path(doc: &DocHandle) -> String {
+    match doc.location() {
+        Location::Server { url, .. } => DocumentUrl::parse(&url).unwrap().path,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Documents are moved, deleted and put back while others have them open (SP18)
+#[test]
+fn documents_move() {
+    let mut server = Server::new(&[]);
+    let url = server.create("team/plan.binc");
+    let repo = Repo::new();
+    let anna = open(&repo, &url);
+    add(&anna, "a");
+    anna.wait(LIMIT).unwrap();
+    let events = anna.subscribe();
+
+    // Sources are found from the new place as well
+    let people = open(&repo, &server.create("team/people.binc"));
+    let source = anna.add_source(&people, "People").unwrap();
+    anna.wait(LIMIT).unwrap();
+    let old = anna.location();
+    let id = anna.view().id();
+    let walter = Repo::new();
+    walter
+        .move_to(&url, id, &server.url("old/plans/plan.binc"))
+        .unwrap();
+    // The answer may have been lost
+    walter
+        .move_to(&url, id, &server.url("old/plans/plan.binc"))
+        .unwrap();
+    wait_until("the document moves", || {
+        path(&anna) == "old/plans/plan.binc"
+    });
+    assert!(events.try_iter().any(|e| e == Event::Moved));
+    assert_eq!(anna.correct_sources(&old).unwrap(), 1);
+    assert_eq!(anna.correct_sources(&anna.location()).unwrap(), 0);
+    let address = |doc: &DocHandle| {
+        let view = doc.view();
+        let (_, source) = view.nodes().sources().next().unwrap();
+        source.address.clone()
+    };
+    assert_eq!(address(&anna), "../../team/people.binc");
+    anna.wait(LIMIT).unwrap();
+
+    // The old address leads there, and both are the same document in one program
+    let late = open(&walter, &url);
+    assert_eq!(path(&late), "old/plans/plan.binc");
+    let again = open(&walter, &server.url("old/plans/plan.binc"));
+    add(&late, "b");
+    assert_eq!(names(&again), ["a", "b"]);
+    late.wait(LIMIT).unwrap();
+
+    // Not over something else, not elsewhere, and not another document
+    let other = server.create("other.binc");
+    let moved = |result| match result {
+        Err(Error::Server(text)) => text,
+        result => panic!("{result:?}"),
+    };
+    let in_use = moved(walter.move_to(&other, None, &server.url("team/people.binc")));
+    assert!(in_use.contains("already"), "{in_use}");
+    let elsewhere = walter.move_to(&other, None, "binc://localhost:1/other.binc");
+    assert!(matches!(elsewhere, Err(Error::Address(_))));
+    let wrong = walter.delete(&other, id);
+    assert!(matches!(wrong, Err(Error::NotFound(_))), "{wrong:?}");
+    match walter.delete(&url, id) {
+        Err(Error::Moved(url)) => assert_eq!(url, server.url("old/plans/plan.binc")),
+        result => panic!("{result:?}"),
+    }
+
+    // A folder goes to the trash, and everybody still works in it
+    walter.delete(&server.url("old"), None).unwrap();
+    wait_until("it is in the trash", || {
+        anna.is_in_trash() && late.is_in_trash()
+    });
+    add(&anna, "c");
+    anna.wait(LIMIT).unwrap();
+    wait_until("others see it", || names(&late) == ["a", "b", "c"]);
+    let place = anna.source_place(source).unwrap().target.to_string();
+    assert_eq!(place, server.url("team/people.binc"));
+    walter.delete(&other, None).unwrap();
+    assert_eq!(trash(&repo, &server), ["old/plans/plan.binc", "other.binc"]);
+    let time = repo.trash(&url).unwrap()[0].time.unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    assert!(time <= now && time + 60_000 > now);
+
+    // All of this is known after the server was killed
+    server.kill();
+    server.start();
+    let late = open(&Repo::new(), &url);
+    assert!(late.is_in_trash() && !late.is_gone());
+    late.restore(None).unwrap();
+    anna.retry();
+    wait_until("it is back", || path(&anna) == "old/plans/plan.binc");
+    assert_eq!(names(&late), ["a", "b", "c"]);
+    assert_eq!(trash(&repo, &server), ["other.binc"]);
+}
+
+/// Changes that were made without a connection are not lost, whatever happened to the document
+#[test]
+fn documents_are_gone() {
+    let server = Server::new(&[]);
+    let stored = server.folder.join("client");
+    let repo = || Repo::new().with_storage(&stored);
+    let files = |extension: &str| {
+        let files = fs::read_dir(&stored).unwrap();
+        let paths = files.map(|f| f.unwrap().path());
+        paths
+            .filter(|p| p.extension().unwrap() == extension)
+            .count()
+    };
+    let url = server.create("a/plan.binc");
+    let walter = Repo::new();
+    let proxy = Proxy::start(([127, 0, 0, 1], server.port).into());
+    let through = |path: &str| format!("binc://127.0.0.1:{}/{path}", proxy.port);
+
+    let doc = open(&repo(), &through("a/plan.binc"));
+    add(&doc, "a");
+    doc.wait(LIMIT).unwrap();
+    proxy.is_down.store(true, Ordering::Relaxed);
+    wait_until("noticing", || status(&doc) != ServerStatus::Live);
+    walter
+        .move_to(&url, None, &server.url("b/plan.binc"))
+        .unwrap();
+    add(&doc, "b");
+    // The program ends before it hears of it
+    drop(doc);
+    assert_eq!((files("pending"), files("binc")), (1, 1));
+    proxy.is_down.store(false, Ordering::Relaxed);
+    let doc = open(&repo(), &through("a/plan.binc"));
+    assert_eq!(
+        (path(&doc).as_str(), names(&doc)),
+        ("b/plan.binc", vec!["a".to_string(), "b".to_string()])
+    );
+    assert_eq!(server.stored("b/plan.binc").node_count(), 3);
+    drop(doc);
+    // The copy has moved as well, so it can be read under the new address without a connection
+    assert_eq!((files("pending"), files("binc")), (1, 1));
+    proxy.is_down.store(true, Ordering::Relaxed);
+    let doc = repo().open(through("b/plan.binc")).unwrap();
+    assert_eq!(names(&doc), ["a", "b"]);
+    add(&doc, "c");
+    walter.delete(&server.url("b/plan.binc"), None).unwrap();
+    walter.delete(&server.url(".trash"), None).unwrap();
+    proxy.is_down.store(false, Ordering::Relaxed);
+    doc.retry();
+    wait_until("it is gone", || doc.is_gone());
+    assert!(matches!(doc.wait(LIMIT), Err(Error::NotFound(_))));
+    assert_eq!(names(&doc), ["a", "b", "c"]);
+    // Also after a restart
+    drop(doc);
+    let doc = repo().open(through("b/plan.binc")).unwrap();
+    wait_until("it is gone", || doc.is_gone());
+    assert_eq!(names(&doc), ["a", "b", "c"]);
+
+    // Something else is there now, and that isn't touched
+    server.create("b/plan.binc");
+    assert!(matches!(doc.restore(None), Err(Error::Server(_))));
+    doc.restore(Some(&through("back.binc"))).unwrap();
+    doc.wait(LIMIT).unwrap();
+    assert!(!doc.is_gone());
+    let back = server.stored("back.binc");
+    assert_eq!((back.node_count(), back.id()), (4, doc.view().id()));
+    assert!(doc.log(10).len() > 3);
+
+    walter.delete(&server.url("back.binc"), None).unwrap();
+    walter.delete(&server.url(".trash"), None).unwrap();
+    wait_until("it is gone", || doc.is_gone());
+    add(&doc, "d");
+    doc.discard();
+    assert!(!doc.is_gone() && names(&doc).is_empty());
+    drop(doc);
+    let doc = repo().open(through("back.binc")).unwrap();
+    assert!(matches!(doc.wait(LIMIT), Err(Error::NotFound(_))));
+    assert!(!doc.is_gone());
 }
 
 struct Random(u64);

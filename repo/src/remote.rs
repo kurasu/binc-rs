@@ -65,6 +65,7 @@ enum Connection {
 }
 
 pub(crate) struct State {
+    server: DocumentUrl,
     pub client: Client,
     pub id: DocumentId,
     connection: Connection,
@@ -82,6 +83,21 @@ impl State {
     pub fn replica(&self) -> &Replica {
         let replica = self.client.replica(self.id);
         replica.expect("the document is open until the end")
+    }
+
+    /// Where the document is now
+    pub fn url(&self) -> DocumentUrl {
+        let path = self.client.path(self.id);
+        DocumentUrl {
+            path: path.unwrap_or_default().to_string(),
+            ..self.server.clone()
+        }
+    }
+
+    /// Whether the document was on the server, but isn't any more
+    pub fn is_gone(&self) -> bool {
+        let is_missing = |e: &RemoteError| e.code == ErrorCode::NotFound;
+        self.failure.as_ref().is_some_and(is_missing) && self.replica().is_received()
     }
 
     pub fn people(&self) -> Vec<Presence> {
@@ -108,14 +124,14 @@ impl State {
         self.replica().drafts().len() > 0 && self.replica().unclear() == 0
     }
 
-    fn pending(&self, url: &DocumentUrl) -> Pending {
+    fn pending(&self, url: String) -> Pending {
         let mut unconfirmed = self.replica().unconfirmed();
         if self.client.status(self.id) == Some(Status::Live) && unconfirmed.unclear == 0 {
             // They may be sent before this is stored the next time
             unconfirmed.sent = unconfirmed.drafts.len();
         }
         Pending {
-            url: url.to_string(),
+            url,
             session: self.client.session(),
             connections: self.client.connections(),
             person: self.person.clone(),
@@ -151,6 +167,7 @@ impl State {
                 client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error),
+                client::Event::Moved(_) => self.subscribers.send(&Event::Moved),
                 _ => {}
             }
         }
@@ -158,7 +175,8 @@ impl State {
 }
 
 struct Shared {
-    url: DocumentUrl,
+    /// The address of the server, without a document
+    server: DocumentUrl,
     state: Mutex<State>,
     /// Something may have to be sent, or tried again
     wake: Notify,
@@ -203,7 +221,9 @@ impl Remote {
             }
         }
         let id = client.open_replica(&url.path, replica);
+        let server = url.server();
         let state = State {
+            server: server.clone(),
             client,
             id,
             connection: Connection::Trying,
@@ -215,7 +235,7 @@ impl Remote {
             notice,
         };
         let shared = Arc::new(Shared {
-            url,
+            server,
             state: Mutex::new(state),
             wake: Notify::new(),
             stop: Notify::new(),
@@ -225,6 +245,7 @@ impl Remote {
         let worker = Worker {
             shared: shared.clone(),
             cache,
+            not_moved: None,
             save_at: None,
             save_document_at: None,
         };
@@ -248,8 +269,32 @@ impl Remote {
         }
     }
 
-    pub fn url(&self) -> &DocumentUrl {
-        &self.shared.url
+    pub fn server(&self) -> &DocumentUrl {
+        &self.shared.server
+    }
+
+    pub fn url(&self) -> DocumentUrl {
+        self.read(State::url)
+    }
+
+    /// Look for the document at another path, because it was put there
+    pub fn set_path(&self, path: &str) {
+        let mut state = lock(&self.shared.state);
+        let id = state.id;
+        state.client.set_path(id, path);
+        state.handle_events();
+        drop(state);
+        self.retry();
+    }
+
+    /// Give up a document that is gone, with all changes
+    pub fn discard(&self) {
+        let mut state = lock(&self.shared.state);
+        let id = state.id;
+        state.failure = None;
+        state.client.discard(id, Uuid::new_v4());
+        state.handle_events();
+        self.shared.wake.notify_one();
     }
 
     pub fn read<R>(&self, read: impl FnOnce(&State) -> R) -> R {
@@ -360,6 +405,8 @@ enum End {
 struct Worker {
     shared: Arc<Shared>,
     cache: Option<Cache>,
+    /// The address for which the files can't be used
+    not_moved: Option<String>,
     save_at: Option<Instant>,
     save_document_at: Option<Instant>,
 }
@@ -412,7 +459,7 @@ impl Worker {
                 state.access.clone()
             };
             let was_refused = refused.is_some();
-            let token = access.token(&self.shared.url, refused.take()).await;
+            let token = access.token(&self.shared.server, refused.take()).await;
             let mut end = match token {
                 Ok(token) => {
                     let result = lock(&self.shared.state).use_token(&token);
@@ -469,7 +516,7 @@ impl Worker {
 
     /// Also returns whether the document could be opened
     async fn connect(&mut self) -> (End, bool) {
-        match timeout(PATIENCE, transport::connect(&self.shared.url)).await {
+        match timeout(PATIENCE, transport::connect(&self.shared.server)).await {
             Ok(Ok((reader, writer))) => self.follow(reader, writer).await,
             Ok(Err(e)) => (End::Lost(e.to_string()), false),
             Err(_) => (End::Lost("the server doesn't answer".to_string()), false),
@@ -611,7 +658,11 @@ impl Worker {
         };
         let state = lock(&self.shared.state);
         let replica = state.replica();
-        if replica.drafts().len() > 0 && self.save_at.is_none() {
+        let is_moved = {
+            let url = state.url().to_string();
+            url != cache.url && self.not_moved.as_ref() != Some(&url)
+        };
+        if (replica.drafts().len() > 0 || is_moved) && self.save_at.is_none() {
             self.save_at = Some(Instant::now() + SAVE_DELAY);
         }
         // Not while it is only partly here, unless it stays like that
@@ -632,22 +683,37 @@ impl Worker {
             return;
         };
         let now = Instant::now();
+        let url = lock(&self.shared.state).url().to_string();
+        let mut result = Ok(());
+        if url != cache.url && self.not_moved.as_ref() != Some(&url) {
+            let pending = lock(&self.shared.state).pending(url.clone());
+            match cache.move_to(&pending) {
+                Ok(true) => self.not_moved = None,
+                Ok(false) => self.not_moved = Some(url),
+                Err(e) => {
+                    self.not_moved = Some(url);
+                    result = Err(e);
+                }
+            }
+        }
         let with_document = is_end || self.save_document_at.is_some_and(|t| t <= now);
         let (pending, document) = {
             let state = lock(&self.shared.state);
             let replica = state.replica();
             let is_wanted = with_document && cache.needs_document(replica);
             let document = is_wanted.then(|| (replica.confirmed().clone(), replica.revision()));
-            (state.pending(&self.shared.url), document)
+            (state.pending(cache.url.clone()), document)
         };
-        let result = cache.save_pending(&pending).and_then(|()| {
-            let Some((document, revision)) = document else {
-                return Ok(());
-            };
-            let mut bytes = vec![];
-            document.write(&mut bytes)?;
-            cache.save_document(&bytes, revision)
-        });
+        let result = result
+            .and_then(|()| cache.save_pending(&pending))
+            .and_then(|()| {
+                let Some((document, revision)) = document else {
+                    return Ok(());
+                };
+                let mut bytes = vec![];
+                document.write(&mut bytes)?;
+                cache.save_document(&bytes, revision)
+            });
         let has_drafts = !pending.unconfirmed.drafts.is_empty();
         self.save_at = None;
         if with_document {
@@ -665,6 +731,23 @@ impl Worker {
 
 pub(crate) fn no_connection(e: impl ToString) -> Error {
     Error::NoConnection(e.to_string())
+}
+
+/// The same for a request about something at this address
+fn refused_at(url: &DocumentUrl, mut e: RemoteError) -> Error {
+    match e.moved.take() {
+        Some(path) => {
+            let url = DocumentUrl {
+                path,
+                ..url.clone()
+            };
+            Error::Moved(url.to_string())
+        }
+        None if e.code == ErrorCode::Unsupported => {
+            Error::Server("this server is too old for moving and deleting documents".to_string())
+        }
+        None => refused(e),
+    }
 }
 
 pub(crate) fn refused(e: RemoteError) -> Error {
@@ -812,4 +895,80 @@ pub(crate) async fn upload(
         _ => None,
     })
     .await
+}
+
+/// Give something another path on the same server
+pub(crate) async fn move_to(
+    url: DocumentUrl,
+    access: Access,
+    id: Option<Uuid>,
+    new_path: String,
+) -> Result<(), Error> {
+    let path = url.path.clone();
+    let start = move |client: &mut Client| {
+        client.move_to(&path, id, &new_path);
+        Ok(())
+    };
+    request(url.clone(), access, start, |event| match event {
+        client::Event::MovedTo { result, .. } => Some(result.map_err(|e| match e.code {
+            ErrorCode::AlreadyExists => {
+                Error::Server("there is already something with this name".to_string())
+            }
+            _ => refused_at(&url, e),
+        })),
+        _ => None,
+    })
+    .await
+}
+
+pub(crate) async fn delete(
+    url: DocumentUrl,
+    access: Access,
+    id: Option<Uuid>,
+) -> Result<(), Error> {
+    let path = url.path.clone();
+    let start = move |client: &mut Client| {
+        client.delete(&path, id);
+        Ok(())
+    };
+    request(url.clone(), access, start, |event| match event {
+        client::Event::Deleted { result, .. } => Some(result.map_err(|e| refused_at(&url, e))),
+        _ => None,
+    })
+    .await
+}
+
+/// Put a document back that is in the trash, or gone. The path is the old one if there is none.
+pub(crate) async fn restore(
+    remote: &Remote,
+    access: Access,
+    to: Option<DocumentUrl>,
+) -> Result<(), Error> {
+    let url = remote.url();
+    let to = match to {
+        Some(to) if to.server() != *remote.server() => return Err(other_server()),
+        Some(to) => to,
+        None => url.without_trash(),
+    };
+    if to == url && !remote.read(State::is_gone) {
+        return Ok(());
+    }
+    if remote.read(State::is_gone) {
+        let document = remote.read(|state| {
+            let replica = state.replica();
+            // Otherwise only a part of it may be here
+            (!replica.is_received_again()).then(|| replica.confirmed().clone())
+        });
+        upload(to.clone(), access, document.ok_or(Error::NotReceived)?).await?;
+        remote.set_path(&to.path);
+    } else {
+        let id = remote.read(|state| state.replica().document_id());
+        // Those who have it open hear of it, and so does this one
+        move_to(url, access, id, to.path).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn other_server() -> Error {
+    Error::Address("a document can only be moved on the same server".to_string())
 }

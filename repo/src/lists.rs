@@ -47,6 +47,11 @@ impl Lists {
 
     /// Wait for a list. Several threads can do that at the same time.
     pub fn get(&self, path: &str, details: Details) -> ListResult {
+        self.ask(path, details).get()
+    }
+
+    /// Ask for a list, and wait for it later
+    pub fn ask(&self, path: &str, details: Details) -> Answer {
         let (reply, result) = mpsc::channel();
         let path = path.trim_matches('/').to_string();
         let _ = self.jobs.send(Job {
@@ -54,12 +59,20 @@ impl Lists {
             details,
             reply,
         });
+        Answer(result)
+    }
+}
+
+pub(crate) struct Answer(mpsc::Receiver<ListResult>);
+
+impl Answer {
+    pub fn get(self) -> ListResult {
         let stopped = || {
             Err(Error::Server(
                 "the request failed because of a bug".to_string(),
             ))
         };
-        result.recv().unwrap_or_else(|_| stopped())
+        self.0.recv().unwrap_or_else(|_| stopped())
     }
 }
 

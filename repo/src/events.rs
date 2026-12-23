@@ -16,6 +16,9 @@ pub enum Event {
     People,
     /// The status of the server has changed, see `DocHandle::location`
     Status,
+    /// The document has another address now, see `DocHandle::location`. Somebody has renamed, moved or deleted it, see
+    /// `DocHandle::is_in_trash`. Nothing else has changed.
+    Moved,
 }
 
 type Callback = Box<dyn FnMut() + Send>;

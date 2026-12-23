@@ -20,11 +20,11 @@ A document for planning a party, with all three kinds, as `binc tree` would prin
 
 ```
 People
-  Anna Berg  binc.person  uid=a1  birthday=1980-05-01
-    binc.contact  kind=email  value=anna@example.com  label=work
+  Walter Sobchak  binc.person  uid=a1  birthday=1980-05-01
+    binc.contact  kind=email  value=walter@example.com  label=work
 Spring party
   Book a room  binc.task  [urgent]  uid=t1  due=2027-03-01
-    Anna Berg  binc.link  role=assignee  to=#a1
+    Walter Sobchak  binc.link  role=assignee  to=#a1
     Ask for prices  binc.task  uid=t2  status=completed  com.example.color=red
   Planning  binc.event  uid=e1  start=2027-01-11T18:00:00[Europe/Berlin]  duration=PT1H30M  repeat=FREQ=WEEKLY;COUNT=8
     binc.event.change  of=2027-01-25T18:00:00  status=cancelled

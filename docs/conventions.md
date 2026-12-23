@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided, except [one question about smaller tasks](conventions/task.md#open). Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -112,19 +112,12 @@ that tools show, such as `2027-01-11T18:00:00[Europe/Berlin]`, and that text is 
 The meaning comes from iCalendar and vCard, because everybody has data in those. Names are those of their newer forms in JSON,
 [JSCalendar](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendarbis/) and [JSContact](https://www.rfc-editor.org/rfc/rfc9553.html), where they are easier to understand.
 
-### `binc.task`
+### Tasks and people
 
-| Field | Value | iCalendar |
-|---|---|---|
-| `status` | Missing or `needs-action`: open. `in-process`, `completed`, `cancelled`. | `STATUS` |
-| `completed` | A moment. Only counts if the status is `completed`. | `COMPLETED` |
-| `due`, `start` | A planned time | `DUE`, `DTSTART` |
-| `assignee` | Reference to the person who is responsible | `ATTENDEE` |
-| Nodes of type `binc.participant` in it | Others who take part, as in an event | `ATTENDEE` |
-| Nodes of type `binc.task` in it | Smaller tasks, to any depth | `RELATED-TO` |
+These have their own pages, with [example files](conventions/examples):
 
-Tasks were in the first version of JSCalendar, [RFC 8984](https://www.rfc-editor.org/rfc/rfc8984.html). The current draft of the next one takes them out for now, and leaves them to later work. So the basis here is `VTODO` of
-iCalendar.
+- [`binc.task`](conventions/task.md)
+- [`binc.person`](conventions/person.md), with `binc.contact` and `binc.participant`
 
 ### `binc.event`
 
@@ -135,24 +128,10 @@ iCalendar.
 | `status` | Missing: `confirmed`. `tentative`, `cancelled`. | `STATUS` |
 | `location` | String | `LOCATION` |
 | `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO`. Most languages have a library for it. It is text because it is a rule and not a time. If it has an end (`UNTIL`), that is a date inside of the text. | `RRULE` |
-| Nodes of type `binc.participant` | Somebody who takes part. The name is theirs, `person` is a reference if they are known, and `reply` is missing, `accepted`, `declined` or `tentative`. | `ATTENDEE`, `PARTSTAT` |
+| Nodes of type `binc.participant` | [Somebody who takes part](conventions/person.md#bincparticipant) | `ATTENDEE`, `PARTSTAT` |
 | Nodes of type `binc.event.change` | One time of a repeated event that is different: `of` is when it would have been, a time of the same kind as `start`, and the other fields are what changes. `cancelled` takes it out. | `RECURRENCE-ID`, `EXDATE` |
 
 If the start of a repeated event changes, `of` has to change with it, by the program that does it. iCalendar has the same problem.
-
-### `binc.person`
-
-| Field | Value | vCard |
-|---|---|---|
-| `organization` | String | `ORG` |
-| `birthday` | A day, or a day in every year if the year isn't known | `BDAY` |
-| `photo` | Image, [in the document](spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `PHOTO` |
-| Nodes of type `binc.contact` | `kind`: `email`, `phone`, `address` or `url`. `value`, and `label`, such as `work`. | `EMAIL`, `TEL`, `ADR`, `URL` |
-
-The name is one text. Splitting it into given name and family name doesn't work everywhere, and can be added later for sorting.
-
-**Not in it: who has which login.** The server writes a name as the author, which can change and doesn't have to be unique, and it doesn't tell the lasting id from the provider. So a program can't find out by
-itself which person somebody is, and has to ask once. More would need a change to the protocol.
 
 ### Not now
 
@@ -169,10 +148,30 @@ Rights are for whole documents. So what not everybody may see has to be in anoth
 
 ## How conventions are written down
 
-As text like this, with **example files** next to it: a document, and what a program should find in it, as in the [conformance suite](../conformance/README.md). There is no language for schemas, as
-decided in SP7. `binc export` shows such an example so that people can read it.
+As text, with **example files** next to it: a document, and what a program should find in it. There is no language for schemas, as decided in SP7.
 
-One page for each convention, with its own number of changes. They don't belong to binc v2, so that neither has to wait for the other.
+There is one page for each convention, with its own list of changes. They don't belong to binc v2, so that neither has to wait for the other. [Tasks](conventions/task.md) and [people](conventions/person.md) have one so far. Events are only described [here](#bincevent).
+
+### Example files
+
+They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all tasks and people in it, in the order of the document. To test a program, read the first and compare what it has found:
+
+- `node` is the id in the document. All names are those of the fields, and what is missing or unknown is left out.
+- `status` is always there, and `needs-action` if nothing else is known. Its other values are as in the document.
+- Times are written as in [SP16](spec-proposals/sp16-times.md#text).
+- A reference has the `name` to show, and also the `node` if it was found, with the address of its `document` if that is another one.
+- Tags are sorted by name. A `photo` has its format and the number of bytes.
+- Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in.
+
+A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
+
+`conformance/reference/conventions.py` finds the same, in about 170 lines of Python:
+
+```bash
+python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc
+```
+
+The `.binc` files are made by `conformance/src/conventions.rs`, and the `.json` files are written by hand. After a change, `cargo run -p binc-conformance -- bless` writes the first ones again.
 
 ## What was tried
 

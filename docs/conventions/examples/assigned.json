@@ -1,0 +1,40 @@
+{
+  "people": [{ "node": 1, "name": "Jackie Treehorn" }],
+  "tasks": [
+    {
+      "node": 3,
+      "name": "Order drinks",
+      "status": "needs-action",
+      "assignee": { "name": "Jackie Treehorn", "node": 1 }
+    },
+    {
+      "node": 4,
+      "name": "Bring the rug",
+      "status": "needs-action",
+      "assignee": { "name": "Walter Sobchak", "node": 2, "document": "people.binc" }
+    },
+    { "node": 5, "name": "Wash the car", "status": "needs-action", "assignee": { "name": "Theodore" } },
+    { "node": 6, "name": "Clean the shoes", "status": "needs-action", "assignee": { "name": "" } },
+    { "node": 7, "name": "Drive the limousine", "status": "needs-action", "assignee": { "name": "Brandt" } },
+    { "node": 8, "name": "Oil the lane", "status": "needs-action" },
+    {
+      "node": 9,
+      "name": "Prepare the final",
+      "status": "needs-action",
+      "assignee": { "name": "Walter Sobchak", "node": 2, "document": "people.binc" },
+      "participants": [
+        {
+          "name": "Dude",
+          "person": { "name": "The Dude", "node": 7, "document": "people.binc" },
+          "reply": "accepted"
+        },
+        {
+          "name": "Jackie Treehorn",
+          "person": { "name": "Jackie Treehorn", "node": 1 },
+          "reply": "declined"
+        },
+        { "name": "Somebody from the bar" }
+      ]
+    }
+  ]
+}

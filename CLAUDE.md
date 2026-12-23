@@ -248,6 +248,12 @@ cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
 python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
 ```
 
+The conventions have example files in `docs/conventions/examples`, made by `conformance/src/conventions.rs`, with results that are written by hand. This reads them:
+
+```bash
+python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc
+```
+
 After changing a decoder, fuzz it (targets `journal` and `sync`; needs nightly and `cargo-fuzz`):
 
 ```bash
@@ -270,7 +276,7 @@ cargo clippy --target wasm32-unknown-unknown -p gui --lib --bin binc-explorer --
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, all of it decided, of how applications store tasks, events and people so that others can use them. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v2.md` the overview: everything beyond v1 is the draft of binc v2, and the spec owner decides what goes in. `docs/login.md` is the design for logging in, not yet tried with a real provider. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, all of it decided, of how applications store tasks, events and people so that others can use them, with a page for each in `docs/conventions/`. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 

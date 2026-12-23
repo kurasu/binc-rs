@@ -41,3 +41,5 @@ jobs:
       run: cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
     - name: Check the recorded messages with Python
       run: python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
+    - name: Check the examples of the conventions with Python
+      run: python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc

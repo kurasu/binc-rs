@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 binc = { path = "../binc" }
 binc-protocol = { path = "../protocol" }
+uuid = { version = "1.18.1", features = ["macro-diagnostics"] }

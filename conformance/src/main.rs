@@ -2,6 +2,7 @@
 
 use binc::document::Document;
 use binc::dump::{dump_info, dump_tree};
+use binc_conformance::conventions::examples;
 use binc_conformance::exchange::{Exchange, bless as bless_exchange, check_server};
 use binc_conformance::{Result, files, name, parse_hex};
 use std::fs;
@@ -14,7 +15,8 @@ const USAGE: &str = "Usage:
   binc-conformance check-server <address> <directory>
       Check a server for the live sync protocol. It has to be empty.
   binc-conformance bless
-      Write the .binc files from the .hex files, and the expected results from binc-rs";
+      Write the .binc files from the .hex files, and the expected results from binc-rs. Also the example files for the
+      conventions.";
 
 /// What an implementation answers for a file
 trait Implementation {
@@ -154,6 +156,9 @@ fn bless() -> Result<()> {
         let text = fs::read_to_string(&file)?;
         fs::write(&file, bless_exchange(&text)?)?;
     }
+    for (file, bytes) in examples()? {
+        fs::write(file, bytes)?;
+    }
     Ok(())
 }
 
@@ -235,6 +240,14 @@ mod tests {
         for file in files {
             let failures = check(&BincRs, &file, false).unwrap();
             assert!(failures.is_empty(), "{}: {failures:?}", name(&file));
+        }
+    }
+
+    #[test]
+    fn examples_of_the_conventions() {
+        for (file, bytes) in examples().unwrap() {
+            assert!(fs::read(&file).unwrap() == bytes, "{}", file.display());
+            assert!(file.with_extension("json").exists());
         }
     }
 

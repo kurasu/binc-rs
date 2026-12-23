@@ -136,6 +136,10 @@ cargo run -p binc-conformance -- check-server 127.0.0.1:2526 /path/of/the/direct
 
 `cargo test` does that with `binc-server`. To test a client's decoder, `reference/protocol.py` shows what to check.
 
+## Conventions
+
+The [conventions for data](../docs/conventions.md), such as tasks and people, have example files of their own, because they are not a part of the format. `reference/conventions.py` finds what is in them.
+
 ## Running the tests
 
 It is easy to write a test that reads the files and compares the text. There is also a program that

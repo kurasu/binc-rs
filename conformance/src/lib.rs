@@ -1,5 +1,6 @@
 //! The test files for implementations of binc and its protocols. See `conformance/README.md`.
 
+pub mod conventions;
 pub mod exchange;
 
 use std::error::Error;

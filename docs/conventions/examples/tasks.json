@@ -1,0 +1,42 @@
+{
+  "people": [],
+  "tasks": [
+    {
+      "node": 2,
+      "name": "Book a room",
+      "status": "needs-action",
+      "uid": "9b0d7c1a-3d5e-4f0e-8f5b-1c2d3e4f5a01",
+      "due": "2027-03-01",
+      "text": "For 40 people.\nWith a kitchen.",
+      "tags": ["phone", "urgent"],
+      "tasks": [
+        { "node": 3, "name": "Ask for prices", "status": "completed", "completed": "2027-01-08T09:30:00Z" },
+        {
+          "node": 4,
+          "name": "Look at rooms",
+          "status": "in-process",
+          "tasks": [{ "node": 5, "name": "The one at the lake", "status": "needs-action" }]
+        }
+      ]
+    },
+    {
+      "node": 6,
+      "name": "Send invitations",
+      "status": "needs-action",
+      "start": "2027-02-01",
+      "due": "2027-02-15T18:00:00[Europe/Berlin]"
+    },
+    { "node": 7, "name": "Buy balloons", "status": "needs-action", "due": "2027-03-19T12:00:00" },
+    { "node": 8, "name": "Hire a band", "status": "cancelled" },
+    {
+      "node": 9,
+      "name": "Order a cake",
+      "status": "completed",
+      "tasks": [{ "node": 10, "name": "Candles", "status": "needs-action" }]
+    },
+    { "node": 11, "name": "Choose the music", "status": "needs-action" },
+    { "node": 12, "name": "Tell the neighbours", "status": "waiting" },
+    { "node": 13, "name": "Decorate", "status": "needs-action" },
+    { "node": 15, "name": "Water the flowers", "status": "needs-action" }
+  ]
+}

@@ -1,23 +1,61 @@
-# SP17: References
+# SP17: Sources and references
 
-Status: **proposed** 2026-12-23, after the spec owner asked if links could be an attribute type instead of nodes. To be decided.
-For the [draft of v2](binc-v2.md). Format change: one new operation. Not implemented.
+Status: **proposed** 2026-12-23. To be decided by the spec owner. For the [draft of v2](binc-v2.md). Format change: two new operations. Not implemented.
 
-## Problem
+A document can name other documents as its **sources,** and refer to their nodes. The idea is from the first drafts of binc, which had names for operations such as `AddSource` and `AddNodeFromSource`, but
+nothing that described them. This page explores it.
 
-A task names the person who does it, and an event the people who take part. Nothing in the format says that one node refers to another. The first draft of the
-[conventions](../conventions.md) built that from nodes of type `binc.link` and a text in each person, `uid`. Only programs that know the convention could follow such a link, and finding the person meant
-looking through the document.
+## What it is for
 
-The node id would be simpler, and is already safe in one document: a node keeps it when it is moved, and it is never used again after the node was removed, also after compaction (SP5, SP11). But a program can't
-just store it as a number:
+The people of a team are in one document, and somebody looks after it with an address book. A planning tool has its own documents, and only needs to know those people, to choose who does what. It doesn't
+change them.
 
-- **Somebody who adds a person while offline** has only an alias for it (SP5). The server replaces aliases in operations, but can't know that a number in an attribute is one.
-- **Copying nodes to another document** gives them new ids, and the number would then be that of some other node.
+```
+team/people.binc                 team/plan.binc
+  #1 Walter Sobchak  ◄───────┐     source 1: "People", people.binc
+  #2 …                       │     #4 Book a room  assignee = node 1 of source 1
+                             └───────────────────────┘
+```
 
-Both work if the format knows that it is a reference.
+The same helps for tags that several projects share, a library of parts, or a calendar that shows the events of several documents.
+
+## Four ways to do it
+
+| | A document has | Good | Bad |
+|---|---|---|---|
+| **A. An address in each reference** | `binc://host/people.binc#1` | Simple, and nothing new in the format | If the document moves, all references are wrong. Nobody can tell which documents belong together, so a tool can't offer the people to choose from. |
+| **B. Sources, and references to their nodes** | A short list of other documents, and references that use it | One place to change an address. A tool knows what to open, and can offer all people in it. | Two new operations |
+| **C. Nodes of others in the tree** | Nodes that stand for others, with everything below them, such as `AddNodeFromSource` | A document can be put together from parts | What is in the tree, and what can be edited, then depends on something that may be missing |
+| **D. One space of nodes** | Every operation can use nodes of the sources, also to change them or to add nodes to them | Most powerful | **Whether an operation is valid depends on other documents** |
+
+**Suggested: B,** in a way that C can be added later.
+
+**Why not D.** Everything in binc relies on this: a document can be read, checked and changed on its own. The hash, undo, compaction, and a server that accepts changes for one document all need it. If a node of a source could be a parent, the
+document would be damaged when the source isn't there, or when somebody else removes that node.
+
+**Most of C and D follows from B.** A node of our own can have a reference to a node elsewhere, and its own attributes and children. A participant of an event is one: it refers to a person, and has an answer to the invitation. So a document can
+add something to the nodes of others without changing them. `AddNodeFromSource` is then an ordinary `Add Node` with a reference, and a tool may show what is in the source below it. When that is needed, it is a convention, and not a new operation.
+
+**v1 doesn't have to change.** Only D would need that, since `Add Node` and the others have one number for a node. The problem of D is not the bytes, though, but what they would mean.
 
 ## Proposal
+
+### Set Source (33)
+
+Adds a source, or changes the name and address of one. It is the id that `AddSource` had in the first drafts.
+
+| Bytes | Type | Payload |
+|---|---|---|
+| 1+ | varint | Source ID, from 1 |
+| 16 | bytes | its `binc.id` (SP4) |
+| 1+ | string | name for people, such as `People` |
+| 1+ | string | address, or empty |
+
+- **Sources are like the names of types:** the document has one list of them, their ids are counted on their own, and new ones get the next number (SP5). Two sources can't have the same `binc.id`. If two people add the same one at the same time, the server makes it one,
+  as with names. An existing source can't get another `binc.id`.
+- **A source is never removed,** since references can use it. One without an address isn't opened.
+- **The address can be relative** to that of this document, such as `people.binc` or `../people/all.binc`, or a whole one, `binc://host/people.binc`. It is percent-encoded, as in a URL. A folder with documents that belong together can then be moved, or copied from a server to
+  a disk, and everything is still found.
 
 ### Set Reference (86)
 
@@ -25,69 +63,87 @@ Both work if the format knows that it is a reference.
 |---|---|---|
 | 1+ | varint | Node ID |
 | 1+ | varint | Attribute ID |
-| 1 or 17 | bytes (varint length + data) | document: its `binc.id` (SP4) with 16 bytes, or empty for this document |
+| 1+ | varint | Source ID, or 0 for this document |
 | 1+ | varint | the node that is meant. 0 is the root, which stands for the whole document. |
 | 1+ | string | name, or empty |
-| 1+ | string | address, or empty |
 
-As with all others, an attribute has one value, and setting another replaces it.
+It is one more type of attribute value. Setting another value replaces it.
 
-- **The name** is what is shown if the node can't be found, such as `Walter Sobchak`. It is what it was called when the reference was made. In the same document, it is usually empty, because the
-  name can be read there, and a second one could only be wrong.
-- **The address** is a hint where the other document was, such as `binc://host/people.binc`. The `binc.id` of what is found there has to match. **A program never opens an address on another server by itself,** only when the
-  user asks. Otherwise a document could find out who reads it.
-- **A list of references** is a node for each, as other lists. Two people can then add one at the same time, and each can have more attributes, such as the answer to an invitation.
+- **The name** is shown when the node can't be found or read, such as `Walter Sobchak`. It is what it was called when the reference was made. In the same document, it is usually empty.
+- **Several references** are a node for each, as other lists. Two people can then add one at the same time, and each can have more attributes.
+- **Why the format has to know them:** somebody who adds a person while offline has only an alias for it (SP5). The server replaces aliases in operations, but can't know that a number in an attribute is one. And when nodes are copied, tools can
+  correct the references.
 
 ### What is valid
 
-- The document is empty or has 16 bytes.
-- The node id is below 2<sup>31</sup> in the file. In the same document, an alias is replaced by the server, like all others. For another document, it has to be the final one.
-- **The node doesn't have to exist.** It can be removed later without changing the reference, and undo and compaction have to be able to write the reference again. Programs show the name then, or that it is gone.
+- The source has to be in this document, or be 0.
+- **The node doesn't have to exist,** also in the same document. It can be removed later, and undo and compaction have to be able to write the reference again. In another document, nobody could check it.
+- Ids are below 2<sup>31</sup> in the file. An alias for a node of another document can't be used, so an application waits until that server has confirmed it.
 
-### What programs do
+Node ids can be used for this, because a node keeps its id when it is moved, and it is never used again after it was removed, also after compaction (SP5, SP11).
 
-- **Copying nodes within or between documents:** a reference to a node that is copied along points to the copy. One to another node of the old document gets the `binc.id` and the name of that, if it goes to another
-  document.
-- **Generic tools** can show the current name of what is meant, and go there. They need no convention for it.
-- **Finding everything that refers to a node** means to look through the document. An application that needs it often can keep an index.
+## What programs do
+
+- **They open sources like any other document,** next to this one, and get changes as they happen. The document on its own never needs them.
+- **Read only.** A program doesn't change a source because of a reference. Editing a person means to open that document, with its own undo and its own rights. A change in both at once is not possible, because each document has its own history.
+- **Sources of sources are not opened.** So circles are no problem.
+- **They check the `binc.id`** of what they find at the address. If it is another one, the source counts as missing.
+- **If a source is missing,** or somebody may not read it, the names in the references are shown, and new ones can't be chosen. Rights are only those of the server for each document. Whoever may read the plan doesn't get to see the people by that.
+- **They ask before they open something elsewhere.** Whoever runs a server sees who reads a document there, so a document could be used to find that out. Without asking, a program opens sources on the same server, and for a local file, those in the same
+  folder and below it. For others it asks once, and remembers the answer on that computer, not in the document. **A document from a server never makes a program open a local file.**
+- **Copying nodes:** a reference to a node that is copied along points to the copy. If others go to another document, the old one becomes a source there.
+
+## What was tried
+
+On 2026-12-23, with `binc-server` and `binc-repo` as they are. The address of the source was an ordinary attribute, since the operations don't exist yet:
+
+| | |
+|---|---|
+| A plan finds and opens `people.binc` next to it, with 10,000 people (473 kB) | 26 ms |
+| Somebody gives a person another name, until the plan sees it | 11 ms |
+| No server, and the planning tool was started again: both documents from the stored copies | 8 ms |
+| The folder of the server opened as local files | The people were found, with the same relative address |
+| 30 small sources at once | 8 ms, with a connection for each |
+
+Everything was on one computer, so a real network adds its delay. So nothing in the protocol has to change for this.
+
+**One problem with local files:** a program locks each file that it opens. While a planning tool has `people.binc` open as a source, the address book could not save it. `binc-repo` needs a way to open a file only for reading, and to read it again when it
+has changed.
 
 ## What it can't do
 
-- **If a node moves to another document,** references to it still point to the old one. A `uid` would have the same problem, unless a program searches everywhere.
-- **If a file is copied and both are edited,** with the same `binc.id`, a node id can mean different things in them. SP4 says that a copy that goes its own way gets a new one, but nothing can enforce that. The same is true if
-  a new node is undone in a file, and another one gets its id. The name makes it possible to notice.
+- **If a node moves to another document,** references still point to the old one.
+- **If a file is copied and both are edited,** with the same `binc.id`, a node id can mean different things in them. The same is true if a new node is undone in a file, and another one gets its id. The name makes it possible to notice. SP4 says that a copy that goes its
+  own way gets a new `binc.id`.
+- **Finding everything that refers to a node** means to look through all documents that could.
 
-## Alternatives
+## Alternatives in the details
 
-- **Nodes of type `binc.link` with a `uid`,** as in the first draft. They need no change to the format, and survive an import by programs that don't know them. But a link is then a node with several attributes, tools can't follow it, and
-  finding the target is slow.
-- **A `uid` in this operation instead of the node id.** It would solve the second point above. But every target needs one first, two nodes can have the same, and finding it needs an index.
-- **A text like `binc://host/people.binc#12`.** The address changes when a document is moved, and aliases stay a problem.
-- **A set of references for each attribute,** with operations to add and remove one, like tags. Several people would need no nodes. But there would be no place for an answer to an invitation, and it is the first attribute with several values.
-
-`uid` stays in the conventions for one purpose: recognising the same event or person when exchanging data with calendars and address books, which have such an id themselves.
+- **Links as nodes with a `uid`,** as in the first draft of the [conventions](../conventions.md). They need no change to the format, but only programs that know the convention can follow them, and finding the target means looking through the document.
+- **No `binc.id`,** only the address. Then a program can't notice that there is another document now, or find one that was moved.
+- **A source that stays at one version,** such as a snapshot (SP13) of a library, so that nothing changes under a document. Useful, but the other document has to keep that version when it removes old history. It can be added later as a field at the end (SP3).
 
 **Not part of this:** references to large media. They need a hash of the contents, and belong to a proposal of their own.
 
 ## Examples
 
-All set attribute 0 of node 1.
-
-| Bytes | Value |
+| Bytes | Operation |
 |---|---|
-| `a9 06 01 00 00 02 00 00` | Node 2 in this document |
-| `a9 24 01 00 10 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 02 0e 57 61 6c 74 65 72 20 53 6f 62 63 68 61 6b 00` | Node 2 in another document, "Walter Sobchak" |
+| `de 24 01 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 06 50 65 6f 70 6c 65 0b 70 65 6f 70 6c 65 2e 62 69 6e 63` | Source 1 is "People", at `people.binc` |
+| `a9 13 01 00 01 02 0e 57 61 6c 74 65 72 20 53 6f 62 63 68 61 6b` | Attribute 0 of node 1 refers to node 2 of source 1, "Walter Sobchak" |
+| `a9 05 01 00 00 02 00` | The same for node 2 in this document |
 
 ## Compatibility
 
-As with times (SP16): v1 readers skip it, programs from before open such documents read-only, and no file has to be converted.
+v1 readers skip both. Programs from before open such documents read-only. No file has to be converted: nothing has ever written the id 33.
 
 ## To decide
 
 | # | Question | Suggested |
 |---|---|---|
-| 1 | References as a type of attribute? | Yes. Aliases and copying can only work if the format knows them. |
-| 2 | Do they use the node id, and not a `uid`? | Yes. It is short, unique in the document, and found at once. |
-| 3 | Other documents as well? | Yes, with the `binc.id`, a name and an address as a hint |
-| 4 | May the node be missing? | Yes, or undo and compaction could fail |
-| 5 | Several people: a node for each? | Yes, as for all lists |
+| 1 | A list of sources in the document, and references that use it? | Yes (B). Not an address in each reference. |
+| 2 | May operations use nodes of a source directly, such as adding something to them? | No (D). A node of our own that refers to it does the same, and the document stays complete on its own. |
+| 3 | Are sources only read? | Yes. Whoever wants to change a person opens that document. |
+| 4 | Relative addresses? | Yes, so that a folder can be moved |
+| 5 | Ask before opening sources elsewhere? | Yes, once for each |
+| 6 | Show the contents of a source inside of the tree? | Later, as a convention |

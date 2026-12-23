@@ -77,8 +77,8 @@ entry, so that two people can add one without losing either.
 
 ### 6. References
 
-How a task points to a person. **Proposed:** a type of attribute, [SP17](spec-proposals/sp17-references.md). It has the id of the node, and for another document also its `binc.id`, the name of what is meant, and
-an address as a hint. So tools can show and follow it without knowing the convention.
+How a task points to a person. **Proposed:** a type of attribute, [SP17](spec-proposals/sp17-references.md). The person can be in the same document, or in another one that is a *source* of it. So the people of a team can
+be managed in one document, and used in many others that only read it. Tools can show and follow references without knowing the convention.
 
 - One reference is an attribute, such as `assignee`.
 - For several, there is a node for each, which can have more: `binc.participant` below.
@@ -197,7 +197,7 @@ By the spec owner on 2026-12-23. Only 3 is still open.
 |---|---|---|
 | 1 | How do names stay unique? | Dots: `binc.` for ours, a domain in reverse for others, and nothing for private ones. URIs as in SP7 would also work, but are long to type and look as if they could be opened. |
 | 2 | May an application edit what it knows in the documents of others? | Yes, as described, which changes SP7 |
-| 3 | How do things refer to each other? | **Open.** Proposed: a type of attribute, [SP17](spec-proposals/sp17-references.md), and nodes only for lists |
+| 3 | How do things refer to each other? | **Open.** Proposed: a type of attribute, and a list of other documents whose nodes can be used, [SP17](spec-proposals/sp17-references.md). Nodes only for lists. |
 | 4 | Versions? | None: conventions only grow, and get a new type otherwise |
 | 5 | Is `done` a tag or an attribute? | An attribute. Tags belong to people. |
 | 6 | Times as text with the time zone, or as numbers? | Numbers, with an attribute type of their own. The details are in [SP16](spec-proposals/sp16-times.md). |

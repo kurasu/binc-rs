@@ -135,7 +135,7 @@ Decided on 2026-12-23:
 - **The meaning of the fields** comes from iCalendar and vCard.
 - **Written down** as text with example files, without a language for schemas.
 
-Open: **references** to a node, also in another document, for which SP17 is the proposal.
+Open: **references** to a node, also in another document. SP17 proposes a list of sources in each document, so that a planning tool can use the people of an address book, for example.
 
 The first step is tasks and people in `binc-todo`, with somebody assigned to a task. Events come after that.
 

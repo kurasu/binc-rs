@@ -52,6 +52,8 @@ pub struct Occurrence {
     pub end: Option<Time>,
     /// The start in UTC. `None` for days and without a time zone, or if that is not known here.
     pub moment: Option<Time>,
+    /// The end in UTC, if that is known
+    pub end_moment: Option<Time>,
     /// The nodes that change this time. The last one wins.
     pub changes: Vec<NodeId>,
 }
@@ -91,7 +93,7 @@ fn attribute<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Att
     nodes.get(id)?.get_attribute(attribute)
 }
 
-fn time<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Time> {
+pub(crate) fn time<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Time> {
     match attribute(nodes, id, name)? {
         AttributeValue::Time(time) => Some(time),
         _ => None,
@@ -99,7 +101,7 @@ fn time<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Time> {
 }
 
 /// The nodes of a type that are directly in another one
-fn children(nodes: &NodeStore, id: NodeId, kind: &str) -> Vec<NodeId> {
+pub(crate) fn children(nodes: &NodeStore, id: NodeId, kind: &str) -> Vec<NodeId> {
     let kind = nodes.type_names.get_index(kind);
     let Some(node) = nodes.get(id).filter(|_| kind.is_some()) else {
         return vec![];
@@ -109,7 +111,7 @@ fn children(nodes: &NodeStore, id: NodeId, kind: &str) -> Vec<NodeId> {
 }
 
 /// Milliseconds on the clock, where a day begins at midnight
-fn clock_of(time: &Time) -> i64 {
+pub(crate) fn clock_of(time: &Time) -> i64 {
     match time.kind() {
         TimeKind::Day => time.value() * MS_PER_DAY,
         _ => time.value(),
@@ -117,7 +119,7 @@ fn clock_of(time: &Time) -> i64 {
 }
 
 /// The opposite, as a time of the same kind and in the same zone as another one
-fn time_like(like: &Time, clock: i64) -> Option<Time> {
+pub(crate) fn time_like(like: &Time, clock: i64) -> Option<Time> {
     match like.kind() {
         TimeKind::Day => Time::new(TimeKind::Day, clock.div_euclid(MS_PER_DAY), ""),
         kind => Time::new(kind, clock, like.zone()),
@@ -191,6 +193,30 @@ impl Event {
             start,
             rule,
             changes,
+        })
+    }
+
+    /// An event of no document, which only has a start and a rule. `None` if the rule can't be read.
+    pub(crate) fn planned_from(start: &Time, rule: &str) -> Option<Event> {
+        let zone = find(start.zone());
+        let is_repeated = !rule.is_empty();
+        let rule = Rule::parse(rule, start, zone.as_ref());
+        if is_repeated && rule.is_none() {
+            return None;
+        }
+        Some(Event {
+            id: NodeId::ROOT_NODE,
+            start: Start {
+                time: start.clone(),
+                zone,
+            },
+            durations: Durations::default(),
+            repeat: match is_repeated {
+                true => Repeat::Yes,
+                false => Repeat::No,
+            },
+            rule,
+            changes: BTreeMap::new(),
         })
     }
 
@@ -294,6 +320,7 @@ impl Event {
             None => None,
         };
         let shown_end = end.map(|(moment, end)| shown(moment, end));
+        let end_moment = end.and_then(|(moment, _)| moment);
         let last = if start.is_day() { MS_PER_DAY } else { 0 };
         let occurrence = Occurrence {
             event: self.id,
@@ -301,6 +328,7 @@ impl Event {
             start: time_like(&start.time, shown_start)?,
             end: shown_end.and_then(|end| time_like(&start.time, end - last)),
             moment: moment.and_then(Time::moment),
+            end_moment: end_moment.and_then(Time::moment),
             changes: changes.iter().map(|c| c.id).collect(),
         };
         Some(Timed {
@@ -308,7 +336,7 @@ impl Event {
             start: shown_start,
             end: shown_end,
             moment,
-            end_moment: end.and_then(|(moment, _)| moment),
+            end_moment,
         })
     }
 }
@@ -378,6 +406,23 @@ impl Viewer {
 }
 
 impl Occurrence {
+    /// The start and the end on the clock of whoever looks at it, for example to draw them. `zone` is the name of their time
+    /// zone. Days and times without a zone are the same everywhere, and so is what nobody knows the moment of.
+    pub fn on_clock_of(&self, zone: &str) -> (Time, Option<Time>) {
+        let same = (self.start.clone(), self.end.clone());
+        let Some((moment, known)) = self.moment.as_ref().zip(find(zone)) else {
+            return same;
+        };
+        let shown = |moment: &Time| {
+            let clock = to_clock(moment.value(), &known)?;
+            Time::new(TimeKind::Clock, clock, zone)
+        };
+        match shown(moment) {
+            Some(start) => (start, self.end_moment.as_ref().and_then(shown)),
+            None => same,
+        }
+    }
+
     /// The name at this time
     pub fn name<'a>(&self, nodes: &'a NodeStore) -> &'a str {
         let name = |id: &NodeId| nodes.get(*id)?.get_name().filter(|n| !n.is_empty());

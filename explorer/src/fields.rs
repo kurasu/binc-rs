@@ -2,7 +2,6 @@
 //! to be read first, such as a time, at the end.
 
 use crate::conventions::{EVENT, TimeUse, attribute, has_type};
-use crate::events;
 use crate::field::{Field, FieldEvent};
 use crate::store::Store;
 use crate::theme::Theme;
@@ -11,6 +10,7 @@ use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::node_store::NodeStore;
 use binc::time::Time;
+use binc_conventions::edit::Moved;
 use binc_view::input::parse_like;
 use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, prelude::*};
 use std::collections::HashMap;
@@ -111,7 +111,7 @@ impl Slot {
                 let time = time.ok_or_else(|| format!("Write it as {examples}"))?;
                 let nodes = store.shown().nodes();
                 if name == "start" && nodes.get(id).is_some_and(|n| has_type(nodes, n, EVENT)) {
-                    let edit = events::Moved::new(nodes, id, &time);
+                    let edit = Moved::new(nodes, id, &time);
                     return store.edit_values(cx, |tx| edit.apply(tx));
                 }
                 store.edit_values(cx, |tx| tx.set_attribute(id, name, time))

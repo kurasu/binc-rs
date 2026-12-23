@@ -15,6 +15,7 @@ use crate::widgets::{Marked, heading, icon, icon_button, link, text_button};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::time::{Time, TimeKind};
+use binc_conventions::edit;
 use binc_conventions::event::{Event, Repeat};
 use binc_repo::View;
 use gpui::{AnyElement, App, Context, SharedString, Window, div, prelude::*};
@@ -103,7 +104,7 @@ fn repetition(
 ) -> Vec<AnyElement> {
     let nodes = view.nodes();
     let rule = text(nodes, id, "repeat").unwrap_or_default().to_string();
-    let base = events::rule_without_end(&rule);
+    let base = edit::rule_without_end(&rule);
     let is_usual = RULES.iter().any(|(usual, _)| *usual == base);
     const OTHER: (&str, &str) = ("other", "By another rule");
     let mut options = RULES.to_vec();
@@ -117,10 +118,10 @@ fn repetition(
     };
     let old = rule.clone();
     let set = move |store: &mut Store, value: Option<&'static str>, cx: &mut Context<Store>| {
-        let end = events::end_of_rule(&old);
+        let end = edit::end_of_rule(&old);
         store.try_edit(cx, |tx| match value {
             Some("other") => Ok(()),
-            Some(value) => tx.set_string(id, "repeat", &events::with_end(value, end)),
+            Some(value) => tx.set_string(id, "repeat", &edit::with_end(value, end)),
             None => tx.remove_attribute(id, "repeat"),
         });
     };
@@ -146,7 +147,7 @@ fn repetition(
 /// How long the rule applies
 fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> AnyElement {
     let theme = cx.global::<Theme>().clone();
-    let text = match events::end_of_rule(rule).and_then(|end| end.split_once('=')) {
+    let text = match edit::end_of_rule(rule).and_then(|end| end.split_once('=')) {
         None => "There is no end".to_string(),
         Some(("COUNT", "1")) => "Once".to_string(),
         Some(("COUNT", count)) => format!("{count} times"),
@@ -167,7 +168,7 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
     let button = button.on_click(move |event, window, cx| {
         let store = parts.store.clone();
         let never = {
-            let rule = events::with_end(&rule, None);
+            let rule = edit::with_end(&rule, None);
             move |_: &mut Window, cx: &mut App| {
                 store.update(cx, |store, cx| {
                     store.try_edit(cx, |tx| tx.set_string(id, "repeat", &rule));
@@ -181,7 +182,7 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
                 let (store, rule, start) = (parts.store.clone(), rule.clone(), start.clone());
                 let accept = move |texts: &[SharedString], _: &mut Window, cx: &mut App| {
                     let end = end_of(texts[0].trim(), &rule, start.as_ref())?;
-                    let rule = events::with_end(&rule, Some(&end));
+                    let rule = edit::with_end(&rule, Some(&end));
                     store.update(cx, |store, cx| {
                         store.edit(cx, |tx| tx.set_string(id, "repeat", &rule))
                     })
@@ -220,7 +221,7 @@ fn end_on(text: &str, rule: &str, start: Option<&Time>) -> Result<String, String
     let day = day.filter(|t| t.kind() == TimeKind::Day);
     let day = day.ok_or("Write the day as 2027-01-11")?;
     let start = start.ok_or("The event needs a start first")?;
-    events::end_on_day(start, rule, &day)
+    edit::end_on_day(start, rule, &day)
 }
 
 fn end_after(text: &str, _: &str, _: Option<&Time>) -> Result<String, String> {
@@ -264,7 +265,7 @@ fn times(
                 .mark(|| format!("change time {i}"))
                 .on_click(move |_, _, cx| {
                     to_change.update(cx, |store, cx| {
-                        let change = store.try_edit(cx, |tx| events::change_of(tx, &of_change));
+                        let change = store.try_edit(cx, |tx| edit::change_of(tx, &of_change));
                         if let Some(change) = change {
                             store.select(change, cx);
                         }
@@ -275,7 +276,7 @@ fn times(
                 .on_click(move |_, _, cx| {
                     to_cancel.update(cx, |store, cx| {
                         store.try_edit(cx, |tx| {
-                            let change = events::change_of(tx, &of_cancel)?;
+                            let change = edit::change_of(tx, &of_cancel)?;
                             tx.set_string(change, "status", "cancelled")
                         });
                     });
@@ -304,7 +305,7 @@ fn times(
     for change in changes.iter().take(100).filter_map(|id| view.get(*id)) {
         let (id, store) = (change.id, store.clone());
         let what = match time(nodes, id, "of") {
-            _ if !events::has_effect(nodes, event.id(), id) => "without effect",
+            _ if !edit::has_effect(nodes, event.id(), id) => "without effect",
             _ if text(nodes, id, "status") == Some("cancelled") => "cancelled",
             _ => "",
         };
@@ -354,7 +355,7 @@ pub fn render_change(
         None => "Unknown".to_string(),
     };
     rows.push(row("Planned for", div().child(of), cx));
-    if !events::has_effect(nodes, event, id) {
+    if !edit::has_effect(nodes, event, id) {
         let text = "This has no effect, because the time that it changes isn't one like the start of the event.";
         rows.push(warning(text, cx));
     }

@@ -43,11 +43,17 @@ fn main() {
         let events: Vec<_> = events.iter().map(read).collect();
         let reading = begin.elapsed();
         let begin = Instant::now();
-        let find = |e: &Event| e.between(&from, &until, "America/New_York").len();
-        let count: usize = events.iter().map(find).sum();
+        let zone = "America/New_York";
+        let find = |e: &Event| e.between(&from, &until, zone);
+        let found: Vec<_> = events.iter().flat_map(find).collect();
+        let finding = begin.elapsed();
+        let begin = Instant::now();
+        let shown = found.iter().map(|o| o.on_clock_of(zone).0.value());
+        std::hint::black_box(shown.sum::<i64>());
+        let showing = begin.elapsed();
+        let count = found.len();
         println!(
-            "{rule:36} read {reading:8.1?}  month {:8.1?}  {count} times",
-            begin.elapsed()
+            "{rule:36} read {reading:8.1?}  month {finding:8.1?}  clock {showing:8.1?}  {count} times"
         );
     }
 }

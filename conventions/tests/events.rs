@@ -467,6 +467,58 @@ fn seen_from_another_time_zone() {
     );
 }
 
+#[test]
+fn shown_on_another_clock() {
+    let shown = |start: &str, duration: &str, zone: &str| {
+        let duration = time(duration);
+        let event = event(&[("start", time(start).into()), ("duration", duration.into())]);
+        let (start, end) = event.times().next().unwrap().on_clock_of(zone);
+        (start.to_string(), end.map(|end| end.to_string()))
+    };
+    let texts = |start: &str, end: &str| (start.to_string(), Some(end.to_string()));
+    assert_eq!(
+        shown(
+            "2026-03-09T23:30[America/New_York]",
+            "PT1H",
+            "Europe/Berlin"
+        ),
+        texts(
+            "2026-03-10T04:30:00[Europe/Berlin]",
+            "2026-03-10T05:30:00[Europe/Berlin]"
+        )
+    );
+    // Berlin changes its clocks during this hour, and it still takes an hour
+    assert_eq!(
+        shown("2026-03-29T00:30[Europe/London]", "PT1H", "Europe/Berlin"),
+        texts(
+            "2026-03-29T01:30:00[Europe/Berlin]",
+            "2026-03-29T03:30:00[Europe/Berlin]"
+        )
+    );
+    // The same everywhere
+    let day = texts("2026-03-09", "2026-03-10");
+    assert_eq!(shown("2026-03-09", "P2D", "Asia/Tokyo"), day);
+    let clock = texts("2026-03-09T10:00:00", "2026-03-09T11:00:00");
+    assert_eq!(shown("2026-03-09T10:00", "PT1H", "Asia/Tokyo"), clock);
+    // Nobody knows one of the time zones
+    let berlin = texts(
+        "2026-03-09T10:00:00[Europe/Berlin]",
+        "2026-03-09T11:00:00[Europe/Berlin]",
+    );
+    let start = "2026-03-09T10:00[Europe/Berlin]";
+    assert_eq!(shown(start, "PT1H", "Example/Nowhere"), berlin);
+    let nowhere = texts(
+        "2026-03-09T10:00:00[Example/Nowhere]",
+        "2026-03-09T11:00:00[Example/Nowhere]",
+    );
+    let start = "2026-03-09T10:00[Example/Nowhere]";
+    assert_eq!(shown(start, "PT1H", "Europe/Berlin"), nowhere);
+
+    let call = event(&[("start", time("2026-03-09T10:00[Europe/Berlin]").into())]);
+    let (_, end) = call.times().next().unwrap().on_clock_of("Asia/Tokyo");
+    assert_eq!(end, None);
+}
+
 /// Rules come from others, so none may take long
 #[test]
 fn rules_that_take_long() {

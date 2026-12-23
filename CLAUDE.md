@@ -207,7 +207,7 @@ has the features, what is missing, and how long things take with large documents
 and servers), `tree.rs` (tree and columns, where only visible rows are drawn), `inspector.rs` (the selected node), `history.rs`, `comments.rs`, `overlays.rs` (menus and dialogs). `editing.rs` adds, moves and
 removes nodes, each as one transaction. `moving.rs` renames, deletes and restores documents on servers. `field.rs` is the text field, which GPUI doesn't have, and `fields.rs` connects it with values. What takes long, such as opening and searching, runs in other threads.
 
-`conventions.rs` and `events.rs` have the edits of tasks, people and events, without drawing, and `forms/` their forms. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place comes from
+`conventions.rs` has the edits of tasks and people, and `events.rs` the texts for times, without drawing. `forms/` has their forms. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place, and the edits that change it, come from
 `binc-conventions`.
 
 ```bash
@@ -225,7 +225,7 @@ After a change to `repo`, `view`, `login` or `conventions`, also run its tests, 
 ## Conventions (`conventions/src`)
 
 `event.rs` — `Event::read` for a node of type `binc.event`, then `times`, which can have no end, or `between` for the days that a calendar shows. It skips what is before those, except with `COUNT`. An `Occurrence`
-has the name, the location and the people at that time, with all changes. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
+has the name, the location and the people at that time, with all changes, and `on_clock_of` its start and end for whoever looks at it. `edit.rs` changes when events take place: **set a start only with `Moved`,** which moves the changes and the end of the rule along. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
 
 ```bash
 BINC_SEEDS=20 cargo test -p binc-conventions -- --ignored

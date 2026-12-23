@@ -40,7 +40,7 @@ Everything else is unknown, as if it was missing: hours for something that start
 - **A rule that a program can't read** is shown as text, with the times that are known without it: `start`, and the changes. The program doesn't replace it.
 - **Rules come from others,** and most have no end. A program only looks for the times that it shows, and gives up at some point, because a rule can also have no time at all, such as `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`.
 
-Programs in Rust can use the crate `binc-conventions` for all of this, which also finds the times in a week or a month without looking at all before that.
+Programs in Rust can use the crate `binc-conventions` for all of this, which also finds the times in a week or a month without looking at all before that. Its module `edit` has the changes that are easy to get wrong: another start, with everything that has to move along, the end of a rule, and the node for a single time.
 
 ## `binc.event.change`
 

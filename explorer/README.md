@@ -114,7 +114,7 @@ its edits. The parts of the window only read the store: `tree.rs`, `inspector.rs
 `moving.rs` renames, deletes and restores what is on a server.
 `field.rs` is the field for text, `fields.rs` connects fields with values, and `overlays.rs` has menus, dialogs and questions.
 
-`conventions.rs` and `events.rs` know what the shared types mean, without drawing. `binc-conventions` finds the times of events.
+`conventions.rs` knows what the shared types mean, and `events.rs` has the texts for times, both without drawing. `binc-conventions` finds the times of events, and has the edits that move them.
 **For another type,** write a function in `forms/` and add it to `FORMS` in `forms/mod.rs`.
 
 ## Tests

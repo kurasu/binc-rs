@@ -1,7 +1,7 @@
 # Logging in to a server
 
 Status: **accepted and built** 2026-12-22, and tested with the small provider in `fake-provider`.
-A login with Authelia, behind nginx, worked on 2026-12-23. **Keycloak has not been tried yet.**
+It works with Authelia, behind nginx, since 2026-12-23. **Keycloak has not been tried yet.**
 
 With only a shared token, everyone who has it can do everything, and nobody is known by name. This is how people log in
 with an existing account instead.
@@ -69,7 +69,7 @@ The column for Keycloak is from its documentation, and **has not been tried yet.
 
 ### Authelia
 
-With these settings, a program could log in with a browser. Refreshing the login later was not watched yet:
+With these settings, a program could log in with a browser, get new tokens when it was started again, and open the server:
 
 ```yaml
 identity_providers:
@@ -104,6 +104,7 @@ identity_providers:
 ```
 
 - **"The requested OAuth 2.0 Client does not exist"** means that Authelia hasn't read this: it is in another file, or Authelia was not started again.
+- **"… may not use this server"** means that the login works, but the person is in none of the `groups` of the server. Its log has the id of the person, for `users`.
 - The names of people are not in its tokens, so both the server and the apps ask UserInfo. For web apps, `cors` therefore needs the `userinfo` endpoint as well.
 
 ### nginx

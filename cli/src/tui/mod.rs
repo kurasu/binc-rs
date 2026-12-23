@@ -4,6 +4,7 @@
 //! event changes the state in [`App`], and drawing only reads it. Nothing here waits for a file or a server, that is
 //! done in other threads.
 
+mod edit;
 mod folder;
 mod login;
 mod picture;
@@ -20,10 +21,11 @@ use login::{Cancel, LoginDialog, Progress};
 use picture::Picture;
 use place::{Item, Place, Sources};
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyModifiers, MouseButton,
-    MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::prelude::*;
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui_image::picker::Picker;
@@ -32,10 +34,11 @@ use recent::Recent;
 use std::collections::{HashMap, HashSet};
 use std::io::stdout;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use style::{accent, dim, panel, short};
-use tree::Tree;
+use tree::{Exit, Tree, Wish};
 
 /// A terminal that can show pictures answers much faster than this
 const TERMINAL_TIMEOUT_MS: i32 = 300;
@@ -53,6 +56,8 @@ pub enum Event {
     Login(Cancel, Progress),
     /// Something else didn't work
     Failed(String),
+    /// The document was saved, or not, and then somebody wants to go somewhere
+    Saved(Result<(), String>, Option<Exit>),
 }
 
 /// Why something didn't work
@@ -77,11 +82,53 @@ impl From<Error> for Problem {
     }
 }
 
+/// Whether a key is a command. Some keyboards need Ctrl and Alt for symbols.
+fn is_control(key: &KeyEvent) -> bool {
+    let modifiers = key.modifiers;
+    modifiers.contains(KeyModifiers::CONTROL) && !modifiers.contains(KeyModifiers::ALT)
+}
+
 /// Something that is typed in the line at the bottom
 enum Input {
     /// Words to search for, in a folder or a document
     Search(String),
     Address(String),
+    /// The name of a new document in a folder
+    NewDocument(String),
+}
+
+impl Input {
+    fn text(&mut self) -> &mut String {
+        let (Input::Search(text) | Input::Address(text) | Input::NewDocument(text)) = self;
+        text
+    }
+}
+
+/// The documents that are being closed. That can take a moment, because the last changes are still sent.
+#[derive(Clone, Default)]
+struct Closing(Arc<(Mutex<usize>, Condvar)>);
+
+impl Closing {
+    fn close(&self, doc: DocHandle) {
+        *self.lock() += 1;
+        let this = self.clone();
+        thread::spawn(move || {
+            drop(doc);
+            *this.lock() -= 1;
+            this.0.1.notify_all();
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, usize> {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait(&self) {
+        let mut count = self.lock();
+        while *count > 0 {
+            count = self.0.1.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// There are three columns if the window has at least this width
@@ -113,6 +160,13 @@ struct App {
     /// The program was started with a token, which is used instead of a login
     has_token: bool,
     show_help: bool,
+    /// Where to go once the document is closed
+    next: Option<Place>,
+    closing: Closing,
+    /// A text that is to be opened in another program
+    text_for_program: Option<String>,
+    /// What to print at the end
+    last_words: Option<String>,
     last_frame: Duration,
     is_done: bool,
 }
@@ -140,6 +194,10 @@ impl App {
             is_remote,
             has_token: false,
             show_help: false,
+            next: None,
+            closing: Closing::default(),
+            text_for_program: None,
+            last_words: None,
             last_frame: Duration::ZERO,
             is_done: false,
         };
@@ -180,14 +238,114 @@ impl App {
     fn open_document(&mut self, place: Place) {
         self.error = None;
         self.opening = Some((place.clone(), Instant::now()));
-        self.spawn(move |Sources { repo, .. }| {
+        let closing = self.closing.clone();
+        self.spawn(move |Sources { documents, .. }| {
+            // It can be the same one
+            closing.wait();
             let result = match &place {
-                Place::Home => Ok(repo.create()),
-                Place::Local(path) => repo.open(path),
-                Place::Server(url) => repo.open(url.to_string()),
+                Place::Home => Ok(documents.create()),
+                Place::Local(path) => documents.open(path),
+                Place::Server(url) => documents.open(url.to_string()),
             };
             Event::Opened(place, result.map_err(Problem::from))
         });
+    }
+
+    /// Make a document in the folder, and open it
+    fn new_document(&mut self, name: &str) {
+        let Some(folder) = self.folder.as_ref().filter(|_| !name.is_empty()) else {
+            return;
+        };
+        let name = match name.contains('.') {
+            true => name.to_string(),
+            false => format!("{name}.binc"),
+        };
+        let place = folder.place.join(&name);
+        self.error = None;
+        self.opening = Some((place.clone(), Instant::now()));
+        self.spawn(move |Sources { documents, .. }| {
+            let doc = documents.create();
+            if let Err(e) = crate::set_new_id(&doc) {
+                return Event::Opened(place, Err(e.into()));
+            }
+            let result = match &place {
+                Place::Home => Ok(doc),
+                Place::Local(path) if path.exists() => {
+                    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into())
+                }
+                Place::Local(path) => doc.save_as(path).map(|()| doc),
+                Place::Server(url) => {
+                    let url = url.to_string();
+                    doc.upload(&url).and_then(|()| documents.open(&url))
+                }
+            };
+            Event::Opened(place, result.map_err(Problem::from))
+        });
+    }
+
+    /// Close the document that is open, without asking
+    fn close_document(&mut self) {
+        if let Some((_, tree)) = self.document.take() {
+            let (doc, notice) = tree.close();
+            self.closing.close(doc);
+            self.error.clone_from(&notice);
+            self.last_words = notice;
+        }
+    }
+
+    /// Go somewhere, unless somebody has to decide about changes first
+    fn leave(&mut self, exit: Exit) {
+        if let Some((_, tree)) = &mut self.document
+            && tree.asks_before(exit)
+        {
+            return;
+        }
+        self.leave_now(exit);
+    }
+
+    fn leave_now(&mut self, exit: Exit) {
+        match exit {
+            Exit::Quit => {
+                self.close_document();
+                self.is_done = true;
+            }
+            Exit::Places => {
+                self.opening = None;
+                self.close_document();
+                let notice = self.error.take();
+                self.open_folder(Place::Home, None);
+                self.error = notice;
+            }
+            Exit::Up if self.next.is_some() => {
+                self.close_document();
+                let notice = self.error.take();
+                if let Some(place) = self.next.take() {
+                    self.start(place);
+                }
+                self.error = notice;
+            }
+            Exit::Up => {
+                let place = self.document.as_ref().map(|(place, _)| place.clone());
+                self.close_document();
+                match (place, &mut self.folder) {
+                    (Some(place), Some(folder)) if folder.place != Place::Home => {
+                        // Its size and time have changed, or it is new
+                        folder.load_again();
+                        folder.select_name(&place.name());
+                        let place = folder.place.clone();
+                        self.load_folder(place);
+                    }
+                    (Some(place), None) => {
+                        let notice = self.error.take();
+                        if let Some(parent) = place.parent() {
+                            self.open_folder(parent, Some(place.name()));
+                        }
+                        self.error = notice;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Put a place at the start of those that were used last
@@ -253,7 +411,9 @@ impl App {
             return;
         };
         let server = Place::Server(dialog.server.clone());
-        _ = self.sources.repo.tokens_changed(&dialog.server.to_string());
+        for repo in [&self.sources.repo, &self.sources.documents] {
+            _ = repo.tokens_changed(&dialog.server.to_string());
+        }
         self.remember(&server);
         if let Some(wanted) = dialog.wanted.clone() {
             self.start(wanted);
@@ -282,21 +442,21 @@ impl App {
         if self.opening.take().is_some() && self.document.is_none() && self.folder.is_some() {
             return true;
         }
-        // First the end of a search
+        // First the end of what is going on
         if let Some((_, tree)) = &mut self.document {
-            if tree.forget_search() {
-                return true;
+            if !tree.step_back() {
+                self.leave(Exit::Up);
             }
-        } else if let Some(folder) = self.folder.as_mut().filter(|f| !f.filter.is_empty()) {
+            return true;
+        }
+        let Some(folder) = &mut self.folder else {
+            return false;
+        };
+        if !folder.filter.is_empty() {
             folder.set_filter(Query::default());
             return true;
         }
-        let place = match (self.document.take(), &self.folder) {
-            (Some(_), Some(_)) => return true,
-            (Some((place, _)), None) => place,
-            (None, Some(folder)) => folder.place.clone(),
-            (None, None) => return false,
-        };
+        let place = folder.place.clone();
         let parent = place.parent();
         parent
             .map(|parent| self.open_folder(parent, Some(place.name())))
@@ -321,7 +481,8 @@ impl App {
                 self.key(key);
             }
             // Not what is behind the dialog
-            Event::Terminal(event::Event::Mouse(_)) if self.login.is_some() => {}
+            Event::Terminal(event::Event::Mouse(_)) if self.has_dialog() => {}
+            Event::Terminal(event::Event::Paste(text)) => self.paste(&text),
             Event::Terminal(event::Event::Mouse(mouse)) => {
                 let position = Position::new(mouse.column, mouse.row);
                 match mouse.kind {
@@ -371,9 +532,11 @@ impl App {
                 self.opening = None;
                 match result {
                     Ok(doc) => {
+                        self.close_document();
                         self.remember(&place);
                         let user = self.user(&place);
-                        let tree = Tree::new(doc, &place.name(), &user, self.sender.clone());
+                        let mut tree = Tree::new(doc, &place.name(), &user, self.sender.clone());
+                        tree.is_stored = self.sources.is_stored;
                         self.document = Some((place, tree));
                     }
                     Err(e) => self.show_problem(&place, e, Some(place.clone())),
@@ -392,6 +555,16 @@ impl App {
                 }
             }
             Event::Failed(reason) => self.error = Some(reason),
+            Event::Saved(result, exit) => {
+                if let Some((place, tree)) = &mut self.document {
+                    if let Some(new) = tree.saved(&result) {
+                        *place = new;
+                    }
+                    if let Some(exit) = exit.filter(|_| result.is_ok()) {
+                        self.leave(exit);
+                    }
+                }
+            }
             Event::Login(cancel, progress) => {
                 // One that was cancelled can still say something
                 if let Some(dialog) = self.login.as_mut().filter(|l| l.is(&cancel)) {
@@ -450,10 +623,35 @@ impl App {
         }
     }
 
+    /// Whether something is in front of the folder or document
+    fn has_dialog(&self) -> bool {
+        let in_document = self.document.as_ref().is_some_and(|(_, t)| t.is_modal());
+        self.login.is_some() || in_document
+    }
+
+    /// Text from the clipboard. It only goes where somebody types, and never means keys.
+    fn paste(&mut self, text: &str) {
+        if self.login.is_some() {
+            return;
+        }
+        if self.input.is_some() {
+            let clean = |c: char| if c.is_control() { ' ' } else { c };
+            let mut text: String = text.trim().chars().take(10_000).map(clean).collect();
+            // Only one search, for all of it
+            let Some(last) = text.pop() else { return };
+            if let Some(input) = &mut self.input {
+                input.text().push_str(&text);
+            }
+            self.type_key(KeyCode::Char(last));
+        } else if let Some((_, tree)) = &mut self.document {
+            tree.paste(text);
+        }
+    }
+
     /// Something was typed in the line at the bottom
     fn type_key(&mut self, code: KeyCode) {
         let Some(input) = &mut self.input else { return };
-        let (Input::Search(text) | Input::Address(text)) = input;
+        let text = input.text();
         match code {
             KeyCode::Char(c) => text.push(c),
             // Nothing is left to delete
@@ -495,10 +693,15 @@ impl App {
             },
             Some(Input::Address(text)) if is_accepted && !text.trim().is_empty() => {
                 match Place::parse_typed(&text) {
-                    Ok(place) => self.start(place),
+                    Ok(place) if self.document.is_none() => self.start(place),
+                    Ok(place) => {
+                        self.next = Some(place);
+                        self.leave(Exit::Up);
+                    }
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
+            Some(Input::NewDocument(name)) if is_accepted => self.new_document(name.trim()),
             _ => {}
         }
     }
@@ -518,17 +721,20 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let control = is_control(&key);
         if control && key.code == KeyCode::Char('c') {
-            self.is_done = true;
-            return;
+            // The second time, nothing is asked any more
+            let is_asking = self.document.as_ref().is_some_and(|(_, t)| t.is_asking());
+            return match is_asking {
+                true => self.leave_now(Exit::Quit),
+                false => self.leave(Exit::Quit),
+            };
         }
         if self.login.is_some() {
             return self.login_key(key.code);
         }
         if self.input.is_some() {
-            // Some keyboards need both for symbols
-            if !control || key.modifiers.contains(KeyModifiers::ALT) {
+            if !control {
                 self.type_key(key.code);
             }
             return;
@@ -537,6 +743,14 @@ impl App {
             self.show_help = false;
             return;
         }
+        if let Some((_, tree)) = &mut self.document
+            && tree.is_modal()
+        {
+            let wish = tree.key(key);
+            return self.grant(wish);
+        }
+        // Somebody stayed
+        self.next = None;
         let page = match (&self.document, &self.folder) {
             (Some((_, tree)), _) => tree.page(),
             (_, Some(folder)) => folder.page(),
@@ -545,8 +759,9 @@ impl App {
         match key.code {
             KeyCode::Char('d') if control => self.go(page / 2),
             KeyCode::Char('u') if control => self.go(-page / 2),
-            KeyCode::Char(_) if control => {}
-            KeyCode::Char('q') => self.is_done = true,
+            KeyCode::Char(_) if control && self.document.is_none() => {}
+            KeyCode::Char(_) if control => self.key_for_document(key),
+            KeyCode::Char('q') => self.leave(Exit::Quit),
             KeyCode::Char('?') => self.show_help = true,
             KeyCode::Char('/') => {
                 self.error = None;
@@ -559,60 +774,59 @@ impl App {
                 self.error = None;
                 self.input = Some(Input::Address(String::new()));
             }
-            KeyCode::Char('p') => {
-                self.document = None;
-                self.opening = None;
-                self.open_folder(Place::Home, None);
+            KeyCode::Char('p') => self.leave(Exit::Places),
+            KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.key_for_document(key);
             }
             KeyCode::Down | KeyCode::Char('j') => self.go(1),
             KeyCode::Up | KeyCode::Char('k') => self.go(-1),
             KeyCode::PageDown => self.go(page),
             KeyCode::PageUp => self.go(-page),
             KeyCode::Esc | KeyCode::Backspace => _ = self.go_up(),
-            code => match &mut self.document {
-                Some((place, tree)) => match code {
-                    KeyCode::Home | KeyCode::Char('g') => tree.go_to_start(),
-                    KeyCode::End | KeyCode::Char('G') => tree.go_to_end(),
-                    KeyCode::Enter | KeyCode::Char(' ') => tree.toggle(),
-                    KeyCode::Right | KeyCode::Char('l') => tree.right(),
-                    KeyCode::Left | KeyCode::Char('h') => {
-                        if !tree.left() {
-                            self.go_up();
-                        }
-                    }
-                    KeyCode::Char('n') => tree.next_match(true),
-                    KeyCode::Char('N') => tree.next_match(false),
-                    KeyCode::Char('L') => {
-                        if let (Some(info), Place::Server(url)) = (tree.login_needed(), &*place) {
-                            let server = url.server();
-                            self.ask_for_login(server, *info, None);
-                        }
-                    }
-                    KeyCode::Char('E') => tree.expand_all(),
-                    KeyCode::Char('C') => tree.collapse_all(),
-                    KeyCode::Char('J') => tree.scroll_details(1),
-                    KeyCode::Char('K') => tree.scroll_details(-1),
-                    KeyCode::Tab => tree.toggle_details(),
-                    _ => {}
-                },
-                None => match code {
-                    KeyCode::Home | KeyCode::Char('g') => self.go(isize::MIN),
-                    KeyCode::End | KeyCode::Char('G') => self.go(isize::MAX),
-                    KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_selected(),
-                    KeyCode::Left | KeyCode::Char('h') => _ = self.go_up(),
-                    KeyCode::Char(' ') => self.load_preview(true),
-                    KeyCode::Char('x') => self.forget_selected(),
-                    KeyCode::Char('r') => {
-                        self.error = None;
-                        if let Some(folder) = &mut self.folder {
-                            folder.load_again();
-                            let place = folder.place.clone();
-                            self.load_folder(place);
-                        }
-                    }
-                    _ => {}
-                },
-            },
+            _ if self.document.is_some() => self.key_for_document(key),
+            KeyCode::Home | KeyCode::Char('g') => self.go(isize::MIN),
+            KeyCode::End | KeyCode::Char('G') => self.go(isize::MAX),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_selected(),
+            KeyCode::Left | KeyCode::Char('h') => _ = self.go_up(),
+            KeyCode::Char(' ') => self.load_preview(true),
+            KeyCode::Char('x') => self.forget_selected(),
+            KeyCode::Char('n') if self.folder.as_ref().is_some_and(|f| f.place != Place::Home) => {
+                self.error = None;
+                self.input = Some(Input::NewDocument(String::new()));
+            }
+            KeyCode::Char('r') => {
+                self.error = None;
+                if let Some(folder) = &mut self.folder {
+                    folder.load_again();
+                    let place = folder.place.clone();
+                    self.load_folder(place);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key_for_document(&mut self, key: KeyEvent) {
+        self.error = None;
+        if let Some((_, tree)) = &mut self.document {
+            let wish = tree.key(key);
+            self.grant(wish);
+        }
+    }
+
+    /// Do what the document can't do itself
+    fn grant(&mut self, wish: Wish) {
+        match wish {
+            Wish::Nothing => {}
+            Wish::GoUp => _ = self.go_up(),
+            Wish::Leave(exit) => self.leave_now(exit),
+            Wish::Program(text) => self.text_for_program = Some(text),
+            Wish::Login(info) => {
+                if let Some((Place::Server(url), _)) = &self.document {
+                    let server = url.server();
+                    self.ask_for_login(server, *info, None);
+                }
+            }
         }
     }
 
@@ -703,9 +917,10 @@ impl App {
         let (label, text) = match input {
             Input::Search(text) => (" / ", text),
             Input::Address(text) => (" Open a server, or a path: ", text),
+            Input::NewDocument(text) => (" Name of the new document: ", text),
         };
         let found = match (input, &self.document, &self.folder) {
-            (Input::Address(_), ..) => String::new(),
+            (Input::Address(_) | Input::NewDocument(_), ..) => String::new(),
             (_, Some((_, tree)), _) => tree.found().map_or(String::new(), describe_found),
             (_, None, Some(folder)) => {
                 let (shown, all) = folder.counts();
@@ -731,29 +946,15 @@ impl App {
             return self.draw_input(frame, area, input);
         }
         let message = self.document.as_ref().and_then(|(_, t)| t.message());
-        if let Some(message) = self.error.clone().or(message) {
-            let text = Line::styled(format!(" {}", short(&message, 500)), Color::Red);
+        let error = self.error.clone().map(|text| (text, true));
+        if let Some((message, is_problem)) = error.or(message) {
+            let color = if is_problem { Color::Red } else { Color::Green };
+            let text = Line::styled(format!(" {}", short(&message, 500)), color);
             return frame.render_widget(text, area);
         }
         let found = self.document.as_ref().and_then(|(_, tree)| tree.found());
         let mut keys = match (&self.document, &self.folder) {
-            (Some(_), _) if found.is_some() => vec![
-                ("n", "next"),
-                ("N", "previous"),
-                ("/", "search"),
-                ("Esc", "end search"),
-                ("?", "help"),
-                ("q", "quit"),
-            ],
-            (Some(_), _) => vec![
-                ("↑↓", "move"),
-                ("←→", "close, open"),
-                ("/", "search"),
-                ("E", "open all"),
-                ("Esc", "back"),
-                ("?", "help"),
-                ("q", "quit"),
-            ],
+            (Some((_, tree)), _) => tree.keys(),
             (None, Some(folder)) if folder.place == Place::Home => vec![
                 ("↵", "open"),
                 ("o", "open an address"),
@@ -766,6 +967,7 @@ impl App {
                 ("↵", "open"),
                 ("←", "up"),
                 ("/", "search"),
+                ("n", "new document"),
                 ("p", "places"),
                 ("space", "preview"),
                 ("r", "refresh"),
@@ -798,34 +1000,52 @@ impl App {
     }
 
     fn draw_help(&self, frame: &mut Frame, area: Rect) {
-        let keys = [
+        let everywhere: &[(&str, &str)] = &[
             ("↑ ↓  or  k j", "Move"),
             ("→ ↵  or  l", "Open"),
             ("←  or  h", "Close, or go to what is around it"),
             ("PgUp PgDn, ^U ^D", "Move by a page, or by half of one"),
-            ("Home End, g G", "First and last"),
-            ("Esc", "Back to the folder"),
-            ("space", "Look inside, without opening"),
+            ("g  G", "First and last"),
             ("/", "Search in a folder or a document"),
-            ("n  N", "Next and previous match"),
             ("p", "The places that were used last"),
             ("o", "Open a server, or a path"),
-            ("x", "Forget one of the places"),
-            ("r", "Read the folder again"),
-            ("E  C", "Open and close all nodes"),
-            ("J K", "Scroll the details"),
-            ("Tab", "Show the details in a narrow window"),
-            ("L", "Log in, if the server asks for it"),
+            ("Esc", "Back"),
             ("q", "Quit"),
         ];
+        let in_folders: &[(&str, &str)] = &[
+            ("n", "Make a new document"),
+            ("space", "Look inside, without opening"),
+            ("r", "Read the folder again"),
+            ("x", "Forget one of the places"),
+        ];
+        let in_documents: &[(&str, &str)] = &[
+            ("a  A", "Add a node after this one, or in it"),
+            ("e  t  #", "Change the name, the type, a tag"),
+            ("Tab", "To the values and comments, and back"),
+            ("c", "Write a comment"),
+            ("m", "Pick up a node, to put it elsewhere"),
+            ("Shift+arrows", "Move a node by one step"),
+            ("x", "Remove"),
+            ("u  U", "Undo, and do it again"),
+            ("s  ^S", "Mark a version, save a file"),
+            ("n  N", "Next and previous match"),
+            ("E  C", "Open and close all nodes"),
+            ("J K", "Scroll the details"),
+            ("L", "Log in, if the server asks for it"),
+        ];
+        let keys = everywhere.iter();
+        let keys = keys.chain(match self.document {
+            Some(_) => in_documents,
+            None => in_folders,
+        });
         let mut lines: Vec<Line> = vec![];
         for (key, text) in keys {
-            lines.push(vec![Span::styled(format!("{key:<18}"), accent()), text.into()].into());
+            lines.push(vec![Span::styled(format!("{key:<18}"), accent()), (*text).into()].into());
         }
         let time = self.last_frame.as_secs_f64() * 1000.0;
         lines.push(Line::default());
         lines.push(Line::styled(format!("Last frame: {time:.1} ms"), dim()));
-        let height = Constraint::Length(lines.len() as u16 + 2);
+        let height = Constraint::Length((lines.len() as u16 + 2).min(area.height));
         let area = area.centered(Constraint::Length(66), height);
         let block = panel("Help");
         frame.render_widget(Clear, area);
@@ -860,6 +1080,7 @@ fn run_app(
     app: &mut App,
     events: &Receiver<Event>,
 ) -> std::io::Result<()> {
+    let keyboard = Keyboard::default();
     let mut is_first = true;
     while !app.is_done {
         let start = Instant::now();
@@ -874,14 +1095,7 @@ fn run_app(
             if let Ok(picker) = Picker::from_query_stdio_with_options(options) {
                 app.picker = picker;
             }
-            let sender = app.sender.clone();
-            thread::spawn(move || {
-                while let Ok(event) = event::read() {
-                    if sender.send(Event::Terminal(event)).is_err() {
-                        return;
-                    }
-                }
-            });
+            keyboard.start(app.sender.clone());
         }
         let first = match app.next_frame() {
             Some(time) => events.recv_timeout(time),
@@ -891,16 +1105,108 @@ fn run_app(
         for event in first.into_iter().chain(events.try_iter().take(1000)) {
             app.handle(event);
         }
+        if let Some(text) = app.text_for_program.take() {
+            let result = keyboard.lend(terminal, || edit::edit_in(&edit::program(), &text))?;
+            if let Some((_, tree)) = &mut app.document {
+                tree.set_text(result.map_err(|e| e.to_string()));
+            }
+        }
     }
     Ok(())
 }
 
+/// The thread that reads what happens in the terminal. Another program can have it for a while.
+#[derive(Clone, Default)]
+struct Keyboard(Arc<(Mutex<Reading>, Condvar)>);
+
+#[derive(Default, PartialEq)]
+enum Reading {
+    #[default]
+    On,
+    /// The thread has to stop
+    Stopping,
+    /// It has stopped
+    Off,
+}
+
+impl Keyboard {
+    fn start(&self, sender: Sender<Event>) {
+        let this = self.clone();
+        thread::spawn(move || {
+            loop {
+                let mut state = this.lock();
+                while *state != Reading::On {
+                    *state = Reading::Off;
+                    this.0.1.notify_all();
+                    state = this.0.1.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                drop(state);
+                // Not `read` alone, because nothing could stop that
+                match event::poll(Duration::from_millis(200)) {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(_) => return,
+                }
+                let Ok(event) = event::read() else { return };
+                if sender.send(Event::Terminal(event)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Reading> {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Let another program use the terminal
+    fn lend<R>(
+        &self,
+        terminal: &mut ratatui::DefaultTerminal,
+        run: impl FnOnce() -> R,
+    ) -> std::io::Result<R> {
+        let mut state = self.lock();
+        *state = Reading::Stopping;
+        while *state != Reading::Off {
+            state = self.0.1.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(state);
+        end_modes();
+        ratatui::try_restore()?;
+        let result = run();
+        enable_raw_mode()?;
+        execute!(stdout(), EnterAlternateScreen)?;
+        start_modes()?;
+        terminal.clear()?;
+        *self.lock() = Reading::On;
+        self.0.1.notify_all();
+        Ok(result)
+    }
+}
+
+/// With bracketed paste, text from the clipboard is one event. As keys, it could do anything.
+fn start_modes() -> std::io::Result<()> {
+    execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)
+}
+
+fn end_modes() {
+    _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+}
+
 /// Without a place, it starts with those that were used last
-pub fn run(repo: Repo, logins: &Logins, place: Option<&str>) -> crate::Result<()> {
+pub fn run(new_repo: impl Fn() -> Repo, logins: &Logins, place: Option<&str>) -> crate::Result<()> {
     let place = place.map_or(Ok(Place::Home), Place::parse)?;
     let (sender, events) = channel();
+    // Only what somebody opens is stored, not what is shown before that
+    let storage = place::storage();
+    let documents = new_repo();
     let sources = Sources {
-        repo,
+        repo: new_repo(),
+        is_stored: storage.is_some(),
+        documents: match storage {
+            Some(folder) => documents.with_storage(folder),
+            None => documents,
+        },
         logins: logins.clone(),
         recent: Recent::of_user(),
     };
@@ -912,13 +1218,17 @@ pub fn run(repo: Repo, logins: &Logins, place: Option<&str>) -> crate::Result<()
     let mut terminal = ratatui::try_init()?;
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        _ = execute!(stdout(), DisableMouseCapture);
+        end_modes();
         hook(info);
     }));
-    let result = execute!(stdout(), EnableMouseCapture);
-    let result = result.and_then(|()| run_app(&mut terminal, &mut app, &events));
-    _ = execute!(stdout(), DisableMouseCapture);
+    let result = start_modes().and_then(|()| run_app(&mut terminal, &mut app, &events));
+    end_modes();
     ratatui::restore();
+    app.close_document();
+    app.closing.wait();
+    if let Some(text) = app.last_words {
+        eprintln!("{}", crate::text::safe(&text));
+    }
     Ok(result?)
 }
 

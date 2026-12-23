@@ -18,8 +18,11 @@ struct Setup {
 /// Nothing of the user is used
 fn sources(folder: &std::path::Path) -> Sources {
     let logins = Logins::in_folder(folder.join("logins"));
+    let repo = || Repo::new().with_tokens(Arc::new(logins.clone()));
     Sources {
-        repo: Repo::new().with_tokens(std::sync::Arc::new(logins.clone())),
+        repo: repo(),
+        documents: repo().with_storage(folder.join("documents")),
+        is_stored: true,
         logins,
         recent: Recent::new(Some(folder.join("recent"))),
     }
@@ -371,4 +374,262 @@ fn logging_in() {
     s.press(KeyCode::Char('g'));
     s.press(KeyCode::Char('x'));
     s.wait_for("You are logged in there");
+}
+
+impl Setup {
+    /// Another person at the same server
+    fn second(&self) -> Setup {
+        let folder = self.folder.join("second");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (sender, events) = channel();
+        Setup {
+            app: App::new(sources(&folder), true, sender),
+            events,
+            terminal: Terminal::new(TestBackend::new(100, 20)).unwrap(),
+            top: self.top.clone(),
+            folder,
+            server: None,
+        }
+    }
+
+    fn start_server(&mut self) {
+        let config = || {
+            let address = self.host().parse().unwrap();
+            binc_server::Config::new(self.folder.join("server"), address)
+        };
+        let end = Instant::now() + LIMIT;
+        self.server = loop {
+            match binc_server::start(config()) {
+                Ok(server) => break Some(server),
+                Err(e) => assert!(Instant::now() < end, "{e}"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+    }
+
+    fn open(&mut self, name: &str) {
+        let place = Place::parse(&format!("{}/{name}", self.top)).unwrap();
+        self.app.start(place);
+        self.wait_for("● live");
+    }
+
+    fn enter(&mut self, text: &str) {
+        self.type_text(text);
+        self.press(KeyCode::Enter);
+    }
+
+    fn save(&mut self) {
+        let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        self.app.handle(Event::Terminal(event::Event::Key(key)));
+    }
+
+    /// Nothing waits to be sent any more
+    fn wait_until_sent(&mut self) {
+        self.wait_until(|app| {
+            let (_, tree) = app.document.as_ref().unwrap();
+            !tree.has_pending()
+        });
+        self.wait_for("● live");
+    }
+}
+
+/// Two people and a program with a window, while the server goes away and comes back
+#[test]
+fn editing_together() {
+    let mut a = Setup::new("together");
+    let mut b = a.second();
+    let repo = Repo::new();
+    let window = repo.open(format!("{}/recipes/soups.binc", a.top)).unwrap();
+    for s in [&mut a, &mut b] {
+        s.open("recipes/soups.binc");
+        s.press(KeyCode::Down);
+    }
+    a.press(KeyCode::Char('a'));
+    a.enter("Pumpkin soup");
+    b.wait_for("• Pumpkin soup  recipe");
+    b.press(KeyCode::Char('c'));
+    b.type_text("Good!");
+    b.save();
+    a.wait_for("Pumpkin soup");
+    a.press(KeyCode::Char('k'));
+    a.wait_for("Good!");
+
+    // Everybody goes on without the server
+    a.server = None;
+    a.wait_for("○ no connection");
+    b.wait_for("○ no connection");
+    a.press(KeyCode::Char('A'));
+    a.enter("Onions");
+    a.press(KeyCode::Tab);
+    a.press(KeyCode::Char('a'));
+    a.enter("count=2");
+    a.press(KeyCode::Tab);
+    b.press(KeyCode::Char('e'));
+    b.enter(" with salt");
+    b.press(KeyCode::Char('a'));
+    b.enter("Leek soup");
+    window
+        .transact(|tx| tx.set_string(NodeId::ROOT_NODE, "from", "the window"))
+        .unwrap();
+    a.wait_for("2 changes wait");
+    b.wait_for("2 changes wait");
+
+    a.start_server();
+    for s in [&mut a, &mut b] {
+        for text in ["Tomato soup with salt", "Onions", "Leek soup"] {
+            s.wait_for(text);
+        }
+        s.wait_until_sent();
+        s.press(KeyCode::Char('g'));
+        s.wait_for("the window");
+    }
+    // Ids were given by the server in the meantime, and the selection is still what it was
+    b.press(KeyCode::Char('/'));
+    b.enter("onions");
+    b.press(KeyCode::Char('e'));
+    b.enter(", red");
+    a.wait_for("Onions, red");
+    window.wait(LIMIT).unwrap();
+    assert_eq!(a.tree_text(), b.tree_text());
+
+    // Somebody who leaves without a connection gets the changes back
+    a.server = None;
+    b.wait_for("○ no connection");
+    b.press(KeyCode::Char('e'));
+    b.enter(" ones");
+    b.wait_for("1 change waits");
+    b.press(KeyCode::Char('q'));
+    assert!(b.app.is_done);
+    let words = b.app.last_words.clone().unwrap();
+    assert!(
+        words.starts_with("One change is only on this computer"),
+        "{words}"
+    );
+    b.app.closing.wait();
+    let (sender, events) = channel();
+    b.app = App::new(sources(&b.folder), true, sender);
+    b.events = events;
+    a.start_server();
+    b.open("recipes/soups.binc");
+    a.wait_for("Onions, red ones");
+}
+
+impl Setup {
+    /// All rows of the document
+    fn tree_text(&mut self) -> String {
+        let (place, _) = self.app.document.as_ref().unwrap();
+        let doc = Repo::new().open(place.to_string()).unwrap();
+        doc.wait(LIMIT).unwrap();
+        let screen = self.screen();
+        let count = doc.view().nodes().len();
+        assert!(screen.contains(&format!("{count} nodes")), "{screen}");
+        let rows = screen.lines().skip(2).take(count);
+        // The selection of the other one is not a part of it
+        let rows = rows.map(|l| {
+            l.split("││")
+                .next()
+                .unwrap()
+                .split('◆')
+                .next()
+                .unwrap()
+                .trim_end()
+        });
+        rows.collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[test]
+fn saving_files() {
+    let mut s = Setup::new("saving");
+    let folder = s.folder.join("mine");
+    std::fs::create_dir(&folder).unwrap();
+    s.app.start(Place::Local(folder.clone()));
+    s.wait_until(|app| app.folder.is_some() && app.opening.is_none());
+    s.press(KeyCode::Char('n'));
+    s.enter("list");
+    s.wait_until(|app| app.document.is_some());
+    let path = folder.join("list.binc");
+    assert!(path.exists());
+    s.press(KeyCode::Char('a'));
+    s.enter("Milk");
+    s.wait_for("● not saved");
+
+    // Nothing gets lost without a question
+    s.press(KeyCode::Char('q'));
+    s.wait_for("There are changes that are not in the file.");
+    s.press(KeyCode::Esc);
+    assert!(!s.app.is_done && s.app.document.is_some());
+    s.save();
+    s.wait_for(" Saved");
+    assert!(!s.screen().contains("not saved"));
+    s.press(KeyCode::Char('a'));
+    s.enter("Bread");
+    s.press(KeyCode::Esc);
+    s.press(KeyCode::Char('s'));
+    s.wait_until(|app| app.document.is_none());
+    s.wait_for("list.binc");
+    let doc = Repo::new();
+    s.app.closing.wait();
+    let doc = doc.open(&path).unwrap();
+    assert_eq!(doc.view().nodes().len(), 3);
+    assert_eq!(
+        doc.log(100)
+            .iter()
+            .filter(|entry| entry.is_snapshot)
+            .count(),
+        2
+    );
+
+    // In use by another program, so the changes go to another file
+    s.press(KeyCode::Enter);
+    s.wait_until(|app| app.document.is_some());
+    s.wait_for("open in another program");
+    s.press(KeyCode::Char('x'));
+    s.press(KeyCode::Char('j'));
+    s.press(KeyCode::Char('x'));
+    s.save();
+    s.wait_for("Save as");
+    s.type_text(path.to_str().unwrap());
+    s.press(KeyCode::Enter);
+    s.wait_for("there is a file with this name");
+    s.save();
+    s.wait_for("Save as");
+    s.enter(folder.join("copy.binc").to_str().unwrap());
+    s.wait_for("› copy.binc");
+    s.press(KeyCode::Char('u'));
+    s.press(KeyCode::Char('q'));
+    s.press(KeyCode::Char('d'));
+    assert!(s.app.is_done);
+    s.app.closing.wait();
+    let copy = Repo::new().open(folder.join("copy.binc")).unwrap();
+    assert_eq!(copy.view().nodes().len(), 2);
+    // A name that is there already
+    drop(doc);
+    s.app.is_done = false;
+    s.app.start(Place::Local(folder));
+    s.wait_for("list.binc");
+    s.press(KeyCode::Char('n'));
+    s.enter("list.binc");
+    s.wait_for("exists");
+}
+
+/// Text from the clipboard is never a key
+#[test]
+fn pasting() {
+    let mut s = Setup::new("pasting");
+    s.open("recipes/soups.binc");
+    s.press(KeyCode::Down);
+    s.app
+        .handle(Event::Terminal(event::Event::Paste("xq".into())));
+    assert!(!s.app.is_done && s.screen().contains("Tomato soup"));
+    s.press(KeyCode::Char('/'));
+    s.app
+        .handle(Event::Terminal(event::Event::Paste("tomato\n".into())));
+    assert!(s.screen().contains("/ tomato"));
+    s.press(KeyCode::Enter);
+    s.press(KeyCode::Char('e'));
+    s.app
+        .handle(Event::Terminal(event::Event::Paste(" 2\n".into())));
+    s.press(KeyCode::Enter);
+    s.wait_for("• Tomato soup 2  recipe");
 }

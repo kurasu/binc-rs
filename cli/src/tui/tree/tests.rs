@@ -1,7 +1,9 @@
 use super::*;
+use binc::attributes::attribute_type;
 use binc_repo::Repo;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::channel;
 
 fn show(doc: &DocHandle) -> (Tree, Receiver<Event>) {
@@ -76,7 +78,7 @@ fn moving_and_details() {
     );
     let mut narrow = self::terminal(40, 12);
     assert!(draw(&mut tree, &mut narrow).contains("Soups"));
-    tree.toggle_details();
+    tree.set_in_details(!tree.in_details);
     assert!(!draw(&mut tree, &mut narrow).contains("Soups"));
 }
 
@@ -204,11 +206,11 @@ fn unusual_documents() {
     .unwrap();
     let (mut tree, _events) = show(&doc);
     tree.expand_all();
-    tree.go_to_end();
+    tree.go(isize::MAX);
     for (width, height) in [(100, 12), (30, 5), (3, 3), (1, 1), (200, 60)] {
         let mut terminal = terminal(width, height);
         draw(&mut tree, &mut terminal);
-        tree.toggle_details();
+        tree.set_in_details(!tree.in_details);
         draw(&mut tree, &mut terminal);
     }
     tree.collapse_all();
@@ -293,4 +295,282 @@ fn frame_times() {
     }
     measure("search while typing", &mut times);
     assert!(worst < Duration::from_millis(16), "{worst:?}");
+}
+
+/// What somebody does with the keyboard
+fn press(tree: &mut Tree, code: KeyCode) -> Wish {
+    press_with(tree, code, KeyModifiers::NONE)
+}
+
+fn press_with(tree: &mut Tree, code: KeyCode, modifiers: KeyModifiers) -> Wish {
+    let wish = tree.key(KeyEvent::new(code, modifiers));
+    tree.update();
+    wish
+}
+
+fn type_text(tree: &mut Tree, text: &str) {
+    for c in text.chars() {
+        press(tree, KeyCode::Char(c));
+    }
+    press(tree, KeyCode::Enter);
+}
+
+/// The names of the nodes, with those in them in brackets
+fn names(doc: &DocHandle) -> String {
+    fn add(view: &View, id: NodeId, text: &mut String) {
+        for child in &view.get(id).unwrap().children {
+            text.push_str(view.get(*child).unwrap().get_name().unwrap_or("-"));
+            if view.get(*child).unwrap().children.is_empty() {
+                text.push(' ');
+            } else {
+                text.push('(');
+                add(view, *child, text);
+                text.push(')');
+            }
+        }
+    }
+    let mut text = String::new();
+    add(&doc.view(), ROOT, &mut text);
+    text
+}
+
+#[test]
+fn editing_nodes() {
+    let (doc, soups, tomato) = soups();
+    let (mut tree, _events) = show(&doc);
+    let mut terminal = terminal(100, 20);
+    tree.go_to(tomato);
+    draw(&mut tree, &mut terminal);
+    press(&mut tree, KeyCode::Char('a'));
+    assert!(draw(&mut tree, &mut terminal).contains("New recipe after Tomato"));
+    type_text(&mut tree, "Pumpkin");
+    assert_eq!(names(&doc), "Soups(Tomato Pumpkin )- ");
+    let pumpkin = tree.selected_id().unwrap();
+    assert!(draw(&mut tree, &mut terminal).contains("Pumpkin  recipe"));
+    // What was done here doesn't glow
+    assert!(tree.glowing.is_empty());
+
+    press(&mut tree, KeyCode::Char('A'));
+    type_text(&mut tree, "");
+    assert_eq!(names(&doc), "Soups(Tomato Pumpkin(- ))- ");
+    press(&mut tree, KeyCode::Char('e'));
+    type_text(&mut tree, "Seeds");
+    press(&mut tree, KeyCode::Char('t'));
+    type_text(&mut tree, "part");
+    press(&mut tree, KeyCode::Char('#'));
+    type_text(&mut tree, "hot");
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("Seeds  part") && text.contains("hot"),
+        "{text}"
+    );
+    press(&mut tree, KeyCode::Char('#'));
+    type_text(&mut tree, "hot");
+    assert!(!draw(&mut tree, &mut terminal).contains("hot"));
+
+    // One step out, up and in again
+    press_with(&mut tree, KeyCode::Left, KeyModifiers::SHIFT);
+    assert_eq!(names(&doc), "Soups(Tomato Pumpkin Seeds )- ");
+    press_with(&mut tree, KeyCode::Up, KeyModifiers::SHIFT);
+    press_with(&mut tree, KeyCode::Right, KeyModifiers::SHIFT);
+    assert_eq!(names(&doc), "Soups(Tomato(Seeds )Pumpkin )- ");
+    press_with(&mut tree, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_eq!(names(&doc), "Soups(Tomato(Seeds )Pumpkin )- ");
+    // All steps were one move
+    press(&mut tree, KeyCode::Char('u'));
+    assert_eq!(names(&doc), "Soups(Tomato Pumpkin(Seeds ))- ");
+    press(&mut tree, KeyCode::Char('U'));
+
+    // Somewhere else, with the arrows
+    tree.go_to(pumpkin);
+    press(&mut tree, KeyCode::Char('m'));
+    assert!(draw(&mut tree, &mut terminal).contains("◂ moving"));
+    tree.go(isize::MIN);
+    press(&mut tree, KeyCode::Enter);
+    assert_eq!(names(&doc), "Soups(Tomato(Seeds ))- Pumpkin ");
+    press(&mut tree, KeyCode::Char('m'));
+    tree.go_to(soups);
+    press(&mut tree, KeyCode::Enter);
+    assert_eq!(names(&doc), "Soups(Tomato(Seeds ))Pumpkin - ");
+    assert_eq!(tree.selected_id(), Some(pumpkin));
+
+    // Not into itself, and it can still go elsewhere then
+    tree.go_to(soups);
+    press(&mut tree, KeyCode::Char('m'));
+    tree.go_to(tomato);
+    press(&mut tree, KeyCode::Char('i'));
+    assert!(tree.message().unwrap().1 && tree.moving == Some(soups));
+    while tree.step_back() {}
+    assert!(tree.moving.is_none());
+
+    tree.go_to(soups);
+    press(&mut tree, KeyCode::Char('x'));
+    assert_eq!(names(&doc), "Pumpkin - ");
+    let message = tree.message().unwrap().0;
+    assert_eq!(message, "Removed Soups and 2 nodes in it. u brings it back");
+    press(&mut tree, KeyCode::Char('u'));
+    assert_eq!(names(&doc), "Soups(Tomato(Seeds ))Pumpkin - ");
+    tree.go(isize::MIN);
+    for key in ['x', 'm'] {
+        press(&mut tree, KeyCode::Char(key));
+    }
+    assert!(tree.moving.is_none() && names(&doc).starts_with("Soups"));
+}
+
+/// The type and the value of an attribute
+fn value(doc: &DocHandle, id: NodeId, name: &str) -> Option<String> {
+    let view = doc.view();
+    let key = view.nodes().attribute_names.get_index(name)?;
+    let value = view.get(id)?.get_attribute(key)?;
+    Some(format!("{} {value}", attribute_type(value)))
+}
+
+#[test]
+fn editing_values() {
+    let (doc, _, tomato) = soups();
+    let (mut tree, events) = show(&doc);
+    let mut terminal = terminal(100, 24);
+    tree.go_to(tomato);
+    press(&mut tree, KeyCode::Tab);
+    assert_eq!(tree.field, Some(Field::Type));
+    press(&mut tree, KeyCode::Char('a'));
+    type_text(&mut tree, "minutes:u8=40");
+    assert_eq!(value(&doc, tomato, "minutes"), Some("U8 40".into()));
+    assert_eq!(tree.field, Some(Field::Attribute("minutes".into())));
+    // What doesn't fit stays there to be corrected
+    press(&mut tree, KeyCode::Enter);
+    type_text(&mut tree, "0");
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("“400” is not a whole number from 0 to 255"),
+        "{text}"
+    );
+    press(&mut tree, KeyCode::Backspace);
+    // Somebody else was faster
+    doc.transact(|tx| tx.set_attribute(tomato, "minutes", 50u8))
+        .unwrap();
+    press(&mut tree, KeyCode::Backspace);
+    type_text(&mut tree, "5");
+    let text = draw(&mut tree, &mut terminal);
+    assert!(text.contains("Somebody has changed this to “50”"), "{text}");
+    press(&mut tree, KeyCode::Enter);
+    assert_eq!(value(&doc, tomato, "minutes"), Some("U8 45".into()));
+
+    // The type of the others is used
+    tree.set_in_details(false);
+    tree.go(1);
+    let other = tree.selected_id().unwrap();
+    press(&mut tree, KeyCode::Tab);
+    press(&mut tree, KeyCode::Char('a'));
+    type_text(&mut tree, "minutes=5");
+    assert_eq!(value(&doc, other, "minutes"), Some("U8 5".into()));
+    press(&mut tree, KeyCode::Char('x'));
+    assert_eq!(value(&doc, other, "minutes"), None);
+
+    tree.set_in_details(false);
+    tree.go_to(tomato);
+    press(&mut tree, KeyCode::Tab);
+    tree.field = Some(Field::Attribute("vegan".into()));
+    press(&mut tree, KeyCode::Enter);
+    assert_eq!(value(&doc, tomato, "vegan"), Some("Bool false".into()));
+    tree.field = Some(Field::Attribute("text".into()));
+    press(&mut tree, KeyCode::Enter);
+    // The end of a line in the clipboard is not the key for it, and other keys do nothing either
+    tree.paste("\nq\n");
+    let save = KeyModifiers::CONTROL;
+    assert_eq!(
+        press_with(&mut tree, KeyCode::Char('e'), save),
+        Wish::Program("First\nsecond\x1b[31m\nq\n".into())
+    );
+    tree.set_text(Ok("other".into()));
+    press_with(&mut tree, KeyCode::Char('s'), save);
+    assert_eq!(value(&doc, tomato, "text"), Some("String other".into()));
+
+    // Files are read by another thread
+    press(&mut tree, KeyCode::Char('a'));
+    type_text(&mut tree, "photo:image=/no such file");
+    let next = || events.recv_timeout(Duration::from_secs(10)).unwrap();
+    while !matches!(next(), Event::Failed(text) if text.starts_with("/no such file")) {}
+    let file = std::env::temp_dir().join(format!("binc-value-{}", std::process::id()));
+    std::fs::write(&file, "contents").unwrap();
+    press(&mut tree, KeyCode::Char('a'));
+    type_text(&mut tree, &format!("data:binary={}", file.display()));
+    let end = Instant::now() + Duration::from_secs(10);
+    while value(&doc, tomato, "data").is_none() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::remove_file(file).unwrap();
+
+    // The node is gone, but not what somebody was typing
+    tree.set_in_details(false);
+    press(&mut tree, KeyCode::Char('e'));
+    doc.transact(|tx| tx.remove_node(tomato)).unwrap();
+    type_text(&mut tree, " soup");
+    let text = draw(&mut tree, &mut terminal);
+    assert!(
+        text.contains("Tomato soup") && text.contains("doesn't exist"),
+        "{text}"
+    );
+}
+
+#[test]
+fn writing_comments() {
+    let (doc, _, tomato) = soups();
+    let (mut tree, _events) = show(&doc);
+    let mut terminal = terminal(110, 26);
+    let send = |tree: &mut Tree, text: &str| {
+        tree.paste(text);
+        press_with(tree, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    };
+    tree.go_to(tomato);
+    press(&mut tree, KeyCode::Char('c'));
+    send(&mut tree, "More salt");
+    let bob = doc.transact(|tx| {
+        let first = tx.nodes().discussions(tomato)[0].1.id;
+        tx.add_comment(tomato, Some(first), 5, "bob", "No")
+    });
+    let bob = bob.unwrap();
+    tree.update();
+    let text = draw(&mut tree, &mut terminal);
+    assert!(text.contains("More salt") && text.contains("bob"), "{text}");
+
+    press(&mut tree, KeyCode::Tab);
+    tree.go(isize::MAX);
+    assert_eq!(tree.field, Some(Field::Comment(bob)));
+    // Not those of others
+    press(&mut tree, KeyCode::Char('e'));
+    press(&mut tree, KeyCode::Char('x'));
+    assert!(tree.editor.is_none());
+    assert_eq!(doc.view().nodes().comment(bob).unwrap().text, "No");
+    press(&mut tree, KeyCode::Enter);
+    send(&mut tree, "Yes!");
+    let own = tree.field.clone();
+    let Some(Field::Comment(id)) = own else {
+        panic!("{own:?}")
+    };
+    assert_eq!(doc.view().nodes().comment(id).unwrap().parent, Some(bob));
+    press(&mut tree, KeyCode::Char('e'));
+    send(&mut tree, " Please");
+    let comment = doc.view().nodes().comment(id).unwrap().clone();
+    assert_eq!(
+        (comment.text.as_str(), comment.author.as_str()),
+        ("Yes! Please", "me")
+    );
+    tree.go(isize::MIN);
+    while !matches!(tree.field, Some(Field::Comment(_))) {
+        tree.go(1);
+    }
+    press(&mut tree, KeyCode::Char('v'));
+    let is_resolved = |doc: &DocHandle| doc.view().nodes().discussions(tomato)[0].1.is_resolved;
+    assert!(is_resolved(&doc));
+    press(&mut tree, KeyCode::Char('v'));
+    assert!(!is_resolved(&doc));
+    tree.field = Some(Field::Comment(id));
+    press(&mut tree, KeyCode::Char('x'));
+    assert!(!draw(&mut tree, &mut terminal).contains("Please"));
+    // A click selects what is there
+    let position = Position::new(tree.details_area.x + 1, tree.details_area.y + 1);
+    tree.click(position);
+    assert_eq!(tree.field, Some(Field::Type));
 }

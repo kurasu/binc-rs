@@ -273,26 +273,35 @@ fn log_in(logins: &Logins, address: &str, device: bool, yes: bool) -> Result<()>
     Ok(())
 }
 
+/// Give a new document an id, by which it can be found when it is moved
+fn set_new_id(doc: &DocHandle) -> std::result::Result<(), binc_repo::Error> {
+    let id = Document::default().get_or_assign_id()?.to_string();
+    doc.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, &id))
+}
+
 fn run() -> Result<()> {
     let logins = Logins::new();
-    let repo = Repo::new().with_tokens(Arc::new(logins.clone()));
-    if let Ok(token) = std::env::var("BINC_TOKEN") {
-        repo.set_token(&token);
-    }
+    let new_repo = || {
+        let repo = Repo::new().with_tokens(Arc::new(logins.clone()));
+        if let Ok(token) = std::env::var("BINC_TOKEN") {
+            repo.set_token(&token);
+        }
+        repo
+    };
     let cli = Cli::parse();
     let Some(command) = cli.command else {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             Cli::command().print_help()?;
             return Err("The full-screen program needs a terminal".into());
         }
-        return tui::run(repo, &logins, cli.place.as_deref());
+        return tui::run(new_repo, &logins, cli.place.as_deref());
     };
+    let repo = new_repo();
     match command {
         Commands::List { path } => list(&repo, &path)?,
         Commands::Create { document } => {
             let doc = repo.create();
-            let id = Document::default().get_or_assign_id()?.to_string();
-            doc.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, &id))?;
+            set_new_id(&doc)?;
             store(&doc, &document)?;
         }
         Commands::Copy { from, to } => store(&open(&repo, &from)?, &to)?,

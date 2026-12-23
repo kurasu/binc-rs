@@ -4,6 +4,7 @@
 //! The texts are those of the document, so a program for the terminal has to make them safe before it prints them.
 
 pub mod changes;
+pub mod input;
 pub mod search;
 pub mod tree;
 pub mod values;

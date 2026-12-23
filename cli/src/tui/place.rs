@@ -239,10 +239,30 @@ impl Place {
     }
 }
 
+/// A folder for copies of documents on servers, which only this user can read. `None` if there can't be one.
+pub fn storage() -> Option<PathBuf> {
+    let folder = dirs::data_local_dir()?.join("binc").join("documents");
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&folder).ok()?;
+    Some(folder)
+}
+
 /// What a person needs to get anywhere
 #[derive(Clone)]
 pub struct Sources {
+    /// For lists and previews
     pub repo: Repo,
+    /// For the documents that somebody opens. Those on servers are stored on this computer, so that nothing gets lost
+    /// without a connection.
+    pub documents: Repo,
+    /// Whether that is possible
+    pub is_stored: bool,
     pub logins: Logins,
     pub recent: Recent,
 }
@@ -319,6 +339,8 @@ mod tests {
         let place = Place::parse(folder.to_str().unwrap()).unwrap();
         let sources = Sources {
             repo: Repo::new(),
+            documents: Repo::new(),
+            is_stored: false,
             logins: Logins::in_folder(folder.join("logins")),
             recent: Recent::default(),
         };

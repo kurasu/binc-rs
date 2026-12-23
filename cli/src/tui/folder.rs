@@ -155,6 +155,12 @@ impl Folder {
         self.selected = same.unwrap_or(self.selected).min(last);
     }
 
+    /// Select something by its name, now or when the list is here
+    pub fn select_name(&mut self, name: &str) {
+        self.find(|item| item.name == name);
+        self.wanted = Some(name.to_string());
+    }
+
     /// Only show what has these words in its name
     pub fn set_filter(&mut self, filter: Query) {
         let same = self.selected_item().cloned();

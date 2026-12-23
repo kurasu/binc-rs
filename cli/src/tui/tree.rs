@@ -1,22 +1,30 @@
 //! A document as a tree, with the details of the selected node. Changes by others appear at once, and glow for a moment.
 
 use super::Event;
+use super::edit::Editor;
 use super::picture::Picture;
-use super::style::{self, accent, dim, panel, scroll, short};
+use super::style::{self, accent, dim, panel, scroll, short, wrap};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::{DocHandle, Location, LoginInfo, Presence, ServerStatus, View};
 use binc_view::search::{self, Query};
 use binc_view::tree::{Row, ancestors, title, visible_rows};
-use binc_view::values::{Table, is_picture, table};
+use details::{Details, Field, details};
+use editing::Question;
 use ratatui::layout::Size;
 use ratatui::prelude::*;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui_image::picker::Picker;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+
+mod details;
+mod editing;
+
+pub use editing::{Exit, Wish};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 /// A small document is shown completely at first
@@ -25,10 +33,6 @@ const SMALL: usize = 200;
 const NAME: usize = 300;
 /// Where the name is in the spans of a row
 const NAME_SPAN: usize = 2;
-/// How much of a long text is shown in the details
-const TEXT: usize = 4000;
-/// How many comments are shown on a node
-const COMMENTS: usize = 200;
 
 /// What a node is called: its name, or the first text in it, or its id
 fn name(node: &Node) -> String {
@@ -93,169 +97,6 @@ pub fn outline(view: &View, title: &str) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Break a text into lines that are not wider than this, between words if possible
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![];
-    let mut line = String::new();
-    let mut line_width = 0;
-    for c in text.chars() {
-        let char_width = Span::raw(c.to_string()).width();
-        if line_width + char_width > width && !line.is_empty() {
-            let rest = match line.rfind(' ') {
-                Some(space) if c != ' ' => line.split_off(space + 1),
-                _ => String::new(),
-            };
-            line_width = Span::raw(rest.as_str()).width();
-            lines.push(std::mem::replace(&mut line, rest));
-            // The space between two words is where the line ends
-            if c == ' ' {
-                continue;
-            }
-        }
-        line.push(c);
-        line_width += char_width;
-    }
-    lines.push(line);
-    lines
-}
-
-/// The start of an array, with the columns below each other
-fn table_text(array: &Table) -> String {
-    let [more_rows, more_columns] = array.more;
-    let count = array.rows.first().map_or(0, Vec::len);
-    let widths: Vec<usize> = (0..count)
-        .map(|i| array.rows.iter().map(|row| row[i].len()).max())
-        .map(Option::unwrap_or_default)
-        .collect();
-    let mut lines = vec![];
-    for row in &array.rows {
-        let cells = row.iter().zip(&widths).map(|(c, w)| format!("{c:>w$}"));
-        let mut line = cells.collect::<Vec<_>>().join("  ");
-        if more_columns {
-            line += "  …";
-        }
-        lines.push(line);
-    }
-    if more_rows {
-        lines.push("…".to_string());
-    }
-    lines.join("\n")
-}
-
-/// The name and the kind, the attributes, and the first image, or array that looks like one
-fn details(view: &View, node: &Node, width: usize) -> (Vec<Line<'static>>, Option<AttributeValue>) {
-    let mut lines: Vec<Line> = vec![];
-    let mut values = vec![("id".to_string(), node.id.to_string())];
-    if node.type_id.is_some() {
-        values.push((
-            "type".to_string(),
-            short(&view.type_name(node.type_id), NAME),
-        ));
-    }
-    if !node.children.is_empty() {
-        values.push(("children".to_string(), node.children.len().to_string()));
-    }
-    if !node.tags.is_empty() {
-        let tags = node.tags.iter().map(|t| short(&view.tag_name(*t), 40));
-        values.push(("tags".to_string(), tags.collect::<Vec<_>>().join(", ")));
-    }
-    let own = values.len();
-    let mut image = None;
-    for attribute in node.attributes.iter() {
-        let text = match &attribute.value {
-            AttributeValue::String(text) => short_lines(text),
-            AttributeValue::Bool(true) => "✔ true".to_string(),
-            AttributeValue::Bool(false) => "✘ false".to_string(),
-            value => {
-                let text = short(&value.to_string(), TEXT);
-                if is_picture(value) {
-                    image.get_or_insert_with(|| value.clone());
-                    text
-                } else if let AttributeValue::Array(array) = value {
-                    format!("{text}\n{}", table_text(&table(array)))
-                } else {
-                    text
-                }
-            }
-        };
-        values.push((short(&view.attribute_name(attribute.key), 40), text));
-    }
-    let keys = values.iter().map(|(key, _)| key.chars().count());
-    let column = keys.max().unwrap_or(0).min(16) + 2;
-    for (i, (key, text)) in values.into_iter().enumerate() {
-        let style = if i < own { dim() } else { accent() };
-        if text.contains('\n') || text.chars().count() + column > width {
-            lines.push(Span::styled(key, style).into());
-            for line in text
-                .split('\n')
-                .flat_map(|line| wrap(line, width.saturating_sub(2)))
-            {
-                lines.push(format!("  {line}").into());
-            }
-        } else {
-            let key = Span::styled(format!("{key:<column$}"), style);
-            lines.push(vec![key, Span::raw(text)].into());
-        }
-    }
-    comment_lines(view, node.id, width, &mut lines);
-    (lines, image)
-}
-
-/// The comments on a node, with the answers below them
-fn comment_lines(view: &View, node: NodeId, width: usize, lines: &mut Vec<Line<'static>>) {
-    let comments = view.nodes().discussions(node);
-    if comments.is_empty() {
-        return;
-    }
-    lines.push(Line::default());
-    lines.push(Line::styled("comments", dim()));
-    for (depth, comment) in comments.into_iter().take(COMMENTS) {
-        // Deeper ones would have no space
-        let indent = " ".repeat(2 + 2 * depth.min(4));
-        if comment.is_removed {
-            lines.push(Line::styled(
-                format!("{indent}This comment was removed"),
-                dim(),
-            ));
-            continue;
-        }
-        let author = match comment.author.as_str() {
-            "" => "Someone".to_string(),
-            name => short(name, 30),
-        };
-        let mut about = String::new();
-        if comment.time > 0 {
-            let time = Duration::from_millis(comment.time);
-            let time = SystemTime::UNIX_EPOCH.checked_add(time);
-            about += &time.map_or(String::new(), |t| format!("  {}", style::age(t)));
-        }
-        if comment.edited > 0 {
-            about += "  edited";
-        }
-        if comment.is_resolved {
-            about += "  resolved";
-        }
-        let author = Span::styled(format!("{indent}{author}"), accent());
-        lines.push(vec![author, Span::styled(about, dim())].into());
-        let text = short_lines(&comment.text);
-        let space = width.saturating_sub(indent.len());
-        for line in text.split('\n').flat_map(|line| wrap(line, space)) {
-            lines.push(format!("{indent}{line}").into());
-        }
-    }
-}
-
-/// A text that can have many lines, but not too much of it
-fn short_lines(text: &str) -> String {
-    let lines = text.split('\n').take(TEXT).map(|line| short(line, TEXT));
-    let mut length = 0;
-    let lines = lines.take_while(|line| {
-        length += line.len();
-        length < 2 * TEXT
-    });
-    lines.collect::<Vec<_>>().join("\n")
-}
-
 pub struct Tree {
     doc: DocHandle,
     events: Receiver<binc_repo::Event>,
@@ -278,10 +119,29 @@ pub struct Tree {
     people: Vec<Presence>,
     /// The node that the others know as selected
     told: Option<NodeId>,
+    /// A problem, which stays until somebody has seen it
     message: Option<String>,
-    /// Instead of the tree, if there is only space for one of them
-    show_details: bool,
+    /// What was done, until the next key
+    info: Option<String>,
+    /// The keys are for the details, which are shown instead of the tree if there is only space for one of them
+    in_details: bool,
+    /// The selected part of the details
+    field: Option<Field>,
+    /// The details have to scroll to it
+    show_field: bool,
     details_top: u16,
+    /// Where the lines of the details are, for the mouse, and which parts they belong to
+    details_area: Rect,
+    field_lines: Vec<(Field, Range<usize>)>,
+    editor: Option<Editor>,
+    question: Option<Question>,
+    /// The node that was picked up, until somebody puts it down
+    moving: Option<NodeId>,
+    /// Where to go once the document is saved
+    exit: Option<Exit>,
+    is_saving: bool,
+    /// Whether changes that the server doesn't have are stored on this computer
+    pub is_stored: bool,
     picture: Option<Picture>,
     opened: Instant,
     query: Query,
@@ -315,8 +175,19 @@ impl Tree {
             glowing: HashMap::new(),
             people: vec![],
             told: None,
-            show_details: false,
+            info: None,
+            in_details: false,
+            field: None,
+            show_field: false,
             details_top: 0,
+            details_area: Rect::ZERO,
+            field_lines: vec![],
+            editor: None,
+            question: None,
+            moving: None,
+            exit: None,
+            is_saving: false,
+            is_stored: false,
             picture: None,
             opened: Instant::now(),
             query: Query::default(),
@@ -325,6 +196,8 @@ impl Tree {
             before_search: None,
         };
         tree.refresh();
+        // It can be from an earlier run
+        tree.ask_about_unclear();
         tree
     }
 
@@ -338,6 +211,7 @@ impl Tree {
                 binc_repo::Event::Rejected { reason } => {
                     self.message = Some(format!("The server didn't accept a change: {reason}"));
                 }
+                binc_repo::Event::Unclear => self.ask_about_unclear(),
                 _ => {}
             }
         }
@@ -384,13 +258,68 @@ impl Tree {
                 self.expanded.extend(view.nodes().nodes().map(|n| n.id));
             }
         }
+        self.use_confirmed_ids(&view);
         let selected = self.selected_id();
         let rows = visible_rows(&view, |row| self.expanded.contains(&row.id), usize::MAX);
         let old_rows = std::mem::replace(&mut self.rows, rows);
         // Without the node, the selection stays where it is
         let same = selected.and_then(|id| self.rows.iter().position(|r| r.id == id));
         self.selected = same.unwrap_or(self.selected).min(self.rows.len() - 1);
+        drop(view);
+        if self.in_details {
+            self.keep_field();
+        }
         old_rows
+    }
+
+    /// New nodes get other ids once the server has confirmed them
+    fn use_confirmed_ids(&mut self, view: &View) {
+        let changed = |id: &NodeId| view.resolve(*id) != *id;
+        for row in self.rows.iter_mut().filter(|row| changed(&row.id)) {
+            let old = row.id;
+            row.id = view.resolve(old);
+            if self.expanded.remove(&old) {
+                self.expanded.insert(row.id);
+            }
+            if self.drawn.remove(&old).is_some() {
+                // Without a name, the id is shown, but nobody has changed anything
+                let is_expanded = self.expanded.contains(&row.id);
+                let width = self.area.width.into();
+                let spans = row_spans(view, *row, &self.title, is_expanded, width);
+                let text = spans.iter().map(|s| s.content.as_ref()).collect();
+                self.drawn.insert(row.id, text);
+            }
+            if let Some(since) = self.glowing.remove(&old) {
+                self.glowing.insert(row.id, since);
+            }
+        }
+        let resolve = |id: &mut NodeId| *id = view.resolve(*id);
+        self.moving.iter_mut().for_each(resolve);
+        self.found.iter_mut().for_each(resolve);
+        if self.is_found.iter().any(changed) {
+            self.is_found = self.found.iter().copied().collect();
+        }
+        if let Some((selected, expanded)) = &mut self.before_search {
+            selected.iter_mut().for_each(resolve);
+            if expanded.iter().any(changed) {
+                *expanded = expanded.iter().map(|id| view.resolve(*id)).collect();
+            }
+        }
+        if let Some(Field::Comment(id)) = &mut self.field {
+            *id = view.nodes().resolve_comment(*id);
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.target.resolve(view);
+        }
+    }
+
+    /// What is on the screen now doesn't glow, because it was done here
+    fn remember_rows(&mut self) {
+        let view = self.doc.view();
+        let height = self.area.height.into();
+        let rows = self.rows.iter().skip(self.top).take(height);
+        let rows = rows.map(|row| (row.id, self.text(&view, *row)));
+        self.drawn = rows.collect();
     }
 
     fn selected_id(&self) -> Option<NodeId> {
@@ -410,6 +339,7 @@ impl Tree {
 
     /// Somebody begins to type what to search for
     pub fn start_search(&mut self) {
+        self.set_in_details(false);
         self.before_search = Some((self.selected_id(), self.expanded.clone()));
     }
 
@@ -489,23 +419,19 @@ impl Tree {
     fn select(&mut self, index: usize) {
         self.selected = index.min(self.rows.len() - 1);
         self.details_top = 0;
+        self.keep_field();
     }
 
-    /// Move the selection by a number of rows
+    /// Move the selection by a number of rows, or in the details
     pub fn go(&mut self, distance: isize) {
+        if self.in_details {
+            return self.go_in_details(distance);
+        }
         self.select(self.selected.saturating_add_signed(distance));
     }
 
     pub fn page(&self) -> isize {
         isize::from(self.area.height.max(2) as i16) - 1
-    }
-
-    pub fn go_to_start(&mut self) {
-        self.select(0);
-    }
-
-    pub fn go_to_end(&mut self) {
-        self.select(usize::MAX);
     }
 
     fn has_children(&self, id: NodeId) -> bool {
@@ -562,19 +488,23 @@ impl Tree {
         self.refresh();
     }
 
-    pub fn toggle_details(&mut self) {
-        self.show_details = !self.show_details;
-    }
-
     pub fn scroll_details(&mut self, distance: i16) {
         self.details_top = self.details_top.saturating_add_signed(distance);
     }
 
     /// A click on the row that is selected already shows or hides its children
     pub fn click(&mut self, position: Position) {
+        self.info = None;
+        if self.details_area.contains(position) {
+            let line = usize::from(self.details_top + position.y - self.details_area.y);
+            let field = self.field_lines.iter().find(|(_, l)| l.contains(&line));
+            self.field = field.map(|(field, _)| field.clone());
+            return self.set_in_details(true);
+        }
         if !self.area.contains(position) {
             return;
         }
+        self.set_in_details(false);
         let index = self.top + usize::from(position.y - self.area.y);
         if index == self.selected {
             self.toggle();
@@ -587,20 +517,68 @@ impl Tree {
         self.picture = Some(picture);
     }
 
-    /// Something that the user should know, for the line at the bottom
-    pub fn message(&self) -> Option<String> {
+    /// Something that the user should know, for the line at the bottom, and whether it is a problem
+    pub fn message(&self) -> Option<(String, bool)> {
+        if let Some(info) = &self.info {
+            return Some((info.clone(), false));
+        }
         let status = match self.doc.location() {
             Location::Server { status, .. } => status,
             _ => ServerStatus::Live,
         };
-        match status {
-            ServerStatus::Offline(reason) => Some(format!("{reason}. Trying again")),
+        let problem = match status {
+            // One can work on without a connection, and the title says that there is none
+            ServerStatus::Offline(reason) if !self.is_received => {
+                Some(format!("{reason}. Trying again"))
+            }
             ServerStatus::Failed(reason) => Some(reason),
             ServerStatus::LoginNeeded(_) => {
                 Some("The server wants you to log in. Press L for that".to_string())
             }
+            // Nothing is sent before that
+            _ if self.message.is_none() && self.doc.unclear() > 0 => {
+                Some("Some changes wait for your decision. Press ! for that".to_string())
+            }
             _ => self.message.clone(),
-        }
+        };
+        problem.map(|text| (text, true))
+    }
+
+    /// The most important keys, and what they do now
+    pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        let mut keys = if self.moving.is_some() {
+            vec![
+                ("↵", "put it below"),
+                ("i", "put it inside"),
+                ("Esc", "leave it there"),
+            ]
+        } else if self.in_details {
+            let mut keys = match &self.field {
+                Some(Field::Comment(_)) => vec![("↵", "answer"), ("e", "edit"), ("v", "resolve")],
+                Some(_) => vec![("↵", "edit")],
+                None => vec![],
+            };
+            if self.field.is_some() {
+                keys.push(("x", "remove"));
+            }
+            keys.extend([("a", "add"), ("c", "comment"), ("Esc", "to the tree")]);
+            keys
+        } else if self.found().is_some() {
+            vec![("n", "next"), ("N", "previous"), ("Esc", "end search")]
+        } else {
+            vec![
+                ("a", "add"),
+                ("e", "rename"),
+                ("Tab", "values"),
+                ("m", "move"),
+                ("x", "remove"),
+                ("c", "comment"),
+                ("u", "undo"),
+                ("/", "search"),
+            ]
+        };
+        keys.extend([("?", "help"), ("q", "quit")]);
+        keys
     }
 
     /// When to draw again, although nothing happens
@@ -617,10 +595,16 @@ impl Tree {
             status, pending, ..
         } = self.doc.location()
         else {
-            return None;
+            let status = match (self.is_saving, self.doc.has_unsaved_changes()) {
+                (true, _) => "saving",
+                (false, true) => "● not saved",
+                (false, false) => return None,
+            };
+            return Some((status.to_string(), Color::Yellow, false));
         };
         let waiting = match pending {
             0 => String::new(),
+            1 => ", 1 change waits".to_string(),
             n => format!(", {n} changes wait"),
         };
         Some(match status {
@@ -669,17 +653,34 @@ impl Tree {
         self.tell_others();
         self.glowing
             .retain(|_, since| since.elapsed() < style::GLOW);
-        let [left, right] = match (style::two_panels(area), self.show_details) {
+        // What is selected stays visible above the editor
+        let editor = self.editor.as_ref().map_or(0, |e| e.height(area));
+        let above = Rect {
+            height: match area.height - editor {
+                0..5 => area.height,
+                height => height,
+            },
+            ..area
+        };
+        let [left, right] = match (style::two_panels(above), self.in_details) {
             (Some(panels), _) => panels,
-            (None, false) => [area, Rect::ZERO],
-            (None, true) => [Rect::ZERO, area],
+            (None, false) => [above, Rect::ZERO],
+            (None, true) => [Rect::ZERO, above],
         };
         let view = self.doc.view();
+        self.area = Rect::ZERO;
+        self.details_area = Rect::ZERO;
         if !left.is_empty() {
             self.draw_rows(frame, left, &view);
         }
         if !right.is_empty() {
             self.draw_details(frame, right, &view, picker);
+        }
+        if let Some(editor) = &self.editor {
+            editor.draw(frame, area);
+        }
+        if let Some(question) = self.question {
+            draw_question(frame, area, question);
         }
     }
 
@@ -710,6 +711,9 @@ impl Tree {
             {
                 name.style = Color::Yellow.into();
             }
+            if self.moving == Some(row.id) {
+                spans.push(Span::styled("  ◂ moving", Color::Yellow));
+            }
             for person in self.people.iter().filter(|p| p.nodes.contains(&row.id)) {
                 let name = format!("  ◆ {}", style::person_name(person));
                 spans.push(Span::styled(name, style::person_color(person)));
@@ -720,7 +724,12 @@ impl Tree {
                 buffer.set_style(line, style::glow(since.elapsed()));
             }
             if index == self.selected {
-                buffer.set_style(line, style::selected());
+                // The other panel has the selection for the keys
+                let style = match self.in_details {
+                    true => Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                    false => style::selected(),
+                };
+                buffer.set_style(line, style);
             }
         }
     }
@@ -739,13 +748,28 @@ impl Tree {
         let block = panel(&title);
         let inner = block.inner(area).inner(Margin::new(1, 0));
 
-        let (lines, image) = details(view, node, inner.width.into());
+        let Details {
+            lines,
+            fields,
+            image,
+        } = details(view, node, inner.width.into());
         let count = lines.len().min(u16::MAX.into()) as u16;
         // A picture gets what is left, but at least a third
         let text_height = match image {
             Some(_) => count.min(inner.height - (inner.height / 3).max(8).min(inner.height / 2)),
             None => inner.height,
         };
+        let selected = fields.iter().find(|(f, _)| Some(f) == self.field.as_ref());
+        let limit = |line: usize| line.min(count.into()) as u16;
+        let selected = selected.map(|(_, lines)| limit(lines.start)..limit(lines.end));
+        if let Some(lines) = selected
+            .clone()
+            .filter(|_| std::mem::take(&mut self.show_field))
+        {
+            // The start is more important if it is longer than the panel
+            let lowest = lines.end.saturating_sub(text_height);
+            self.details_top = self.details_top.max(lowest).min(lines.start);
+        }
         self.details_top = self.details_top.min(count.saturating_sub(text_height));
         let hidden = count.saturating_sub(text_height) - self.details_top;
         let block = match hidden {
@@ -755,11 +779,24 @@ impl Tree {
                 block.title_bottom(text.right_aligned())
             }
         };
+        let block = match self.in_details {
+            true => block.border_style(accent()),
+            false => block,
+        };
         frame.render_widget(block, area);
         let [text_area, below] =
             Layout::vertical([Constraint::Length(text_height), Constraint::Fill(1)]).areas(inner);
         let text = Paragraph::new(lines).scroll((self.details_top, 0));
         frame.render_widget(text, text_area);
+        for line in selected.into_iter().flatten() {
+            let row = line.checked_sub(self.details_top);
+            if let Some(row) = row.filter(|row| *row < text_area.height) {
+                let row = Rect::new(text_area.x, text_area.y + row, text_area.width, 1);
+                frame.buffer_mut().set_style(row, style::selected());
+            }
+        }
+        self.details_area = text_area;
+        self.field_lines = fields;
 
         let below = below.inner(Margin::new(0, 1));
         if let Some(image) = image.filter(|_| !below.is_empty()) {
@@ -801,6 +838,57 @@ impl Tree {
             None => frame.render_widget(style::spinner(self.opened.elapsed()), line),
         }
     }
+}
+
+fn draw_question(frame: &mut Frame, area: Rect, question: Question) {
+    let (title, text, keys) = match question {
+        Question::Leave { can_save: true, .. } => (
+            "Not saved",
+            "There are changes that are not in the file.".to_string(),
+            vec![("s", "save"), ("d", "discard them"), ("Esc", "stay")],
+        ),
+        Question::Leave {
+            can_save: false, ..
+        } => (
+            "No connection",
+            "The server doesn't have all changes yet, and they can't be stored on this computer. They get lost if you \
+             leave now."
+                .to_string(),
+            vec![("d", "discard them"), ("Esc", "stay")],
+        ),
+        Question::Unclear(count) => {
+            let what = match count {
+                1 => "a change was".to_string(),
+                _ => format!("{count} changes were"),
+            };
+            let text = format!(
+                "The connection was lost while {what} sent, and the server has removed old history since then. So it \
+                 is not known whether it has what you did. If something is in the document twice now, discard yours."
+            );
+            let keys = vec![
+                ("s", "send again"),
+                ("d", "discard them"),
+                ("Esc", "decide later"),
+            ];
+            ("Changes by you", text, keys)
+        }
+    };
+    let mut spans = vec![];
+    for (key, text) in keys {
+        spans.push(Span::styled(format!("{key} "), accent()));
+        spans.push(Span::styled(format!("{text}   "), dim()));
+    }
+    let width = area.width.min(66);
+    let text = wrap(&text, width.saturating_sub(4).max(1).into());
+    let mut lines: Vec<Line> = text.into_iter().map(Line::from).collect();
+    lines.extend([Line::default(), spans.into()]);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let area = area.centered(Constraint::Length(width), Constraint::Length(height));
+    let block = panel(title);
+    frame.render_widget(Clear, area);
+    frame.render_widget(&block, area);
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ pub fn value(value: &AttributeValue, contents: Contents) -> Result<Value, String
         AttributeValue::String(s) => ("string", s.as_str().into()),
         AttributeValue::Bool(b) => ("bool", (*b).into()),
         AttributeValue::Uuid(u) => ("uuid", u.to_string().into()),
+        AttributeValue::Time(t) => ("time", t.to_string().into()),
         AttributeValue::U8(n) => ("u8", (*n).into()),
         AttributeValue::U16(n) => ("u16", (*n).into()),
         AttributeValue::U24(n) => ("u24", n.to_u32().into()),
@@ -382,6 +383,7 @@ pub fn difference(
 mod tests {
     use super::*;
     use binc::attributes::attribute_type;
+    use binc::time::{Time, TimeKind};
 
     fn is_same(value: AttributeValue) {
         let json = self::value(&value, Contents::All).unwrap();
@@ -398,6 +400,10 @@ mod tests {
             "\"40\"".into(),
             true.into(),
             uuid::Uuid::from_u128(5).into(),
+            Time::moment(-1).unwrap().into(),
+            Time::clock(1, "Europe/Berlin").unwrap().into(),
+            Time::length_in_days(-3).into(),
+            Time::new(TimeKind::Unknown(99), 5, "\"]").unwrap().into(),
             u8::MAX.into(),
             u16::MAX.into(),
             u32::MAX.into(),
@@ -453,6 +459,8 @@ mod tests {
             (json!("40"), None, "String", "40"),
             (json!("\"40\""), None, "String", "\"40\""),
             (json!(1.5), None, "F64", "1.5"),
+            (json!("2027-03-20"), Some("time"), "Time", "2027-03-20"),
+            (json!("2027-03-20"), None, "String", "2027-03-20"),
             (json!(u64::MAX), None, "U64", "18446744073709551615"),
             (json!({"type": "u8", "value": 4}), Some("bool"), "U8", "4"),
             (json!({"type": "u24", "value": 4}), None, "U32", "4"),
@@ -466,6 +474,7 @@ mod tests {
             json!({"value": 1}),
             json!({"type": "u8"}),
             json!({"type": "u8", "value": 300}),
+            json!({"type": "time", "value": 300}),
             json!({"type": "u8", "value": [1]}),
             json!({"type": "binary", "size": 3}),
             json!({"type": "binary", "value": "?"}),

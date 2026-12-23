@@ -109,7 +109,7 @@ struct Fields {
     /// Add a tag. Can be used several times.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
-    /// Attributes, such as minutes=40, text="Fry it" or photo:image=~/a.jpg. Without a type, they get the one that the
+    /// Attributes, such as minutes=40, text="Fry it", due:time=2027-03-20 or photo:image=~/a.jpg. Without a type, they get the one that the
     /// attribute has elsewhere in the document, or the one that the value looks like.
     #[arg(value_name = "ATTRIBUTE=VALUE")]
     attributes: Vec<String>,
@@ -378,7 +378,7 @@ const EDIT_HELP: &str = r##"The input has one object after the other, or a list 
 
 A node is an id, or a text as in addresses. $leek is what was added before with that name in "as". Nodes are added and
 moved to the end, or "after" or "before" another node, or "first". A value can have its type, as in the output of cat:
-{"type": "u8", "value": 40}. If one edit is wrong, none is made."##;
+{"type": "u8", "value": 40}, or {"type": "time", "value": "2027-03-20"}. If one edit is wrong, none is made."##;
 
 const COMPLETIONS_HELP: &str = "\
 Put this in the file that the shell reads when it starts:

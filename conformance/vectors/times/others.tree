@@ -1,0 +1,8 @@
+node 0
+ set 1 time 0 1
+ set 2 time 7 -5 "A"
+ set 3 time 300 9223372036854775807
+ set 4 time 2 0 "Mars/Ä\x0a"
+ set 5 bool true
+ set 6 time 6 1
+ set 7 time 3 20897

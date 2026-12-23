@@ -4,6 +4,7 @@ use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
 use binc::operation::Operation;
+use binc::time::Time;
 use binc_repo::{LogEntry, View};
 
 /// What a difference did, which programs show as a colour
@@ -119,30 +120,12 @@ pub fn describe_operation(view: &View, operation: &Operation) -> String {
     }
 }
 
-/// Days since 1970 as year, month and day
-fn date(days: i64) -> (i64, i64, i64) {
-    // From "chrono-Compatible Low-Level Date Algorithms" by Howard Hinnant
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = (shifted_month + 2) % 12 + 1;
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-/// `None` if the time was not stored
+/// `None` if the time was not stored, or is after the year 9999
 pub fn format_time(milliseconds: u64) -> Option<String> {
-    let seconds = i64::try_from(milliseconds / 1000).ok().filter(|s| *s > 0)?;
-    let (year, month, day) = date(seconds / 86_400);
-    let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
-    Some(format!(
-        "{year}-{month:02}-{day:02} {hour:02}:{minute:02} UTC"
-    ))
+    let milliseconds = i64::try_from(milliseconds).ok().filter(|ms| *ms >= 1000)?;
+    // Such as 2027-01-11T17:00:00Z
+    let text = Time::moment(milliseconds)?.to_string();
+    Some(format!("{} {} UTC", &text[..10], &text[11..16]))
 }
 
 /// One line about a transaction or a snapshot
@@ -256,6 +239,7 @@ mod tests {
         ] {
             assert_eq!(format_time(milliseconds).as_deref(), expected);
         }
-        assert!(format_time(u64::MAX).is_some());
+        // Not in a year that anybody can mean, but in a file
+        assert_eq!(format_time(u64::MAX), None);
     }
 }

@@ -11,6 +11,7 @@ use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
+use binc::time::Time;
 
 /// Ids that are read from old files, but are not part of the format
 const ONLY_READ: [u64; 1] = [69];
@@ -202,6 +203,18 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
         ),
         (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
         (74, set(I24([0xff, 0xff, 0xfe])), "b5 05 01 02 ff ff fe"),
+        (
+            85,
+            set(Time::clock(1_799_690_400_000, "Europe/Berlin")
+                .unwrap()
+                .into()),
+            "aa 19 01 02 02 00 00 01 a3 05 e8 31 00 0d 45 75 72 6f 70 65 2f 42 65 72 6c 69 6e",
+        ),
+        (
+            85,
+            set(Time::day(2027, 3, 20).unwrap().into()),
+            "aa 0c 01 02 03 00 00 00 00 00 00 51 a1 00",
+        ),
         (160, empty, "5f 05 00 00 00 00 00"),
         (162, saved, "5d 04 00 00 00 00"),
         (

@@ -79,6 +79,13 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
                     let element = array.element().name();
                     format!("{element} {} {}", size.join("x"), data(&array.to_bytes()))
                 }
+                AttributeValue::Time(time) => {
+                    let zone = match time.zone() {
+                        "" => String::new(),
+                        zone => format!(" {}", quote(zone)),
+                    };
+                    format!("{} {}{zone}", time.kind().number(), time.value())
+                }
                 other => other.to_string(),
             };
             let kind = attribute_type(&attribute.value).to_lowercase();

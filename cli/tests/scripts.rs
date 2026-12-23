@@ -461,6 +461,38 @@ fn watching() {
 }
 
 #[test]
+fn times() {
+    let s = Script::new("times");
+    s.run(&["new", "a.binc"]).text();
+    let add = [
+        "add",
+        "a.binc",
+        "--name=A",
+        "due:time=2027-03-20",
+        "text=2027-03-20",
+    ];
+    assert_eq!(s.run(&add).code, 0);
+    let due = |s: &Script| s.run(&["cat", "a.binc#1", "due", "--json"]).json()[0].clone();
+    assert_eq!(
+        due(&s),
+        json!({"version": 1, "type": "time", "value": "2027-03-20"})
+    );
+    // It stays a time, also of another kind, and also in JSON
+    let edit =
+        r#"{"op": "set", "node": 1, "attributes": {"due": "2027-01-11 18:00[Europe/Berlin]"}}"#;
+    assert_eq!(run_edit(&s, "a.binc", edit).code, 0);
+    assert_eq!(
+        s.run(&["cat", "a.binc#1", "due"]).text(),
+        "2027-01-11T18:00:00[Europe/Berlin]\n"
+    );
+    for wrong in ["due=soon", "due=2027-02-29", "due=2027-01-11T18:00Z[UTC]"] {
+        assert_eq!(s.run(&["set", "a.binc#1", wrong]).code, 2, "{wrong}");
+    }
+    let text = s.run(&["cat", "a.binc#1", "text", "--json"]).json();
+    assert_eq!(text[0]["type"], "string");
+}
+
+#[test]
 fn export_and_import() {
     let s = Script::new("export");
     s.run(&["new", "a.binc"]).text();
@@ -471,6 +503,7 @@ fn export_and_import() {
             "f32": {"type": "f32", "value": 0.1}, "nan": {"type": "f64", "value": "NaN"},
             "id": {"type": "uuid", "value": "67e55044-10b1-426f-9247-bb680e5fe0c8"},
             "image": {"type": "image", "value": "R0lGODlh"},
+            "start": {"type": "time", "value": "2027-01-11T18:00:00[Europe/Berlin]"},
             "array": {"type": "array", "element": "u16", "shape": [2], "value": "AAEAAg=="}}},
         {"op": "add", "parent": "$a", "name": "\u{1b}[31m \u{9b}\u{202e} \"quoted\"\n"},
         {"op": "comment", "node": "$a", "text": "One"},

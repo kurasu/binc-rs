@@ -305,6 +305,7 @@ Known limits:
 
 - Integers with 64 bits are strings, and so are NaN and infinity. Binary data, images and arrays are Base64. `tree` and `cat` print only their sizes, and `export` and
   `cat DOCUMENT ATTRIBUTE` everything.
+- Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
 - Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.
 - `export` prints one node on each line, parents first, because a tree can be deeper than a JSON parser allows. `import` gives the nodes new ids. The root goes into the node
   where it is imported.

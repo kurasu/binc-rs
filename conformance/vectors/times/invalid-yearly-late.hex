@@ -1,0 +1,7 @@
+# A day in every year is one in 2000 (SP16)
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+aa 0c 00 01 03 00 00 00 00 00 00 00 01 00  # attribute 1: a day
+aa 0c 00 01 04 00 00 00 00 00 00 2c 3b 00  # the invalid one
+f9 03 00 01 78  # name node 0 "x"

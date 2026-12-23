@@ -1,0 +1,12 @@
+node 0
+ set 1 time 1 -62135596800000
+ set 2 time 1 253402300799999
+ set 3 time 2 -62135596800000 "UTC"
+ set 4 time 2 253402300799999
+ set 5 time 3 -719162
+ set 6 time 3 2932896
+ set 7 time 4 10957
+ set 8 time 4 11322
+ set 9 time 5 -9223372036854775808
+ set 10 time 6 9223372036854775807
+ set 11 time 1 -1

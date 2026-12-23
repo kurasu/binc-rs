@@ -487,6 +487,19 @@ fn editing_values() {
     press(&mut tree, KeyCode::Enter);
     assert_eq!(value(&doc, tomato, "minutes"), Some("U8 45".into()));
 
+    // A time is shown and typed as text, and stays one
+    press(&mut tree, KeyCode::Char('a'));
+    type_text(&mut tree, "due:time=2027-03-20");
+    press(&mut tree, KeyCode::Enter);
+    type_text(&mut tree, "0");
+    let text = draw(&mut tree, &mut terminal);
+    assert!(text.contains("“2027-03-200” is not a time"), "{text}");
+    assert!(text.contains("PT1H30M or P2D"), "{text}");
+    press(&mut tree, KeyCode::Backspace);
+    type_text(&mut tree, " 18:00[Europe/Berlin]");
+    let expected = "Time 2027-03-20T18:00:00[Europe/Berlin]";
+    assert_eq!(value(&doc, tomato, "due"), Some(expected.into()));
+
     // The type of the others is used
     tree.set_in_details(false);
     tree.go(1);

@@ -14,6 +14,7 @@ import math
 import sys
 import uuid
 from compression import zstd
+from datetime import date
 
 from blake3 import blake3
 
@@ -38,6 +39,16 @@ FLOATS = {78: ("f32", 4), 79: ("f64", 8)}
 ELEMENTS = {8: ("bool", 1), 77: ("f16", 2)} | {n: (i[0], i[1]) for n, i in INTEGERS.items()} | FLOATS
 LARGEST_ARRAY = (1 << 63) - 1  # SP10, in bytes
 BLOCK = 1 << 18  # The elements in a compressed block
+EPOCH = date(1970, 1, 1).toordinal()
+# Times (SP16): the numbers that are valid, for each kind. 5 and 6 are lengths, and others are from later versions.
+DAY = 86_400_000
+FIRST, LAST = date(1, 1, 1).toordinal() - EPOCH, date(9999, 12, 31).toordinal() - EPOCH
+TIMES = {
+    1: range(FIRST * DAY, (LAST + 1) * DAY),
+    2: range(FIRST * DAY, (LAST + 1) * DAY),
+    3: range(FIRST, LAST + 1),
+    4: range(date(2000, 1, 1).toordinal() - EPOCH, date(2001, 1, 1).toordinal() - EPOCH),
+}
 
 
 class Torn(Exception):
@@ -382,6 +393,15 @@ class Document:
             if not isinstance(array, Array):
                 raise Invalid("the attribute is not an array")
             array.update(r) if operation == 83 else array.splice(r)
+        elif operation == 85:  # Set Time (SP16)
+            node_id, attribute, kind = r.id(), r.id(), r.varint()
+            value, zone = int.from_bytes(r.bytes(8), "big", signed=True), r.string()
+            if kind in TIMES and value not in TIMES[kind]:
+                raise Invalid("the time is out of range")
+            if zone and kind in (1, 3, 4, 5, 6):
+                raise Invalid("only a time on the clock has a zone")
+            text = f"{kind} {value} {quote(zone)}" if zone else f"{kind} {value}"
+            self.node(node_id).attributes[attribute] = ("time", text)
         elif operation == 163:  # Add Comment (SP14)
             comment = Comment(r, self.nodes, self.comments)
             self.comments[comment.id] = comment

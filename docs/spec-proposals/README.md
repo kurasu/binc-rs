@@ -64,8 +64,7 @@ edits, which was corrected.
 
 ## Round 9
 
-**Proposed on 2026-12-23,** for the [conventions](../conventions.md): [SP16](sp16-times.md), an attribute type for times. That they are numbers with a type of their own is the spec owner's
-decision. The details are open.
+**Accepted by the spec owner on 2026-12-23,** for the [conventions](../conventions.md): [SP16](sp16-times.md), an attribute type for times, with the id 85. Implemented.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

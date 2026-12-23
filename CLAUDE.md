@@ -24,7 +24,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), AddComment, SetCommentText, ResolveComment,
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), SetTime (SP16, which is a value of SetAttribute), AddComment, SetCommentText, ResolveComment,
   RemoveComment (SP14), Transaction, Checkpoint (SP12), Snapshot (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
@@ -72,8 +72,10 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
   removed, and doesn't count while its node is gone. `NodeStore::discussions` has those of a node as they are read.
 - `node_id.rs` — `NodeId`, where 0 is the root. "No node" is `Option<NodeId>`. New ids come from
   `NodeStore::next_node_id`.
-- `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64, Binary, Image, Array) and a
+- `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64, Binary, Image, Array, Time) and a
   small linear `AttributeStore` keyed by attribute-name id.
+- `time.rs` — `Time` (SP16): moments, times on the clock with a time zone, days and lengths, as one number each. It is always valid, and has the only text for them,
+  which the tools show and read. There is no database of time zones here, so nothing turns a time on the clock into a moment.
 - `readwrite.rs` — `ReadExt`/`WriteExt` extension traits. Fixed-width ints are **big-endian**.
   `read/write_length` is a custom varint; operation IDs are written with the *flipped* variant
   (`write_length_flipped`) for resilience. Operation framing: flipped id, size, content — so unknown
@@ -85,7 +87,7 @@ apps. ~6k lines total; reading a whole module is usually cheaper than searching.
 
 Touch every place in `operation.rs`: the enum variant, an `OperationIds` constant (see SP8 for the ranges),
 `apply` with its validation, `is_edit`, `read_content`, `write_content`, `operation_id`, `Display`, `for_each_id` (or aliases are not replaced), and
-`can_replace` if consecutive ops should merge. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip,
+`can_replace` if consecutive ops should merge. One that sets an attribute also belongs in `read_change` in `summary.rs`, or lists show old values. Add it to `operation()` in `binc/tests/properties.rs`, which checks the round trip,
 and to `binc/tests/decided.rs` if it is accepted. Only v1 (ids 1–9) is stable. The others are decided, and can change until v2 is published,
 but **only by the spec owner's decision** (SP9): say which existing files have to be converted. Changing the wire layout of v1 ops breaks compatibility with the spec and the
 Java implementation — avoid unless asked.

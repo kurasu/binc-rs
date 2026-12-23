@@ -1,7 +1,7 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23, for the spec owner to decide. Decided so far: the names, and that times are numbers with an attribute type of their own, for which there is a
-proposal, [SP16](spec-proposals/sp16-times.md). Nothing is built. The [questions](#to-decide) are at the end.
+Status: **draft** of 2026-12-23, for the spec owner to decide. Decided so far: the names, and that times are numbers. Their attribute type is
+built, [SP16](spec-proposals/sp16-times.md), and nothing else. The [questions](#to-decide) are at the end.
 
 ## The idea
 
@@ -208,6 +208,6 @@ knows tasks could then show and finish what is in a note. Documents from before 
 | 3 | How do links work? | `uid`, and nodes of type `binc.link` with the name as a fallback |
 | 4 | Versions? | None: conventions only grow, and get a new type otherwise |
 | 5 | Is `done` a tag or an attribute? | An attribute. Tags belong to people. |
-| 6 | Times as text with the time zone, or as numbers? | **Decided on 2026-12-23:** numbers, with an attribute type of their own. The details are in [SP16](spec-proposals/sp16-times.md#to-decide). |
+| 6 | Times as text with the time zone, or as numbers? | **Decided on 2026-12-23:** numbers, with an attribute type of their own. The details are in [SP16](spec-proposals/sp16-times.md). |
 | 7 | Are these fields right for tasks, events and people? | As few as possible at first |
 | 8 | Which comes first? | Tasks and people, in `binc-todo`, with somebody assigned to a task. Events after that, because repeating is most of the work. |

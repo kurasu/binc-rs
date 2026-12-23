@@ -40,4 +40,5 @@ pub mod repair;
 pub mod replica;
 mod reverse;
 pub mod summary;
+pub mod time;
 pub mod transaction;

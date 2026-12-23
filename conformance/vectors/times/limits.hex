@@ -1,0 +1,14 @@
+# The first and last times that are valid (SP16)
+
+62 69 6e 63 00 00 00 01  # file header
+aa 0c 00 01 01 ff ff c7 7c ed d3 28 00 00  # attribute 1: the moment 0001-01-01 00:00:00.000
+aa 0c 00 02 01 00 00 e6 77 d2 1f db ff 00  # attribute 2: the moment 9999-12-31 23:59:59.999
+aa 0f 00 03 02 ff ff c7 7c ed d3 28 00 03 55 54 43  # attribute 3: the first time on the clock
+aa 0c 00 04 02 00 00 e6 77 d2 1f db ff 00  # attribute 4: the last time on the clock
+aa 0c 00 05 03 ff ff ff ff ff f5 06 c6 00  # attribute 5: the day 0001-01-01
+aa 0c 00 06 03 00 00 00 00 00 2c c0 a0 00  # attribute 6: the day 9999-12-31
+aa 0c 00 07 04 00 00 00 00 00 00 2a cd 00  # attribute 7: 1 January in every year
+aa 0c 00 08 04 00 00 00 00 00 00 2c 3a 00  # attribute 8: 31 December in every year
+aa 0c 00 09 05 80 00 00 00 00 00 00 00 00  # attribute 9: the smallest length
+aa 0c 00 0a 06 7f ff ff ff ff ff ff ff 00  # attribute 10: the largest length in days
+aa 0c 00 0b 01 ff ff ff ff ff ff ff ff 00  # attribute 11: a millisecond before 1970

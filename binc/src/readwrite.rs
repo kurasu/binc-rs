@@ -105,7 +105,7 @@ pub trait WriteExt: Write {
         self.write_all(bytes)
     }
 
-    fn write_string(&mut self, d: &String) -> io::Result<()> {
+    fn write_string(&mut self, d: &str) -> io::Result<()> {
         let bytes = d.as_bytes();
         self.write_length(bytes.len())?;
         self.write_all(bytes)

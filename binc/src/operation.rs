@@ -8,6 +8,7 @@ use crate::node_store::NodeStore;
 use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
+use crate::time::{Time, TimeKind};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
 use std::io::{Read, Write};
@@ -61,6 +62,9 @@ impl OperationIds {
     pub const SET_ARRAY: u64 = 82;
     pub const UPDATE_ARRAY: u64 = 83;
     pub const SPLICE_ARRAY: u64 = 84;
+
+    // SP16
+    pub const SET_TIME: u64 = 85;
 
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
@@ -938,6 +942,19 @@ impl Operation {
                     value: AttributeValue::Image(Image { format, data }),
                 })
             }
+            OperationIds::SET_TIME => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let kind = TimeKind::from_number(r.read_varint()?);
+                let value = r.read_i64()?;
+                let time = Time::new(kind, value, &r.read_string()?);
+                let time = time.ok_or_else(|| invalid_data("not a valid time"))?;
+                Ok(Operation::SetAttribute {
+                    node,
+                    attribute,
+                    value: AttributeValue::Time(time),
+                })
+            }
             OperationIds::SET_ARRAY => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
@@ -1209,6 +1226,11 @@ impl Operation {
                         w.write_bytes(&image.data)
                     }
                     AttributeValue::Array(_) => unreachable!("written as SetArray"),
+                    AttributeValue::Time(time) => {
+                        w.write_varint(time.kind().number())?;
+                        w.write_i64(time.value())?;
+                        w.write_string(time.zone())
+                    }
                 }
             }
             Operation::AddComment {
@@ -1299,6 +1321,7 @@ impl Operation {
                 AttributeValue::Binary(_) => OperationIds::SET_BINARY,
                 AttributeValue::Image(_) => OperationIds::SET_IMAGE,
                 AttributeValue::Array(_) => OperationIds::SET_ARRAY,
+                AttributeValue::Time(_) => OperationIds::SET_TIME,
             },
             Operation::SetArray { .. } => OperationIds::SET_ARRAY,
             Operation::UpdateArray { .. } => OperationIds::UPDATE_ARRAY,

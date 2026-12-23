@@ -26,6 +26,7 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Tags | [SP9](sp9-frozen-operations.md) | 20, 24, 25 |
 | Numbers and UUIDs as attributes | [SP9](sp9-frozen-operations.md) | 66–68, 70–73, 75, 76, 78, 79 |
 | Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits. | [SP10](sp10-binary-and-arrays.md) | 74, 80–84 |
+| Times as attributes: moments, times on the clock with a time zone, days, and lengths | [SP16](sp16-times.md) | 85 |
 | Comments, with answers, next to the nodes | [SP14](sp14-comments.md) | 163–166 |
 | Compaction: removing the history before some point, and keeping the rest | [SP11](sp11-compaction.md) | |
 | Lists of documents on a server with their size, time, id and type | [SP15](sp15-document-lists.md) | |
@@ -37,6 +38,5 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 to 166 are settled.
-- **Times as attributes** ([SP16](sp16-times.md)), with the id 85: moments, times on the clock with a time zone, days, and lengths.
 - **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
   Still open: what a reference looks like. It should have a hash of the contents.

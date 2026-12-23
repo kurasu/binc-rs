@@ -14,6 +14,7 @@ use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
 use binc::summary::Summary;
+use binc::time::{Time, TimeKind};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -54,7 +55,21 @@ fn attribute_value() -> impl Strategy<Value = AttributeValue> {
             AttributeValue::Image(Image { format, data })
         }),
         array().prop_map(AttributeValue::Array),
+        time().prop_map(AttributeValue::Time),
     ]
+}
+
+fn time() -> impl Strategy<Value = Time> {
+    let value = prop_oneof![
+        any::<i64>(),
+        -62_135_596_800_000..253_402_300_800_000i64,
+        -719_162..2_932_897i64,
+        10_957..11_323i64,
+    ];
+    let zone = prop_oneof![3 => Just(String::new()), 1 => any::<String>()];
+    (0..9u64, value, zone).prop_filter_map("not valid", |(kind, value, zone)| {
+        Time::new(TimeKind::from_number(kind), value, &zone)
+    })
 }
 
 /// A small array, so that operations on it are often valid
@@ -433,6 +448,18 @@ fn fit_comment(
 }
 
 proptest! {
+    #[test]
+    fn times_are_read_from_their_text(time in time()) {
+        prop_assert_eq!(time.to_string().parse(), Ok(time));
+    }
+
+    #[test]
+    fn texts_that_are_not_times_never_panic(text in "[-0-9PTHMSDWZ:.+\\[\\] a]{0,30}") {
+        if let Ok(time) = text.parse::<Time>() {
+            prop_assert_eq!(time.to_string().parse(), Ok(time));
+        }
+    }
+
     #[test]
     fn operations_round_trip(operation in operation()) {
         let mut bytes = vec![];
@@ -911,4 +938,23 @@ fn summaries_of_other_files() {
     doc.transact(|tx| tx.set_string(root, "binc.type", &"x".repeat(3000)))
         .unwrap();
     assert_eq!(read(&save(&doc)).unwrap().document_type, None);
+    // Every other type of value replaces the text
+    let array = Array::zeros(ElementType::U8, &[1]).unwrap();
+    let image = Image::new(*b"GIF89a").unwrap();
+    let values: [AttributeValue; 5] = [
+        1u8.into(),
+        vec![1].into(),
+        image.into(),
+        array.into(),
+        Time::length(1).into(),
+    ];
+    for value in values {
+        let kind = format!("{value:?}");
+        for value in ["urn:x".into(), value] {
+            doc.transact(|tx| tx.set_attribute(root, "binc.type", value))
+                .unwrap();
+        }
+        let summary = read(&save(&doc)).unwrap();
+        assert_eq!(summary.document_type, None, "{kind}");
+    }
 }

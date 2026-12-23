@@ -1,12 +1,13 @@
 //! Values that somebody types, such as `minutes=40`, or `size:f32=1.5` with a type
 
 use binc::attributes::AttributeValue;
+use binc::time::Time;
 use std::fmt::Display;
 use std::str::FromStr;
 
 /// The types that can be typed. An image and a binary are the path of a file.
 pub const TYPES: &str =
-    "string, bool, uuid, u8, u16, u32, u64, i8, i16, i24, i32, i64, f32, f64, image, binary";
+    "string, bool, uuid, time, u8, u16, u32, u64, i8, i16, i24, i32, i64, f32, f64, image, binary";
 
 /// What a text means
 #[derive(Debug, Clone)]
@@ -69,6 +70,7 @@ pub fn type_of(value: &AttributeValue) -> Option<&'static str> {
         AttributeValue::String(_) => "string",
         AttributeValue::Bool(_) => "bool",
         AttributeValue::Uuid(_) => "uuid",
+        AttributeValue::Time(_) => "time",
         AttributeValue::U8(_) => "u8",
         AttributeValue::U16(_) => "u16",
         // Those with 24 bits are only read (SP9)
@@ -101,6 +103,11 @@ pub fn parse_as(type_name: &str, text: &str) -> Result<Typed, String> {
         "string" => Ok(Typed::Value(unquoted(text).unwrap_or(text).into())),
         "bool" => number::<bool>(text, "true or false"),
         "uuid" => number::<uuid::Uuid>(text, "a UUID"),
+        // Never by its look alone, because many texts look like a time
+        "time" => match text.parse::<Time>() {
+            Ok(time) => Ok(Typed::Value(time.into())),
+            Err(e) => Err(format!("“{text}” is {e}")),
+        },
         "u8" => number::<u8>(text, "a whole number from 0 to 255"),
         "u16" => number::<u16>(text, "a whole number from 0 to 65535"),
         "u32" => number::<u32>(text, "a whole number from 0 to 4294967295"),
@@ -155,7 +162,12 @@ mod tests {
 
     #[test]
     fn attributes() {
-        let known = |name: &str| (name == "minutes").then_some(AttributeValue::U8(1));
+        let known = |name: &str| match name {
+            "minutes" => Some(AttributeValue::U8(1)),
+            // A time of one kind can be replaced by one of another
+            "start" => Some(Time::length(1).into()),
+            _ => None,
+        };
         for (text, name, kind, value) in [
             ("minutes=40", "minutes", "U8", "40"),
             ("minutes:string=40", "minutes", "String", "40"),
@@ -174,6 +186,14 @@ mod tests {
             ("http://a:b=c", "http://a:b", "String", "c"),
             ("a:b:f32=1e3", "a:b", "F32", "1000"),
             ("a:i24=-5", "a", "I24", "-5"),
+            ("due:time=2027-03-20", "due", "Time", "2027-03-20"),
+            ("due=2027-03-20", "due", "String", "2027-03-20"),
+            (
+                "start=2027-01-11 18:00[Europe/Berlin]",
+                "start",
+                "Time",
+                "2027-01-11T18:00:00[Europe/Berlin]",
+            ),
             (
                 "a=99999999999999999999",
                 "a",
@@ -196,6 +216,8 @@ mod tests {
             "a:u8=-1",
             "a:i24=8388608",
             "a:bool=1",
+            "a:time=soon",
+            "start=1",
         ] {
             assert!(parse_attribute(text, known).is_err(), "{text}");
         }
@@ -215,7 +237,13 @@ mod tests {
             .split(", ")
             .filter(|t| !matches!(*t, "image" | "binary"))
         {
-            let sample = ["true", "7", "67e55044-10b1-426f-9247-bb680e5fe0c8", "x"];
+            let sample = [
+                "true",
+                "7",
+                "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "P1D",
+                "x",
+            ];
             let mut values = sample
                 .iter()
                 .filter_map(|text| parse_as(type_name, text).ok());

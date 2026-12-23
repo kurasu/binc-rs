@@ -1,7 +1,7 @@
 # SP16: Times
 
-Status: **proposed** 2026-12-23. The spec owner has decided that times are numbers with an attribute type of their own. The details below are to be decided.
-For the [draft of v2](binc-v2.md). Format change: one new operation. Not implemented.
+Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v2](binc-v2.md). Format change: one new operation.
+Implemented in binc-rs.
 
 ## Problem
 
@@ -94,7 +94,10 @@ Files only have numbers. For people, and in the JSON of the command line, there 
 | 5 | `PT1H30M` |
 | 6 | `P2D` |
 
-`binc set plan.binc#12 due:time=2027-03-20` would set one. Only an explicit type or an attribute that already is a time does that, so an ordinary text never becomes a time by accident.
+When it is read, seconds can be left out, there can be a space instead of the `T`, and a moment can have another offset, such as `+01:00`. What is smaller than a millisecond is left
+out. An unknown kind is `kind 7: 123[zone]`.
+
+`binc set plan.binc#12 due:time=2027-03-20` sets one. Only an explicit type or an attribute that already is a time does that, so an ordinary text never becomes a time by accident.
 
 ## Examples
 
@@ -109,22 +112,26 @@ All set attribute 0 of the root.
 | `aa 0c 00 00 05 00 00 00 00 00 52 65 c0 00` | 1 hour 30 minutes, 5400000 |
 | `aa 0c 00 00 06 00 00 00 00 00 00 00 02 00` | 2 days |
 
-A small Python script made them, and also checked the times in Berlin above. The current `binc` opens a file with the second one, skips it, and says that there is an operation that it doesn't know.
+A small Python script made them, and also checked the times in Berlin above. An older `binc` opened a file with the second one, skipped it, and said that there is an operation that it doesn't know.
+
+The [conformance suite](../../conformance/README.md) has more in the group `times`, also what is not valid. binc-rs and the Python reader agree on all of them.
 
 ## Compatibility
 
 - v1 readers skip the operation, as they do with numbers.
-- Current binc-rs programs open such documents read-only, since they don't know what the operation changes.
+- Programs built with binc-rs from before open such documents read-only, since they don't know what the operation changes.
 - No file has to be converted. The times in transactions, snapshots and comments stay as they are.
 
-## What it would take
+## In binc-rs
 
-`AttributeValue::Time` in `binc`, with the text above, the Python reader, new test files, and showing and typing it in the command line, the terminal and the explorer. Finding moments needs a library with the
-time zones, which only applications have.
+`binc::time::Time` has the kinds, what is valid, and the text. The command line, the terminal and the explorer show it, and it can be typed in the first two. The command line and the terminal use the type `time`, also in JSON.
+Nothing finds the moment of a time on the clock yet. That needs a library with the time zones, which only applications have.
 
-## To decide
+## Decided
 
-| # | Question | Suggested |
+All as suggested, by the spec owner on 2026-12-23.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | Is a planned time the number that the clock shows, with the name of the zone? | Yes. UTC with a zone goes wrong when rules change. |
 | 2 | Milliseconds? | Yes, as everywhere in binc |

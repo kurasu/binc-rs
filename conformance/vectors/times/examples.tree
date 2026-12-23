@@ -1,0 +1,8 @@
+node 0
+ set 1 time 1 1799686800000
+ set 2 time 2 1799690400000 "Europe/Berlin"
+ set 3 time 2 1799690400000
+ set 4 time 3 20897
+ set 5 time 4 11078
+ set 6 time 5 5400000
+ set 7 time 6 2

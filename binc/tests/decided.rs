@@ -300,10 +300,14 @@ fn decided_operations_keep_their_bytes() {
 fn every_operation_is_decided_or_only_read() {
     let mut expected: Vec<u64> = decided().iter().map(|(id, ..)| *id).collect();
     expected.extend(ONLY_READ);
+    expected.extend(PROPOSED);
     expected.sort();
     expected.dedup();
     assert_eq!(Operation::known_ids().collect::<Vec<_>>(), expected);
 }
+
+/// Texts (SP19), with ids that are only for trying things out
+const PROPOSED: [u64; 3] = [192, 193, 194];
 
 /// A node with an unsigned 24-bit integer, as binc-rs wrote it before
 const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ba 06 01 01 03 00 00 07";

@@ -2,9 +2,11 @@
 //! one of those. Nothing in a document depends on what is in its sources, or on whether they can be found.
 
 use crate::alias::{IdKind, Key};
+use crate::attributes::AttributeValue;
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
 use crate::node_store::{FIRST_ALIAS, NodeStore};
+use crate::text::can_be_format;
 use std::fmt::{Display, Formatter};
 use uuid::Uuid;
 
@@ -48,6 +50,16 @@ impl Reference {
             source: Some(source),
             node,
             name: name.to_string(),
+        }
+    }
+}
+
+impl Reference {
+    pub(crate) fn for_each_id(&mut self, mut f: impl FnMut(IdKind, &mut usize)) {
+        // A node of a source has an id from there
+        match &mut self.source {
+            Some(source) => f(IdKind::Source, source),
+            None => f(IdKind::Node, &mut self.node.id),
         }
     }
 }
@@ -103,7 +115,35 @@ impl NodeStore {
         Ok(())
     }
 
-    /// Whether an attribute can have this value. The node of a reference is not checked, because nobody could do that
+    /// Whether an attribute can have this value
+    pub(crate) fn check_value(&self, value: &AttributeValue) -> Result<(), InvalidOperation> {
+        match value {
+            AttributeValue::Reference(reference) => self.check_reference(reference),
+            AttributeValue::Text(text) => {
+                if text.len() > self.max_array_size {
+                    return Err(InvalidOperation::TooLarge);
+                }
+                text.chunks().try_for_each(|(_, formats)| {
+                    formats.iter().try_for_each(|(id, value)| {
+                        self.check_id(id)?;
+                        self.check_format(value)
+                    })
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether characters of a text can have this value as a format
+    pub(crate) fn check_format(&self, value: &AttributeValue) -> Result<(), InvalidOperation> {
+        match value {
+            AttributeValue::Reference(reference) => self.check_reference(reference),
+            value if can_be_format(value) => Ok(()),
+            _ => Err(InvalidOperation::NotAFormat),
+        }
+    }
+
+    /// Whether an attribute can have a reference as its value. The node is not checked, because nobody could do that
     /// in another document, and because it can be removed later.
     pub(crate) fn check_reference(&self, reference: &Reference) -> Result<(), InvalidOperation> {
         let node = reference.node.index();

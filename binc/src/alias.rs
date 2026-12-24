@@ -8,8 +8,9 @@ use crate::moved::Moved;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
-use crate::operation::Operation;
+use crate::operation::{Operation, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
+use crate::source::Reference;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use uuid::Uuid;
@@ -73,16 +74,20 @@ impl AliasMap {
 
     /// Learn the real ids, by comparing operations with aliases to what the server made of them
     pub(crate) fn learn(&mut self, ours: &[Operation], stored: &[Operation]) {
+        // The server may have made several operations of one that changes a text, so only compare what is new
         let ids = |operation: &Operation| {
             let mut ids = vec![];
-            operation.clone().for_each_id(|k, _, id| ids.push((k, *id)));
+            operation.clone().for_each_id(|kind, is_new, id| {
+                if is_new {
+                    ids.push((kind, *id));
+                }
+            });
             ids
         };
-        for (ours, stored) in ours.iter().zip(stored) {
-            for ((kind, alias), (_, id)) in ids(ours).into_iter().zip(ids(stored)) {
-                if alias >= FIRST_ALIAS {
-                    self.insert(kind, alias, id);
-                }
+        let (ours, stored) = (ours.iter().flat_map(ids), stored.iter().flat_map(ids));
+        for ((kind, alias), (_, id)) in ours.zip(stored) {
+            if alias >= FIRST_ALIAS {
+                self.insert(kind, alias, id);
             }
         }
     }
@@ -144,6 +149,33 @@ pub(crate) fn defined_name(operation: &Operation) -> Option<(IdKind, usize, &str
     }
 }
 
+/// The references in a new value
+fn for_each_reference(operation: &Operation, mut f: impl FnMut(&Reference)) {
+    match operation {
+        Operation::SetAttribute {
+            value: AttributeValue::Reference(reference),
+            ..
+        }
+        | Operation::FormatText {
+            value: Some(AttributeValue::Reference(reference)),
+            ..
+        } => f(reference),
+        Operation::SetAttribute {
+            value: AttributeValue::Text(text),
+            ..
+        } => {
+            for (_, formats) in text.chunks() {
+                for (_, value) in formats.iter() {
+                    if let AttributeValue::Reference(reference) = value {
+                        f(reference);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl NodeStore {
     pub(crate) fn names(&self, kind: IdKind) -> Option<&NameDictionary> {
         match kind {
@@ -166,18 +198,17 @@ impl NodeStore {
             }
         });
         // A reference is also valid if the node is gone, but the server has to know which one it was
-        if let Operation::SetAttribute {
-            value: AttributeValue::Reference(reference),
-            ..
-        } = operation
-            && reference.source.is_none()
-            && reference.node.index() >= FIRST_ALIAS
-            && !self.exists(reference.node)
-            && let Some(aliases) = &self.aliases
-            && !aliases.removed.contains(&reference.node)
-        {
-            result = Err(InvalidOperation::IdOutOfRange(reference.node.index()));
-        }
+        let removed = self.aliases.as_ref().map(|aliases| &aliases.removed);
+        for_each_reference(operation, |reference| {
+            let node = reference.node;
+            if reference.source.is_none()
+                && node.index() >= FIRST_ALIAS
+                && !self.exists(node)
+                && removed.is_some_and(|removed| !removed.contains(&node))
+            {
+                result = Err(InvalidOperation::IdOutOfRange(node.index()));
+            }
+        });
         result
     }
 
@@ -224,6 +255,20 @@ pub struct Origin<'a> {
     pub time: u64,
 }
 
+/// Encode an operation of a journal that may have been changed. Keeps the original bytes if possible.
+fn encode_as(
+    operation: &Operation,
+    journal: &Journal,
+    index: usize,
+) -> Result<Vec<u8>, InvalidOperation> {
+    let encoded = journal.encoded(index);
+    if operation.encode() == journal.operations()[index].encode() {
+        return Ok(encoded.to_vec());
+    }
+    let encoded = operation.encode_like(&encoded);
+    encoded.map_err(|e| InvalidOperation::Malformed(e.to_string()))
+}
+
 impl Document {
     /// Add a transaction or a snapshot from a client, as a server does: replace the aliases, correct the indexes, and
     /// check the result. If it is invalid, nothing changes.
@@ -243,6 +288,9 @@ impl Document {
         let mut new_aliases = aliases.clone();
         let mut bytes = vec![];
         let mut backup = Backup::default();
+        // Written last, because the number of operations can change
+        let mut header = None;
+        let mut count = 0;
         let result = transaction.clone().try_for_each(|index| {
             let original = &journal.operations()[index];
             if matches!(original, Operation::Checkpoint { .. }) {
@@ -271,20 +319,32 @@ impl Document {
             if !moved.check(&operation, 0) {
                 return Err(InvalidOperation::OldPosition);
             }
-            // Keep the original bytes if possible
-            let encoded = journal.encoded(index);
-            if operation.encode() == original.encode() {
-                bytes.extend(encoded);
-            } else {
-                let encoded = operation.encode_like(&encoded);
-                let malformed = |e: std::io::Error| InvalidOperation::Malformed(e.to_string());
-                bytes.extend(encoded.map_err(malformed)?);
+            if matches!(operation, Operation::Transaction { .. }) {
+                header = Some((operation, index));
+                return Ok(());
             }
-            // The last operation changes nothing if it fails
-            if index + 1 < transaction.end {
-                self.nodes.back_up(&operation, &mut backup);
+            let operations = moved.correct(operation);
+            let last = operations.len();
+            for (i, operation) in operations.into_iter().enumerate() {
+                bytes.extend(encode_as(&operation, journal, index)?);
+                count += 1;
+                // The last operation changes nothing if it fails
+                if index + 1 < transaction.end || i + 1 < last {
+                    self.nodes.back_up(&operation, &mut backup);
+                }
+                operation.apply(&mut self.nodes)?;
             }
-            operation.apply(&mut self.nodes)
+            Ok(())
+        });
+        let result = result.and_then(|()| {
+            if let Some((Operation::Transaction { info, .. }, index)) = header {
+                let header = encode_as(&Operation::Transaction { count, info }, journal, index)?;
+                bytes.splice(0..0, header);
+            } else if count > 1 {
+                let info = TransactionInfo::default();
+                bytes.splice(0..0, Operation::Transaction { count, info }.encode());
+            }
+            Ok(())
         });
         if let Err(reason) = result {
             // The journal may be long, so don't replay it
@@ -323,6 +383,11 @@ impl NodeStore {
     /// comparing ids.
     pub fn resolve(&self, id: NodeId) -> NodeId {
         NodeId::new(self.resolve_id(IdKind::Node, id.index()))
+    }
+
+    /// Like `resolve`, for the id of an attribute
+    pub fn resolve_attribute(&self, id: usize) -> usize {
+        self.resolve_id(IdKind::Attribute, id)
     }
 
     pub(crate) fn resolve_id(&self, kind: IdKind, id: usize) -> usize {

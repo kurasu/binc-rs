@@ -513,6 +513,9 @@ impl Tree {
                     Some(AttributeValue::Array(_)) => {
                         self.info = Some("Arrays can't be changed here".to_string());
                     }
+                    Some(AttributeValue::Text(_)) => {
+                        self.info = Some("A text with formats can't be changed here".to_string());
+                    }
                     Some(value) => {
                         let is_text = matches!(value, AttributeValue::String(_));
                         let target = Target::Attribute(id, attribute.clone());

@@ -102,6 +102,8 @@ pub fn value(
             }
             return Ok(object);
         }
+        // Without the formats, as long as there is no decision about them (SP19)
+        AttributeValue::Text(text) => ("text", text.to_string().into()),
         AttributeValue::Array(array) => {
             let mut object = json!({
                 "type": "array",

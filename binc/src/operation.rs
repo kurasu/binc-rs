@@ -9,6 +9,7 @@ use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use crate::source::{Reference, Source};
+use crate::text::{Formats, Inherit, Text, can_be_format};
 use crate::time::{Time, TimeKind};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
@@ -90,6 +91,11 @@ impl OperationIds {
     pub const TRANSACTION: u64 = 160;
     pub const CHECKPOINT: u64 = 161;
     pub const SNAPSHOT: u64 = 162;
+    // SP19, a proposal, so these are experimental
+    pub const SET_TEXT: u64 = 192;
+    pub const SPLICE_TEXT: u64 = 193;
+    pub const FORMAT_TEXT: u64 = 194;
+
     // SP14
     pub const ADD_COMMENT: u64 = 163;
     pub const SET_COMMENT_TEXT: u64 = 164;
@@ -272,6 +278,29 @@ pub enum Operation {
         splice: Splice,
     },
 
+    /// Remove characters of a text, and insert others there (SP19)
+    SpliceText {
+        node: NodeId,
+        attribute: usize,
+        /// In bytes of UTF-8, like all positions in texts
+        start: usize,
+        remove: usize,
+        insert: String,
+        /// Which formats the new characters get
+        inherit: Inherit,
+    },
+
+    /// Set a format of characters of a text, or remove it (SP19)
+    FormatText {
+        node: NodeId,
+        attribute: usize,
+        start: usize,
+        length: usize,
+        /// The id of an attribute name
+        format: usize,
+        value: Option<AttributeValue>,
+    },
+
     /// Unknown change type. Since the size is known, the data can be read and written without knowing the type
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
@@ -350,6 +379,205 @@ fn array_mut(
     }
 }
 
+/// The id of the operation that sets an attribute to a value
+fn value_id(value: &AttributeValue) -> u64 {
+    match value {
+        AttributeValue::String(_) => OperationIds::SET_STRING,
+        AttributeValue::Bool(_) => OperationIds::SET_BOOL,
+        AttributeValue::Uuid(_) => OperationIds::SET_UUID,
+        AttributeValue::U8(_) => OperationIds::SET_UINT8,
+        AttributeValue::U16(_) => OperationIds::SET_UINT16,
+        AttributeValue::U24(_) => OperationIds::SET_UINT24,
+        AttributeValue::U32(_) => OperationIds::SET_UINT32,
+        AttributeValue::U64(_) => OperationIds::SET_UINT64,
+        AttributeValue::I8(_) => OperationIds::SET_INT8,
+        AttributeValue::I16(_) => OperationIds::SET_INT16,
+        AttributeValue::I24(_) => OperationIds::SET_INT24,
+        AttributeValue::I32(_) => OperationIds::SET_INT32,
+        AttributeValue::I64(_) => OperationIds::SET_INT64,
+        AttributeValue::F32(_) => OperationIds::SET_FLOAT32,
+        AttributeValue::F64(_) => OperationIds::SET_FLOAT64,
+        AttributeValue::Binary(_) => OperationIds::SET_BINARY,
+        AttributeValue::Image(_) => OperationIds::SET_IMAGE,
+        AttributeValue::Array(_) => OperationIds::SET_ARRAY,
+        AttributeValue::Time(_) => OperationIds::SET_TIME,
+        AttributeValue::Reference(_) => OperationIds::SET_REFERENCE,
+        AttributeValue::Text(_) => OperationIds::SET_TEXT,
+    }
+}
+
+/// Whether an operation sets an attribute to a value, other than to an array
+fn is_value(operation: u64) -> bool {
+    use OperationIds as Ids;
+    matches!(
+        operation,
+        Ids::SET_STRING | Ids::SET_BOOL | Ids::SET_UUID
+            ..=Ids::SET_INT64
+                | Ids::SET_FLOAT32
+                | Ids::SET_FLOAT64
+                | Ids::SET_BINARY
+                | Ids::SET_IMAGE
+                | Ids::SET_TIME
+                | Ids::SET_REFERENCE
+                | Ids::SET_TEXT
+    )
+}
+
+/// The value in an operation for which `is_value` is true
+fn read_value(operation: u64, r: &mut &[u8]) -> io::Result<AttributeValue> {
+    Ok(match operation {
+        OperationIds::SET_STRING => AttributeValue::String(r.read_string()?),
+        OperationIds::SET_BOOL => AttributeValue::Bool(r.read_u8()? != 0),
+        OperationIds::SET_UUID => AttributeValue::Uuid(r.read_uuid()?),
+        OperationIds::SET_UINT8 => AttributeValue::U8(r.read_u8()?),
+        OperationIds::SET_UINT16 => AttributeValue::U16(r.read_u16()?),
+        OperationIds::SET_UINT24 => AttributeValue::U24(read_3_bytes(r)?),
+        OperationIds::SET_UINT32 => AttributeValue::U32(r.read_u32()?),
+        OperationIds::SET_UINT64 => AttributeValue::U64(r.read_u64()?),
+        OperationIds::SET_INT8 => AttributeValue::I8(r.read_i8()?),
+        OperationIds::SET_INT16 => AttributeValue::I16(r.read_i16()?),
+        OperationIds::SET_INT24 => {
+            let mut value = [0; 3];
+            r.read_exact(&mut value)?;
+            AttributeValue::I24(value)
+        }
+        OperationIds::SET_INT32 => AttributeValue::I32(r.read_i32()?),
+        OperationIds::SET_INT64 => AttributeValue::I64(r.read_i64()?),
+        OperationIds::SET_FLOAT32 => AttributeValue::F32(r.read_f32()?),
+        OperationIds::SET_FLOAT64 => AttributeValue::F64(r.read_f64()?),
+        OperationIds::SET_BINARY => AttributeValue::Binary(r.read_bytes()?.into()),
+        OperationIds::SET_IMAGE => AttributeValue::Image(Image {
+            format: r.read_varint()?,
+            data: r.read_bytes()?.into(),
+        }),
+        OperationIds::SET_TIME => {
+            let kind = TimeKind::from_number(r.read_varint()?);
+            let value = r.read_i64()?;
+            let time = Time::new(kind, value, &r.read_string()?);
+            AttributeValue::Time(time.ok_or_else(|| invalid_data("not a valid time"))?)
+        }
+        OperationIds::SET_REFERENCE => {
+            let source = r.read_length()?;
+            AttributeValue::Reference(Reference {
+                source: (source != 0).then_some(source),
+                node: r.read_id()?,
+                name: r.read_string()?,
+            })
+        }
+        OperationIds::SET_TEXT => AttributeValue::Text(read_text(r)?),
+        _ => return Err(invalid_data("not a value")),
+    })
+}
+
+fn write_value<T: Write>(w: &mut T, value: &AttributeValue) -> io::Result<()> {
+    match value {
+        AttributeValue::String(s) => w.write_string(s),
+        AttributeValue::Bool(b) => w.write_u8(*b as u8),
+        AttributeValue::Uuid(u) => w.write_uuid(u),
+        AttributeValue::U8(u) => w.write_u8(*u),
+        AttributeValue::U16(u) => w.write_u16(*u),
+        AttributeValue::U24(u) => w.write_bytes(u),
+        AttributeValue::U32(u) => w.write_u32(*u),
+        AttributeValue::U64(u) => w.write_u64(*u),
+        AttributeValue::I8(u) => w.write_i8(*u),
+        AttributeValue::I16(u) => w.write_i16(*u),
+        AttributeValue::I24(u) => w.write_all(u),
+        AttributeValue::I32(u) => w.write_i32(*u),
+        AttributeValue::I64(u) => w.write_i64(*u),
+        AttributeValue::F32(u) => w.write_f32(*u),
+        AttributeValue::F64(u) => w.write_f64(*u),
+        AttributeValue::Binary(b) => w.write_bytes(b),
+        AttributeValue::Image(image) => {
+            w.write_varint(image.format)?;
+            w.write_bytes(&image.data)
+        }
+        AttributeValue::Array(_) => unreachable!("written as SetArray"),
+        AttributeValue::Time(time) => {
+            w.write_varint(time.kind().number())?;
+            w.write_i64(time.value())?;
+            w.write_string(time.zone())
+        }
+        AttributeValue::Reference(reference) => {
+            w.write_length(reference.source.unwrap_or(0))?;
+            w.write_id(&reference.node)?;
+            w.write_string(&reference.name)
+        }
+        AttributeValue::Text(text) => write_text(w, text),
+    }
+}
+
+fn read_format(kind: u64, r: &mut &[u8]) -> io::Result<AttributeValue> {
+    if !is_value(kind) || kind == OperationIds::SET_TEXT {
+        return Err(invalid_data("unknown type of a format"));
+    }
+    let value = read_value(kind, r)?;
+    match can_be_format(&value) {
+        true => Ok(value),
+        false => Err(invalid_data("a format can't have this type")),
+    }
+}
+
+/// Like a value in an operation, after the id of that operation
+fn write_format<T: Write>(w: &mut T, value: &AttributeValue) -> io::Result<()> {
+    w.write_varint(value_id(value))?;
+    write_value(w, value)
+}
+
+/// The characters, and then the formats of as many of them as there are, from the start
+fn read_text(r: &mut &[u8]) -> io::Result<Text> {
+    let string = r.read_string()?;
+    let mut text = Text::new();
+    let mut start = 0;
+    for _ in 0..r.read_length()? {
+        let length = r.read_length()?;
+        let end = start + length.min(string.len());
+        let mut formats = Formats::default();
+        for _ in 0..r.read_length()? {
+            let id = r.read_length()?;
+            let kind = r.read_varint()?;
+            formats.set(id, Some(read_format(kind, r)?));
+        }
+        let part = string.get(start..end).filter(|part| part.len() == length);
+        text.push(
+            part.ok_or_else(|| invalid_data("a format in the middle of a character"))?,
+            formats,
+        );
+        start = end;
+    }
+    text.push(&string[start..], Formats::default());
+    Ok(text)
+}
+
+fn write_text<T: Write>(w: &mut T, text: &Text) -> io::Result<()> {
+    w.write_string(&text.to_string())?;
+    let mut runs = text.runs();
+    while runs.last().is_some_and(|(_, formats)| formats.is_empty()) {
+        runs.pop();
+    }
+    w.write_length(runs.len())?;
+    for (range, formats) in runs {
+        w.write_length(range.len())?;
+        w.write_length(formats.iter().len())?;
+        for (id, value) in formats.iter() {
+            w.write_length(id)?;
+            write_format(w, value)?;
+        }
+    }
+    Ok(())
+}
+
+fn text_mut(
+    nodes: &mut NodeStore,
+    node: NodeId,
+    attribute: usize,
+) -> Result<&mut Text, InvalidOperation> {
+    nodes.check_id(attribute)?;
+    match nodes.node_mut(node)?.attributes.get_mut(attribute) {
+        Some(AttributeValue::Text(text)) => Ok(text),
+        _ => Err(InvalidOperation::NotAText),
+    }
+}
+
 impl Operation {
     /// As it is in a file, where an array is in its own operation
     pub(crate) fn into_stored(self) -> Operation {
@@ -413,9 +641,7 @@ impl Operation {
                 value,
             } => {
                 nodes.check_id(*attribute)?;
-                if let AttributeValue::Reference(reference) = value {
-                    nodes.check_reference(reference)?;
-                }
+                nodes.check_value(value)?;
                 nodes
                     .node_mut(*node)?
                     .set_attribute(*attribute, value.clone());
@@ -452,6 +678,36 @@ impl Operation {
             } => {
                 let limit = nodes.max_array_size;
                 array_mut(nodes, *node, *attribute)?.splice(*element, splice, limit)?
+            }
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+                inherit,
+            } => {
+                let limit = nodes.max_array_size;
+                let text = text_mut(nodes, *node, *attribute)?;
+                if text.len().saturating_add(insert.len()) > limit {
+                    return Err(InvalidOperation::TooLarge);
+                }
+                text.splice(*start, *remove, insert, *inherit)?;
+            }
+            Operation::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                format,
+                value,
+            } => {
+                nodes.check_id(*format)?;
+                if let Some(value) = value {
+                    nodes.check_format(value)?;
+                }
+                let text = text_mut(nodes, *node, *attribute)?;
+                text.format(*start, *length, *format, value.as_ref())?;
             }
             Operation::AddComment {
                 id,
@@ -537,10 +793,29 @@ impl Operation {
             } => {
                 f(IdKind::Node, false, &mut node.id);
                 f(IdKind::Attribute, false, attribute);
-                // A node of a source has an id from there
-                match &mut reference.source {
-                    Some(source) => f(IdKind::Source, false, source),
-                    None => f(IdKind::Node, false, &mut reference.node.id),
+                reference.for_each_id(|kind, id| f(kind, false, id));
+            }
+            Operation::SetAttribute {
+                node,
+                attribute,
+                value: AttributeValue::Text(text),
+            } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Attribute, false, attribute);
+                text.for_each_id(|kind, id| f(kind, false, id));
+            }
+            Operation::FormatText {
+                node,
+                attribute,
+                format,
+                value,
+                ..
+            } => {
+                f(IdKind::Node, false, &mut node.id);
+                f(IdKind::Attribute, false, attribute);
+                f(IdKind::Attribute, false, format);
+                if let Some(AttributeValue::Reference(reference)) = value {
+                    reference.for_each_id(|kind, id| f(kind, false, id));
                 }
             }
             Operation::SetAttribute {
@@ -553,6 +828,9 @@ impl Operation {
                 node, attribute, ..
             }
             | Operation::SpliceArray {
+                node, attribute, ..
+            }
+            | Operation::SpliceText {
                 node, attribute, ..
             } => {
                 f(IdKind::Node, false, &mut node.id);
@@ -794,206 +1072,6 @@ impl Operation {
                 r.read_exact(&mut hash)?;
                 Ok(Operation::Checkpoint { hash })
             }
-            OperationIds::SET_STRING => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_string()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::String(value),
-                })
-            }
-            OperationIds::SET_BOOL => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_u8()? != 0;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::Bool(value),
-                })
-            }
-            OperationIds::SET_UUID => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_uuid()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::Uuid(value),
-                })
-            }
-            OperationIds::SET_UINT8 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_u8()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::U8(value),
-                })
-            }
-            OperationIds::SET_UINT16 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_u16()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::U16(value),
-                })
-            }
-            OperationIds::SET_UINT24 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = read_3_bytes(r)?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::U24(value),
-                })
-            }
-            OperationIds::SET_UINT32 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_u32()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::U32(value),
-                })
-            }
-            OperationIds::SET_UINT64 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_u64()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::U64(value),
-                })
-            }
-            OperationIds::SET_INT8 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_i8()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::I8(value),
-                })
-            }
-            OperationIds::SET_INT16 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_i16()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::I16(value),
-                })
-            }
-            OperationIds::SET_INT24 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let mut value = [0; 3];
-                r.read_exact(&mut value)?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::I24(value),
-                })
-            }
-            OperationIds::SET_INT32 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_i32()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::I32(value),
-                })
-            }
-            OperationIds::SET_INT64 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_i64()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::I64(value),
-                })
-            }
-            OperationIds::SET_FLOAT32 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_f32()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::F32(value),
-                })
-            }
-            OperationIds::SET_FLOAT64 => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = r.read_f64()?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::F64(value),
-                })
-            }
-            OperationIds::SET_BINARY => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let value = AttributeValue::Binary(r.read_bytes()?.into());
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value,
-                })
-            }
-            OperationIds::SET_IMAGE => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let format = r.read_varint()?;
-                let data = r.read_bytes()?.into();
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::Image(Image { format, data }),
-                })
-            }
-            OperationIds::SET_TIME => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let kind = TimeKind::from_number(r.read_varint()?);
-                let value = r.read_i64()?;
-                let time = Time::new(kind, value, &r.read_string()?);
-                let time = time.ok_or_else(|| invalid_data("not a valid time"))?;
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::Time(time),
-                })
-            }
-            OperationIds::SET_REFERENCE => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
-                let source = r.read_length()?;
-                let reference = Reference {
-                    source: (source != 0).then_some(source),
-                    node: r.read_id()?,
-                    name: r.read_string()?,
-                };
-                Ok(Operation::SetAttribute {
-                    node,
-                    attribute,
-                    value: AttributeValue::Reference(reference),
-                })
-            }
             OperationIds::SET_ARRAY => {
                 let node = r.read_id()?;
                 let attribute = r.read_length()?;
@@ -1121,6 +1199,36 @@ impl Operation {
                 let tag = r.read_length()?;
                 Ok(Operation::RemoveTag { node, tag })
             }
+            OperationIds::SPLICE_TEXT => {
+                let node = r.read_id()?;
+                let attribute = r.read_length()?;
+                let inherit = Inherit::from_number(r.read_varint()?);
+                Ok(Operation::SpliceText {
+                    node,
+                    attribute,
+                    inherit: inherit
+                        .ok_or_else(|| invalid_data("unknown way to inherit formats"))?,
+                    start: r.read_length()?,
+                    remove: r.read_length()?,
+                    insert: r.read_string()?,
+                })
+            }
+            OperationIds::FORMAT_TEXT => Ok(Operation::FormatText {
+                node: r.read_id()?,
+                attribute: r.read_length()?,
+                start: r.read_length()?,
+                length: r.read_length()?,
+                format: r.read_length()?,
+                value: match r.read_varint()? {
+                    0 => None,
+                    kind => Some(read_format(kind, r)?),
+                },
+            }),
+            _ if is_value(operation) => Ok(Operation::SetAttribute {
+                node: r.read_id()?,
+                attribute: r.read_length()?,
+                value: read_value(operation, r)?,
+            }),
             _ => Ok(Operation::UnknownOperation {
                 operation,
                 data: std::mem::take(r).to_vec(),
@@ -1257,38 +1365,39 @@ impl Operation {
             } => {
                 w.write_id(node)?;
                 w.write_length(*attribute)?;
+                write_value(w, value)
+            }
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+                inherit,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_varint(inherit.number())?;
+                w.write_length(*start)?;
+                w.write_length(*remove)?;
+                w.write_string(insert)
+            }
+            Operation::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                format,
+                value,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_length(*start)?;
+                w.write_length(*length)?;
+                w.write_length(*format)?;
                 match value {
-                    AttributeValue::String(s) => w.write_string(s),
-                    AttributeValue::Bool(b) => w.write_u8(*b as u8),
-                    AttributeValue::Uuid(u) => w.write_uuid(u),
-                    AttributeValue::U8(u) => w.write_u8(*u),
-                    AttributeValue::U16(u) => w.write_u16(*u),
-                    AttributeValue::U24(u) => w.write_bytes(u),
-                    AttributeValue::U32(u) => w.write_u32(*u),
-                    AttributeValue::U64(u) => w.write_u64(*u),
-                    AttributeValue::I8(u) => w.write_i8(*u),
-                    AttributeValue::I16(u) => w.write_i16(*u),
-                    AttributeValue::I24(u) => w.write_all(u),
-                    AttributeValue::I32(u) => w.write_i32(*u),
-                    AttributeValue::I64(u) => w.write_i64(*u),
-                    AttributeValue::F32(u) => w.write_f32(*u),
-                    AttributeValue::F64(u) => w.write_f64(*u),
-                    AttributeValue::Binary(b) => w.write_bytes(b),
-                    AttributeValue::Image(image) => {
-                        w.write_varint(image.format)?;
-                        w.write_bytes(&image.data)
-                    }
-                    AttributeValue::Array(_) => unreachable!("written as SetArray"),
-                    AttributeValue::Time(time) => {
-                        w.write_varint(time.kind().number())?;
-                        w.write_i64(time.value())?;
-                        w.write_string(time.zone())
-                    }
-                    AttributeValue::Reference(reference) => {
-                        w.write_length(reference.source.unwrap_or(0))?;
-                        w.write_id(&reference.node)?;
-                        w.write_string(&reference.name)
-                    }
+                    Some(value) => write_format(w, value),
+                    None => w.write_varint(0),
                 }
             }
             Operation::AddComment {
@@ -1361,36 +1470,79 @@ impl Operation {
                 node: _,
                 attribute: _,
                 value,
-            } => match value {
-                AttributeValue::String(_) => OperationIds::SET_STRING,
-                AttributeValue::Bool(_) => OperationIds::SET_BOOL,
-                AttributeValue::Uuid(_) => OperationIds::SET_UUID,
-                AttributeValue::U8(_) => OperationIds::SET_UINT8,
-                AttributeValue::U16(_) => OperationIds::SET_UINT16,
-                AttributeValue::U24(_) => OperationIds::SET_UINT24,
-                AttributeValue::U32(_) => OperationIds::SET_UINT32,
-                AttributeValue::U64(_) => OperationIds::SET_UINT64,
-                AttributeValue::I8(_) => OperationIds::SET_INT8,
-                AttributeValue::I16(_) => OperationIds::SET_INT16,
-                AttributeValue::I24(_) => OperationIds::SET_INT24,
-                AttributeValue::I32(_) => OperationIds::SET_INT32,
-                AttributeValue::I64(_) => OperationIds::SET_INT64,
-                AttributeValue::F32(_) => OperationIds::SET_FLOAT32,
-                AttributeValue::F64(_) => OperationIds::SET_FLOAT64,
-                AttributeValue::Binary(_) => OperationIds::SET_BINARY,
-                AttributeValue::Image(_) => OperationIds::SET_IMAGE,
-                AttributeValue::Array(_) => OperationIds::SET_ARRAY,
-                AttributeValue::Time(_) => OperationIds::SET_TIME,
-                AttributeValue::Reference(_) => OperationIds::SET_REFERENCE,
-            },
+            } => value_id(value),
             Operation::SetArray { .. } => OperationIds::SET_ARRAY,
             Operation::UpdateArray { .. } => OperationIds::UPDATE_ARRAY,
             Operation::SpliceArray { .. } => OperationIds::SPLICE_ARRAY,
+            Operation::SpliceText { .. } => OperationIds::SPLICE_TEXT,
+            Operation::FormatText { .. } => OperationIds::FORMAT_TEXT,
             Operation::AddComment { .. } => OperationIds::ADD_COMMENT,
             Operation::SetCommentText { .. } => OperationIds::SET_COMMENT_TEXT,
             Operation::ResolveComment { .. } => OperationIds::RESOLVE_COMMENT,
             Operation::RemoveComment { .. } => OperationIds::REMOVE_COMMENT,
             Operation::UnknownOperation { operation, data: _ } => *operation,
+        }
+    }
+
+    /// One operation that does the same as two, if they are what typing or removing letters makes. Words stay apart, so
+    /// that each can be undone.
+    pub(crate) fn joined(&self, previous: &Operation) -> Option<Operation> {
+        let (
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+                inherit,
+            },
+            Operation::SpliceText {
+                node: node1,
+                attribute: attribute1,
+                start: start1,
+                remove: remove1,
+                insert: insert1,
+                inherit: inherit1,
+            },
+        ) = (self, previous)
+        else {
+            return None;
+        };
+        if (node, attribute) != (node1, attribute1) {
+            return None;
+        }
+        let end1 = start1 + insert1.len();
+        let splice = |start: usize, remove: usize, insert: &str| {
+            Some(Operation::SpliceText {
+                node: *node,
+                attribute: *attribute,
+                start,
+                remove,
+                insert: insert.to_string(),
+                inherit: *inherit1,
+            })
+        };
+        let is_new_word = || {
+            insert1.ends_with(char::is_whitespace) && !insert.starts_with(char::is_whitespace)
+                || insert1.ends_with('\n')
+                || insert.contains('\n')
+        };
+        match (insert1.is_empty(), insert.is_empty()) {
+            (false, false)
+                if *remove == 0
+                    && *start == end1
+                    && *inherit == Inherit::Before
+                    && !is_new_word() =>
+            {
+                splice(*start1, *remove1, &format!("{insert1}{insert}"))
+            }
+            // A letter that was just typed is removed
+            (false, true) if *start > *start1 && start + remove == end1 => {
+                splice(*start1, *remove1, &insert1[..start - start1])
+            }
+            (true, true) if start + remove == *start1 => splice(*start, remove + remove1, ""),
+            (true, true) if start == start1 => splice(*start, remove + remove1, ""),
+            _ => None,
         }
     }
 
@@ -1575,6 +1727,34 @@ impl Display for Operation {
                 "SpliceArray({node}, {attribute}, axis {}, remove {} and insert {} at {})",
                 splice.axis, splice.remove, splice.insert, splice.start
             ),
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+                ..
+            } => write!(
+                f,
+                "SpliceText({node}, {attribute}, remove {remove} and insert '{insert}' at {start})"
+            ),
+            Operation::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                format,
+                value,
+            } => {
+                write!(
+                    f,
+                    "FormatText({node}, {attribute}, {length} at {start}, {format} = "
+                )?;
+                match value {
+                    Some(value) => write!(f, "{value})"),
+                    None => write!(f, "none)"),
+                }
+            }
             Operation::UnknownOperation {
                 operation: change_type,
                 data,

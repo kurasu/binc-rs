@@ -60,6 +60,8 @@ pub fn parse_like(text: &str, old: &AttributeValue) -> Result<AttributeValue, St
                 Err("This can't be typed".to_string())
             }
         },
+        // The formats would be lost
+        (AttributeValue::Text(_), None) => Err("A text with formats can't be typed".to_string()),
         (_, None) => Err("An array can't be typed".to_string()),
     }
 }
@@ -90,7 +92,7 @@ pub fn type_of(value: &AttributeValue) -> Option<&'static str> {
         AttributeValue::F64(_) => "f64",
         AttributeValue::Image(_) => "image",
         AttributeValue::Binary(_) => "binary",
-        AttributeValue::Array(_) => return None,
+        AttributeValue::Array(_) | AttributeValue::Text(_) => return None,
     })
 }
 

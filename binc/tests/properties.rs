@@ -15,6 +15,7 @@ use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
 use binc::source::{Reference, Source};
 use binc::summary::Summary;
+use binc::text::{Formats, Inherit, Text};
 use binc::time::{Time, TimeKind};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -58,7 +59,69 @@ fn attribute_value() -> impl Strategy<Value = AttributeValue> {
         array().prop_map(AttributeValue::Array),
         time().prop_map(AttributeValue::Time),
         reference(number(), node_id()).prop_map(AttributeValue::Reference),
+        text(number(), format_value(number(), node_id())).prop_map(AttributeValue::Text),
     ]
+}
+
+/// What characters of a text can have as a format
+fn format_value(
+    source: impl Strategy<Value = usize>,
+    node: impl Strategy<Value = NodeId>,
+) -> impl Strategy<Value = AttributeValue> {
+    prop_oneof![
+        Just(AttributeValue::Bool(true)),
+        any::<String>().prop_map(AttributeValue::String),
+        any::<f32>().prop_map(AttributeValue::F32),
+        time().prop_map(AttributeValue::Time),
+        reference(source, node).prop_map(AttributeValue::Reference),
+    ]
+}
+
+fn text(
+    id: impl Strategy<Value = usize>,
+    value: impl Strategy<Value = AttributeValue>,
+) -> impl Strategy<Value = Text> {
+    let part = ("[abé\n]{0,4}", vec((id, value), 0..3));
+    vec(part, 0..4).prop_map(|parts| {
+        let mut text = Text::new();
+        for (part, values) in parts {
+            let mut formats = Formats::default();
+            for (id, value) in values {
+                formats.set(id, Some(value));
+            }
+            text.push(&part, formats);
+        }
+        text
+    })
+}
+
+/// Edits of a text, which are often valid
+fn text_edit() -> impl Strategy<Value = Operation> {
+    let node = || (0..4usize).prop_map(NodeId::new);
+    let value = format_value(0..3usize, node());
+    let inherit = prop::sample::select(vec![Inherit::None, Inherit::Before, Inherit::After]);
+    let place = || (node(), 0..2usize, 0..5usize, 0..3usize);
+    let splice = (place(), "[abé\n]{0,3}", inherit).prop_map(
+        |((node, attribute, start, remove), insert, inherit)| Operation::SpliceText {
+            node,
+            attribute,
+            start,
+            remove,
+            insert,
+            inherit,
+        },
+    );
+    let format = (place(), 0..4usize, prop::option::of(value)).prop_map(
+        |((node, attribute, start, length), format, value)| Operation::FormatText {
+            node,
+            attribute,
+            start,
+            length,
+            format,
+            value,
+        },
+    );
+    prop_oneof![splice, format]
 }
 
 /// Source 0 means that it is in the same document
@@ -240,6 +303,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         (number(), info()).prop_map(|(count, info)| Operation::Transaction { count, info }),
         comment_edit(number(), node_id()),
         array_edit(),
+        text_edit(),
         // Ids from 0x1000 are not assigned to any operation
         (0x1000..u64::from(u32::MAX), vec(any::<u8>(), 0..64))
             .prop_map(|(operation, data)| Operation::UnknownOperation { operation, data }),
@@ -265,6 +329,11 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         3 => (node(), 0..2usize, array()).prop_map(|(node, attribute, value)| {
             Operation::SetAttribute { node, attribute, value: AttributeValue::Array(value) }
         }),
+        6 => text_edit(),
+        3 => (node(), 0..2usize, text(id(), format_value(0..3usize, node())))
+            .prop_map(|(node, attribute, value)| {
+                Operation::SetAttribute { node, attribute, value: AttributeValue::Text(value) }
+            }),
         2 => (node(), id(), attribute_value())
             .prop_map(|(node, attribute, value)| Operation::SetAttribute { node, attribute, value }),
         1 => (id(), name()).prop_map(|(id, name)| Operation::DefineTypeName { id, name }),

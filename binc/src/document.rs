@@ -1,10 +1,12 @@
+use crate::alias::AliasMap;
 use crate::error::{Error, InvalidOperation, Problem};
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
-use crate::reverse::{Step, forget_positions, merge};
+use crate::reverse::{Difference, Step, forget_positions, merge, shift_steps};
+use crate::shift::Shift;
 use crate::transaction::Transaction;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -281,10 +283,15 @@ impl Document {
             // Edits that undo something are not replaced either
             && !self.same.contains_key(&length)
             && let Some(last) = self.journal.last_single_operation()
-            && operations[0].can_replace(last)
         {
-            // Typing a name is one edit per key. Only keep the last one.
-            self.journal.truncate(length - 1);
+            // Typing a name is one edit per key. Only keep the last one. In a text, a word becomes one edit.
+            let joined = operations[0].joined(last);
+            if joined.is_some() || operations[0].can_replace(last) {
+                self.journal.truncate(length - 1);
+            }
+            if let Some(joined) = joined {
+                operations = vec![joined];
+            }
         }
         self.journal.append(Journal::from_operations(operations)?);
         Ok(())
@@ -389,6 +396,10 @@ impl Document {
             for (index, operation) in self.journal.operations().iter().enumerate().skip(from) {
                 moved.note(operation, index + 1);
             }
+            let new = &self.journal.operations()[from..];
+            let shifts: Vec<_> = new.iter().filter_map(Shift::of).collect();
+            shift_steps(shared.undo.iter_mut().rev(), &shifts, &AliasMap::default());
+            shift_steps(shared.redo.iter_mut().rev(), &shifts, &AliasMap::default());
             let undo = shared.undo.iter_mut().flatten();
             let steps = undo.chain(&mut shared.redo).flatten();
             forget_positions(steps, &moved, |_, id| id);
@@ -464,23 +475,25 @@ impl Document {
     }
 
     /// Make the steps as a new transaction, and return how to reverse them. Returns `None` if there is
-    /// nothing to do, or if it isn't possible any more because of what others did.
-    fn apply_steps(&mut self, steps: Vec<Step>) -> Option<Vec<Step>> {
+    /// nothing to do, or if it isn't possible any more because of what others did. Also returns what was done
+    /// differently.
+    fn apply_steps(&mut self, steps: Vec<Step>) -> (Option<Vec<Step>>, Difference) {
+        let mut difference = Difference::new(&steps, &AliasMap::default());
         let mut transaction = Transaction::new(&mut self.nodes, true);
-        let mut steps = steps.into_iter();
-        let result = steps.try_for_each(|step| transaction.apply_step(step));
+        let result = transaction.apply_steps(steps);
         let (operations, reverse) = transaction.into_parts();
         if result.is_err() {
             self.nodes = compute_nodes(&self.journal, self.journal.len());
-            return None;
+            return (None, difference);
         }
+        difference.set_done(&operations, &AliasMap::default());
         let is_empty = operations.is_empty();
         // Neither replace the last edit, nor let the next edit replace this
         self.mark_synced();
         self.add_transaction(TransactionInfo::default(), operations)
             .expect("the operations are valid");
         self.mark_synced();
-        if is_empty { None } else { reverse }
+        (reverse.filter(|_| !is_empty), difference)
     }
 
     /// Undo the last transaction. If there is a snapshot after it, this adds edits that reverse it. In a shared
@@ -490,10 +503,14 @@ impl Document {
             while self.can_undo()
                 && let Some(entry) = self.shared.as_mut().and_then(|s| s.undo.pop())
             {
-                if let Some(steps) = entry
-                    && let Some(reverse) = self.apply_steps(steps)
-                {
-                    self.shared.as_mut().expect("shared").redo.push(reverse);
+                let Some(steps) = entry else {
+                    continue;
+                };
+                let (reverse, difference) = self.apply_steps(steps);
+                let shared = self.shared.as_mut().expect("shared");
+                difference.correct(&mut shared.undo, &AliasMap::default());
+                if let Some(reverse) = reverse {
+                    shared.redo.push(reverse);
                     break;
                 }
             }
@@ -511,8 +528,10 @@ impl Document {
             while self.can_redo()
                 && let Some(steps) = self.shared.as_mut().and_then(|s| s.redo.pop())
             {
-                if let Some(reverse) = self.apply_steps(steps) {
-                    let shared = self.shared.as_mut().expect("shared");
+                let (reverse, difference) = self.apply_steps(steps);
+                let shared = self.shared.as_mut().expect("shared");
+                difference.correct(&mut shared.redo, &AliasMap::default());
+                if let Some(reverse) = reverse {
                     shared.undo.push(Some(reverse));
                     break;
                 }
@@ -567,8 +586,7 @@ impl Document {
         let mut nodes = self.nodes_at(range.start, None);
         let steps = Transaction::reverse(&mut nodes, &self.journal.operations()[range.clone()]);
         let mut transaction = Transaction::new(&mut self.nodes, false);
-        let mut steps = steps.into_iter().flatten();
-        let result = steps.try_for_each(|step| transaction.apply_step(step));
+        let result = transaction.apply_steps(steps.into_iter().flatten());
         let (mut operations, _) = transaction.into_parts();
         if result.is_err() {
             self.recompute();

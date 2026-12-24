@@ -189,6 +189,8 @@ impl NodeStore {
             | Operation::SetArray { node, .. }
             | Operation::UpdateArray { node, .. }
             | Operation::SpliceArray { node, .. }
+            | Operation::SpliceText { node, .. }
+            | Operation::FormatText { node, .. }
             | Operation::RemoveAttribute { node, .. }
             | Operation::SetTag { node, .. }
             | Operation::RemoveTag { node, .. } => keep(*node),

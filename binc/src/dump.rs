@@ -7,6 +7,7 @@ use crate::error::Problem;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
+use crate::text::Text;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -35,6 +36,54 @@ fn data(bytes: &[u8]) -> String {
         0 => "0".to_string(),
         length @ 1..=64 => format!("{length} {}", hex(bytes)),
         length => format!("{length} sha256 {}", hex(&Sha256::digest(bytes))),
+    }
+}
+
+/// The characters, and the formats of those that have any
+fn show_text(text: &Text) -> String {
+    let mut out = quote(&text.to_string());
+    for (range, formats) in text.runs() {
+        if formats.is_empty() {
+            continue;
+        }
+        let _ = write!(out, " {}+{}", range.start, range.len());
+        for (id, value) in formats.iter() {
+            let _ = write!(out, " {id}={}", show_value(value));
+        }
+    }
+    out
+}
+
+fn show_value(value: &AttributeValue) -> String {
+    match value {
+        AttributeValue::String(s) => quote(s),
+        // Languages write numbers with a fraction differently, so these are their bytes
+        AttributeValue::F32(f) => format!("{:08x}", f.to_bits()),
+        AttributeValue::F64(f) => format!("{:016x}", f.to_bits()),
+        AttributeValue::Binary(bytes) => data(bytes),
+        AttributeValue::Image(image) => format!("{} {}", image.format, data(&image.data)),
+        AttributeValue::Array(array) => {
+            let size: Vec<_> = array.size().iter().map(usize::to_string).collect();
+            let element = array.element().name();
+            format!("{element} {} {}", size.join("x"), data(&array.to_bytes()))
+        }
+        AttributeValue::Time(time) => {
+            let zone = match time.zone() {
+                "" => String::new(),
+                zone => format!(" {}", quote(zone)),
+            };
+            format!("{} {}{zone}", time.kind().number(), time.value())
+        }
+        AttributeValue::Reference(reference) => {
+            let name = match reference.name.as_str() {
+                "" => String::new(),
+                name => format!(" {}", quote(name)),
+            };
+            let source = reference.source.unwrap_or(0);
+            format!("{source} {}{name}", reference.node)
+        }
+        AttributeValue::Text(text) => show_text(text),
+        other => other.to_string(),
     }
 }
 
@@ -71,35 +120,7 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
         let mut attributes: Vec<_> = node.attributes.iter().collect();
         attributes.sort_by_key(|a| a.key);
         for attribute in attributes {
-            let value = match &attribute.value {
-                AttributeValue::String(s) => quote(s),
-                // Languages write numbers with a fraction differently, so these are their bytes
-                AttributeValue::F32(f) => format!("{:08x}", f.to_bits()),
-                AttributeValue::F64(f) => format!("{:016x}", f.to_bits()),
-                AttributeValue::Binary(bytes) => data(bytes),
-                AttributeValue::Image(image) => format!("{} {}", image.format, data(&image.data)),
-                AttributeValue::Array(array) => {
-                    let size: Vec<_> = array.size().iter().map(usize::to_string).collect();
-                    let element = array.element().name();
-                    format!("{element} {} {}", size.join("x"), data(&array.to_bytes()))
-                }
-                AttributeValue::Time(time) => {
-                    let zone = match time.zone() {
-                        "" => String::new(),
-                        zone => format!(" {}", quote(zone)),
-                    };
-                    format!("{} {}{zone}", time.kind().number(), time.value())
-                }
-                AttributeValue::Reference(reference) => {
-                    let name = match reference.name.as_str() {
-                        "" => String::new(),
-                        name => format!(" {}", quote(name)),
-                    };
-                    let source = reference.source.unwrap_or(0);
-                    format!("{source} {}{name}", reference.node)
-                }
-                other => other.to_string(),
-            };
+            let value = show_value(&attribute.value);
             let kind = attribute_type(&attribute.value).to_lowercase();
             let _ = writeln!(out, "{indent} set {} {kind} {value}", attribute.key);
         }

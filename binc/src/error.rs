@@ -15,13 +15,19 @@ pub enum InvalidOperation {
     /// A node can't be moved into itself or one of its descendants
     MoveIntoItself(NodeId),
     /// The index is larger than the number of children
-    IndexOutOfRange { index: usize, count: usize },
+    IndexOutOfRange {
+        index: usize,
+        count: usize,
+    },
     /// Ids from 2^31 are aliases, which are not allowed in a document
     IdOutOfRange(usize),
     /// Type 0 is the undefined type and can't have a name
     UndefinedTypeName,
     /// Another id in the same dictionary has this name
-    DuplicateName { name: String, id: usize },
+    DuplicateName {
+        name: String,
+        id: usize,
+    },
     /// The operation refers to a comment that was never added (SP14)
     CommentNotFound(CommentId),
     /// The comment can't be added, because the id is in use
@@ -50,6 +56,14 @@ pub enum InvalidOperation {
     OnlyRead,
     /// The attribute is not an array (SP10)
     NotAnArray,
+    NotAText,
+    /// A position in a text that is not between two characters, or after the end (SP19)
+    TextPosition {
+        start: usize,
+        length: usize,
+    },
+    /// Characters can't have this type of value as a format
+    NotAFormat,
     /// The array may be valid, but this program, or the limit that it was given, can't handle it (SP10)
     TooLarge,
     /// An operation on an array doesn't fit (SP10)
@@ -90,11 +104,22 @@ impl Display for InvalidOperation {
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),
-            TooLarge => write!(f, "the array is too large for this program or server"),
+            NotAText => write!(f, "the attribute is not a text"),
+            TextPosition { start, length } => {
+                write!(
+                    f,
+                    "there are no {length} bytes with whole characters at {start}"
+                )
+            }
+            NotAFormat => write!(f, "a format can't have this type of value"),
+            TooLarge => write!(
+                f,
+                "the array or text is too large for this program or server"
+            ),
             Array(reason) => write!(f, "{reason}"),
             OldPosition => write!(
                 f,
-                "somebody else has inserted or removed elements in the array, or replaced it"
+                "somebody else has inserted or removed elements in the array, or replaced it or the text"
             ),
             Malformed(reason) => write!(f, "malformed data: {reason}"),
         }

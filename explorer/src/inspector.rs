@@ -322,6 +322,14 @@ impl Inspector {
             AttributeValue::Image(_) => self.picture(id, key, &name, value, cx),
             AttributeValue::Array(array) => values::array(self, id, key, &name, array, cx),
             AttributeValue::Binary(data) => values::binary(self, id, &name, data, cx),
+            AttributeValue::Text(text) => div()
+                .child(text.to_string().chars().take(2000).collect::<String>())
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .child("A text with formats can't be edited here"),
+                )
+                .into_any_element(),
             AttributeValue::String(text) if text.len() > LONGEST => div()
                 .child(text.chars().take(2000).collect::<String>())
                 .child(

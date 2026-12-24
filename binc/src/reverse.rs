@@ -1,6 +1,6 @@
 //! Edits that reverse other edits. Used to undo in a shared document, where the journal can only grow.
 
-use crate::alias::{IdKind, defined_name};
+use crate::alias::{AliasMap, IdKind, defined_name};
 use crate::array::{Array, Data, Splice};
 use crate::attributes::{AttributeEntry, AttributeValue};
 use crate::comments::CommentId;
@@ -9,7 +9,9 @@ use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
 use crate::operation::Operation;
 use crate::place::Place;
+use crate::shift::{Movable, Shift, cross, is_same};
 use crate::source::Source;
+use crate::text::Text;
 
 /// A step of undoing or redoing a transaction. It can be made much later than it was planned, when the document
 /// has also been changed by others. So each step knows what the transaction did, and is only made as long as
@@ -29,6 +31,25 @@ pub(crate) enum Step {
         from: Option<AttributeValue>,
     },
     Array(ArrayStep),
+    /// Replace characters of a text. Others may have changed it since, and then the position is moved past that, so this only
+    /// removes what is still there of what the transaction inserted.
+    SpliceText {
+        node: NodeId,
+        attribute: usize,
+        start: usize,
+        remove: usize,
+        insert: Text,
+    },
+    /// Set a format of characters of a text, where it is still `from`
+    FormatText {
+        node: NodeId,
+        attribute: usize,
+        start: usize,
+        length: usize,
+        format: usize,
+        to: Option<AttributeValue>,
+        from: Option<AttributeValue>,
+    },
     /// Set or remove a tag. There is nothing to do if somebody else has done that since.
     SetTag {
         node: NodeId,
@@ -72,6 +93,108 @@ pub(crate) enum Step {
     },
 }
 
+impl Movable for Step {
+    fn shift(&self, aliases: &AliasMap) -> Option<Shift> {
+        let Step::SpliceText {
+            node,
+            attribute,
+            start,
+            remove,
+            insert,
+        } = self
+        else {
+            return None;
+        };
+        let mut shift = Shift {
+            node: *node,
+            attribute: *attribute,
+            start: *start,
+            remove: *remove,
+            insert: insert.len(),
+        };
+        shift.resolve(aliases);
+        Some(shift)
+    }
+
+    fn replaces(&self, shift: &Shift, aliases: &AliasMap) -> bool {
+        match self {
+            Step::SetAttribute {
+                node, attribute, ..
+            } => is_same(shift, *node, *attribute, aliases),
+            _ => false,
+        }
+    }
+
+    fn is_in(&self, shift: &Shift, aliases: &AliasMap) -> bool {
+        match self {
+            Step::SpliceText {
+                node, attribute, ..
+            }
+            | Step::FormatText {
+                node, attribute, ..
+            } => is_same(shift, *node, *attribute, aliases),
+            _ => false,
+        }
+    }
+
+    fn moved(self, shift: &Shift) -> Vec<Step> {
+        match self {
+            Step::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+            } => {
+                let own = Shift {
+                    start,
+                    remove,
+                    insert: insert.len(),
+                    ..*shift
+                };
+                let mut insert = Some(insert);
+                let parts = own.past(shift, true).into_iter();
+                let steps = parts.map(|part| Step::SpliceText {
+                    node,
+                    attribute,
+                    start: part.start,
+                    remove: part.remove,
+                    insert: insert.take_if(|_| part.has_insert).unwrap_or_default(),
+                });
+                let is_something = |step: &Step| match step {
+                    Step::SpliceText { remove, insert, .. } => *remove > 0 || !insert.is_empty(),
+                    _ => true,
+                };
+                steps.filter(is_something).collect()
+            }
+            Step::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                format,
+                to,
+                from,
+            } => {
+                let range = shift.range(start..start + length);
+                if range.is_empty() {
+                    return vec![];
+                }
+                vec![Step::FormatText {
+                    node,
+                    attribute,
+                    start: range.start,
+                    length: range.len(),
+                    format,
+                    to,
+                    from,
+                }]
+            }
+            other => vec![other],
+        }
+    }
+}
+
 /// Put back what was in a part of an array
 #[derive(Debug, Clone)]
 pub(crate) struct ArrayStep {
@@ -88,22 +211,164 @@ pub(crate) struct ArrayStep {
     is_lost: bool,
 }
 
-/// Give up the steps whose positions are not known any more after others have changed arrays
+/// Give up the steps whose positions are not known any more after others have changed arrays or replaced texts
 pub(crate) fn forget_positions<'a>(
     steps: impl IntoIterator<Item = &'a mut Step>,
     moved: &Moved,
     resolve: impl Fn(IdKind, usize) -> usize,
 ) {
     for step in steps {
-        if let Step::Array(step) = step {
-            let node = NodeId::new(resolve(IdKind::Node, step.node.index()));
-            let attribute = resolve(IdKind::Attribute, step.attribute);
-            step.is_lost |= moved.contains(node, attribute);
+        let is_moved = |node: NodeId, attribute: usize| {
+            let node = NodeId::new(resolve(IdKind::Node, node.index()));
+            moved.contains(node, resolve(IdKind::Attribute, attribute))
+        };
+        match step {
+            Step::Array(step) => step.is_lost |= is_moved(step.node, step.attribute),
+            Step::SpliceText {
+                node,
+                attribute,
+                remove,
+                insert,
+                ..
+            } if is_moved(*node, *attribute) => (*remove, *insert) = (0, Text::new()),
+            Step::FormatText {
+                node,
+                attribute,
+                length,
+                ..
+            } if is_moved(*node, *attribute) => *length = 0,
+            _ => {}
         }
     }
 }
 
+/// Move the positions in the steps of several transactions past changes that others have made. The steps are in the order
+/// in which they are going to be made. Returns what becomes of the changes if they are made after all of that instead.
+pub(crate) fn shift_steps<'a, S: StepList + 'a>(
+    transactions: impl IntoIterator<Item = &'a mut S>,
+    shifts: &[Shift],
+    aliases: &AliasMap,
+) -> Vec<Shift> {
+    let mut shifts = shifts.to_vec();
+    for transaction in transactions {
+        if shifts.is_empty() {
+            break;
+        }
+        if let Some(steps) = transaction.steps() {
+            shifts = cross(steps, shifts, aliases);
+        }
+    }
+    shifts
+}
+
+/// Steps are left out if they are not possible any more. Those of earlier transactions, which come next, have positions in
+/// texts and arrays as if all had been made, so they have to be corrected or given up.
+pub(crate) struct Difference {
+    planned: Vec<Shift>,
+    done: Vec<Shift>,
+    /// The arrays in which elements should have been inserted or removed
+    arrays: Vec<(NodeId, usize)>,
+    arrays_done: Vec<(NodeId, usize)>,
+}
+
+impl Difference {
+    pub fn new(steps: &[Step], aliases: &AliasMap) -> Difference {
+        let array = |step: &Step| match step {
+            Step::Array(step) if step.moves_elements() => {
+                let node = aliases.resolve(IdKind::Node, step.node.index());
+                let attribute = aliases.resolve(IdKind::Attribute, step.attribute);
+                Some((NodeId::new(node), attribute))
+            }
+            _ => None,
+        };
+        Difference {
+            planned: steps.iter().filter_map(|s| s.shift(aliases)).collect(),
+            done: vec![],
+            arrays: steps.iter().filter_map(array).collect(),
+            arrays_done: vec![],
+        }
+    }
+
+    /// Somebody has given up what the steps would reverse, which did `shifts` in texts. In arrays it is the same.
+    pub fn instead_of(steps: &[Step], shifts: Vec<Shift>, aliases: &AliasMap) -> Difference {
+        let planned = Difference::new(steps, aliases);
+        Difference {
+            done: shifts,
+            arrays_done: planned.arrays.clone(),
+            ..planned
+        }
+    }
+
+    pub fn set_done(&mut self, operations: &[Operation], aliases: &AliasMap) {
+        let operations = operations.iter();
+        self.done = operations
+            .clone()
+            .filter_map(|o| o.shift(aliases))
+            .collect();
+        let array = |operation: &Operation| match operation {
+            Operation::SpliceArray {
+                node, attribute, ..
+            } => {
+                let node = aliases.resolve(IdKind::Node, node.index());
+                let attribute = aliases.resolve(IdKind::Attribute, *attribute);
+                Some((NodeId::new(node), attribute))
+            }
+            _ => None,
+        };
+        self.arrays_done = operations.filter_map(array).collect();
+    }
+
+    pub fn correct<S: StepList>(&self, earlier: &mut [S], aliases: &AliasMap) {
+        let Difference { planned, done, .. } = self;
+        let same = planned.iter().zip(done).take_while(|(a, b)| a == b);
+        let same = same.count();
+        let undone = planned[same..].iter().rev().map(|shift| shift.inverse());
+        let shifts: Vec<_> = undone.chain(done[same..].iter().copied()).collect();
+        shift_steps(earlier.iter_mut().rev(), &shifts, aliases);
+
+        if self.arrays != self.arrays_done {
+            let mut moved = Moved::default();
+            for (node, attribute) in &self.arrays {
+                moved.note_array(*node, *attribute);
+            }
+            let steps = earlier.iter_mut().filter_map(StepList::steps).flatten();
+            forget_positions(steps, &moved, |kind, id| aliases.resolve(kind, id));
+        }
+    }
+}
+
+pub(crate) trait StepList {
+    /// `None` if the transaction can't be reversed
+    fn steps(&mut self) -> Option<&mut Vec<Step>>;
+}
+
+impl StepList for Vec<Step> {
+    fn steps(&mut self) -> Option<&mut Vec<Step>> {
+        Some(self)
+    }
+}
+
+impl StepList for Option<Vec<Step>> {
+    fn steps(&mut self) -> Option<&mut Vec<Step>> {
+        self.as_mut()
+    }
+}
+
 impl ArrayStep {
+    fn moves_elements(&self) -> bool {
+        // Also if as many are inserted, because those are others
+        self.axis.is_some()
+    }
+
+    /// Whether the positions in this are not known any more if the other one is left out, which comes first
+    pub fn relies_on(&self, other: &ArrayStep) -> bool {
+        other.moves_elements() && (self.node, self.attribute) == (other.node, other.attribute)
+    }
+
+    pub fn give_up(&mut self) {
+        self.is_lost = true;
+    }
+
     /// `None` if the array has another size now, or other elements in this part, because somebody else has
     /// changed it since
     pub fn operation(&self, nodes: &NodeStore) -> Option<Operation> {
@@ -212,11 +477,56 @@ impl Position {
 /// The steps for two single edits of the same thing that were merged into one: undo goes back to before the
 /// first, as long as the result of the second is still there
 pub(crate) fn merge(first: &mut Option<Vec<Step>>, second: Option<Vec<Step>>) {
+    if let (Some(first), Some(second)) = (first.as_mut(), second.as_ref())
+        && let [Step::SpliceText { .. }] = second.as_slice()
+    {
+        return merge_typing(first, second[0].clone());
+    }
     if let (Some([first]), Some(second)) = (first.as_deref_mut(), second)
         && let Some(second) = second.into_iter().next()
     {
         first.merge(second);
     }
+}
+
+/// Reverse the last edit of a text before the others
+fn merge_typing(steps: &mut Vec<Step>, last: Step) {
+    if let (
+        Some(Step::SpliceText {
+            node,
+            attribute,
+            start,
+            remove,
+            insert,
+        }),
+        Step::SpliceText {
+            node: last_node,
+            attribute: last_attribute,
+            start: last_start,
+            remove: last_remove,
+            insert: last_insert,
+        },
+    ) = (steps.first_mut(), &last)
+        && (*node, *attribute) == (*last_node, *last_attribute)
+    {
+        if last_insert.is_empty() && *last_start == *start + *remove {
+            *remove += last_remove;
+            return;
+        }
+        if *last_remove == 0 && *remove == 0 {
+            if *start == *last_start + last_insert.len() {
+                let mut joined = last_insert.clone();
+                joined.append(insert);
+                (*start, *insert) = (*last_start, joined);
+                return;
+            }
+            if start == last_start {
+                insert.append(last_insert);
+                return;
+            }
+        }
+    }
+    steps.insert(0, last);
 }
 
 impl Step {
@@ -338,6 +648,47 @@ pub(crate) fn reverse(
                 is_lost: false,
             })
         }
+        (
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                insert,
+                ..
+            },
+            Before::Text(removed),
+        ) => Step::SpliceText {
+            node: *node,
+            attribute: *attribute,
+            start: *start,
+            remove: insert.len(),
+            insert: removed.clone(),
+        },
+        (
+            Operation::FormatText {
+                node,
+                attribute,
+                start,
+                format,
+                value,
+                ..
+            },
+            Before::Text(old),
+        ) => {
+            let runs = old.runs().into_iter();
+            let runs = runs.map(|(range, formats)| (range, formats.get(*format).cloned()));
+            let changed = runs.filter(|(_, old)| !is_same_value(old.as_ref(), value.as_ref()));
+            let steps = changed.map(|(range, old)| Step::FormatText {
+                node: *node,
+                attribute: *attribute,
+                start: start + range.start,
+                length: range.len(),
+                format: *format,
+                to: old,
+                from: value.clone(),
+            });
+            return Some(steps.collect());
+        }
         (Operation::RemoveAttribute { node, attribute }, Before::Attribute(old)) => {
             if old.is_none() {
                 return Some(vec![]);
@@ -434,6 +785,8 @@ pub(crate) enum Before {
     Attribute(Option<AttributeValue>),
     /// The part of an array
     Elements(Array),
+    /// The part of a text
+    Text(Text),
     Tag(bool),
     DefinedName(Option<String>),
     Source(Option<Source>),
@@ -489,6 +842,23 @@ impl Before {
                 let removed = array.slice(splice.axis, splice.start, splice.remove);
                 Before::Elements(removed.ok()?)
             }
+            Operation::SpliceText {
+                node,
+                attribute,
+                start,
+                remove: length,
+                ..
+            }
+            | Operation::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                ..
+            } => match nodes.get(*node)?.get_attribute(*attribute)? {
+                AttributeValue::Text(text) => Before::Text(text.slice(*start, *length).ok()?),
+                _ => return None,
+            },
             Operation::SetTag { node, tag } | Operation::RemoveTag { node, tag } => {
                 Before::Tag(nodes.get(*node)?.tags.contains(tag))
             }
@@ -527,6 +897,9 @@ pub(crate) fn is_still_set(operation: &Operation, nodes: &NodeStore) -> bool {
 pub(crate) fn is_same_value(a: Option<&AttributeValue>, b: Option<&AttributeValue>) -> bool {
     if let (Some(AttributeValue::Array(a)), Some(AttributeValue::Array(b))) = (a, b) {
         // Compressing them would take long
+        return a == b;
+    }
+    if let (Some(AttributeValue::Text(a)), Some(AttributeValue::Text(b))) = (a, b) {
         return a == b;
     }
     let encode = |value: Option<&AttributeValue>| {
@@ -600,6 +973,8 @@ pub(crate) fn changed_node(operation: &Operation) -> Option<NodeId> {
         | Operation::SetArray { node, .. }
         | Operation::UpdateArray { node, .. }
         | Operation::SpliceArray { node, .. }
+        | Operation::SpliceText { node, .. }
+        | Operation::FormatText { node, .. }
         | Operation::RemoveAttribute { node, .. }
         | Operation::SetTag { node, .. }
         | Operation::RemoveTag { node, .. } => Some(*node),

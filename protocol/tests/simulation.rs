@@ -17,6 +17,7 @@ use binc::node_store::{FIRST_ALIAS, Node, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::replica::Replica;
 use binc::source::Reference;
+use binc::text::{Inherit, Selection, Text};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -35,19 +36,21 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
+const ROOT: NodeId = NodeId::ROOT_NODE;
 const CLIENTS: usize = 8;
 /// In milliseconds. After this, there are no more edits and faults.
 const END: u64 = 20_000;
 const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
 const ARRAY: &str = "rows";
+const TEXT: &str = "text";
 /// Much less than usual, so that there are many
 const CHECKPOINT_DISTANCE: usize = 500;
 /// When the simulation starts. 0 would mean that the time is unknown.
 const START: u64 = 1_000_000;
 const NAMES: [&str; 5] = ["red", "green", "blue", "white", ""];
 
-/// SplitMix64
-struct Random(u64);
+/// SplitMix64, and the number of letters that were typed
+struct Random(u64, u32);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -348,9 +351,15 @@ struct Peer {
     made: Vec<Vec<Uuid>>,
     /// The nodes that the user selected last, if any, for each document
     selected: Vec<Option<Vec<NodeId>>>,
+    /// What they did to the text in the root
+    texts: BTreeMap<Uuid, TextChange>,
+    /// The letters that were changed by undo or redo
+    undone: BTreeSet<char>,
     rejected: BTreeSet<Uuid>,
     /// Those of which nobody knew whether they were stored, so the user sent them again as new ones, or gave them up
     unclear: BTreeSet<Uuid>,
+    /// Transactions that weren't possible at some time after what others had done. The server can still accept them.
+    given_up: BTreeSet<Uuid>,
     /// The copies that it has stored
     saved: Vec<Document>,
     /// The paths that this client has seen, also those of others
@@ -415,6 +424,7 @@ fn view(nodes: &NodeStore) -> String {
                 let value = match &a.value {
                     AttributeValue::Array(array) => check_rows(array),
                     AttributeValue::Reference(reference) => show_reference(nodes, reference),
+                    AttributeValue::Text(text) => show_text(nodes, text),
                     value => format!("{value:?}"),
                 };
                 (nodes.attribute_names.get(a.key), value)
@@ -439,6 +449,158 @@ fn view(nodes: &NodeStore) -> String {
     writeln!(out, "{sources:?}").unwrap();
     add(nodes, nodes.root(), 0, &mut out);
     out
+}
+
+fn show_text(nodes: &NodeStore, text: &Text) -> String {
+    let mut out = String::new();
+    for (range, formats) in text.runs() {
+        write!(out, "{}", text.string(range)).unwrap();
+        // The order of the ids can change when they are confirmed
+        let formats = formats.iter().map(|(id, value)| {
+            let name = nodes.attribute_names.get(nodes.resolve_attribute(id));
+            let value = match value {
+                AttributeValue::Reference(reference) => show_reference(nodes, reference),
+                value => value.to_string(),
+            };
+            (name.map(str::to_string), value)
+        });
+        writeln!(out, " {:?}", formats.collect::<BTreeSet<_>>()).unwrap();
+    }
+    out
+}
+
+fn root_text(nodes: &NodeStore) -> Option<&Text> {
+    let key = nodes.attribute_names.get_index(TEXT)?;
+    match nodes.root().get_attribute(key)? {
+        AttributeValue::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The letters of the text in the root. Each is typed only once, so it tells who typed it.
+fn letters(nodes: &NodeStore) -> Vec<char> {
+    root_text(nodes).map_or(vec![], |text| text.to_string().chars().collect())
+}
+
+fn letter(client: usize, count: u32) -> char {
+    char::from_u32(0x10000 + ((client as u32) << 15) + count).unwrap()
+}
+
+fn typed_by(letter: char) -> usize {
+    ((letter as u32 - 0x10000) >> 15) as usize
+}
+
+/// The letters that have the format of a client
+fn formatted(nodes: &NodeStore, client: usize) -> BTreeSet<char> {
+    let key = nodes.attribute_names.get_index(&format!("format {client}"));
+    let Some((text, key)) = root_text(nodes).zip(key) else {
+        return BTreeSet::new();
+    };
+    let chunks = text.chunks().filter(|(_, f)| f.get(key).is_some());
+    chunks.flat_map(|(part, _)| part.chars()).collect()
+}
+
+/// What an action of a user did to the text in the root
+#[derive(Default, Clone, Debug)]
+struct TextChange {
+    inserted: Vec<char>,
+    removed: Vec<char>,
+    formatted: Vec<char>,
+    /// Neighbours afterwards, of which one is new
+    order: Vec<(char, char)>,
+}
+
+impl TextChange {
+    fn new(before: &NodeStore, after: &NodeStore, client: usize) -> TextChange {
+        let (old, new) = (letters(before), letters(after));
+        let old_set: BTreeSet<_> = old.iter().copied().collect();
+        let new_set: BTreeSet<_> = new.iter().copied().collect();
+        let is_new = |c: &char| !old_set.contains(c);
+        // A new letter gets the formats of the ones next to it, which can be others in the end
+        let is_old = |c: &char| old_set.contains(c) && new_set.contains(c);
+        let order = new.windows(2).filter(|p| p.iter().any(is_new));
+        let formats = (formatted(before, client), formatted(after, client));
+        TextChange {
+            inserted: new.iter().copied().filter(is_new).collect(),
+            removed: old
+                .iter()
+                .copied()
+                .filter(|c| !new_set.contains(c))
+                .collect(),
+            formatted: formats
+                .0
+                .symmetric_difference(&formats.1)
+                .copied()
+                .filter(is_old)
+                .collect(),
+            order: order.map(|p| (p[0], p[1])).collect(),
+        }
+    }
+
+    fn add(&mut self, other: TextChange) {
+        // What was typed and removed again before it was sent never existed
+        self.inserted.retain(|c| !other.removed.contains(c));
+        self.inserted.extend(other.inserted);
+        self.removed.extend(other.removed);
+        self.formatted.extend(other.formatted);
+        self.order.extend(other.order);
+    }
+}
+
+fn edit_text(
+    tx: &mut Transaction,
+    random: &mut Random,
+    client: usize,
+    node: NodeId,
+    other: NodeId,
+) -> Result<(), Error> {
+    let key = tx.nodes().attribute_names.get_index(TEXT);
+    let value = key.and_then(|k| tx.nodes().get(node)?.get_attribute(k));
+    let Some(AttributeValue::Text(text)) = value.cloned() else {
+        // The one in the root is always there, once it has been received
+        return match node == ROOT {
+            true => Ok(()),
+            false => tx.set_attribute(node, TEXT, Text::from("a new text")),
+        };
+    };
+    if node != ROOT && random.chance(20) {
+        return match random.chance(50) {
+            true => tx.remove_attribute(node, TEXT),
+            false => tx.set_attribute(node, TEXT, Text::from("another text")),
+        };
+    }
+    let string = text.to_string();
+    let mut positions: Vec<usize> = string.char_indices().map(|(i, _)| i).collect();
+    positions.push(string.len());
+    // Go on where this client has typed last, or somewhere else
+    let own = string.char_indices().filter(|(_, c)| {
+        *c as u32 >= 0x10000 && typed_by(*c) == client && random.1 == *c as u32 & 0x7fff
+    });
+    let own = own.map(|(i, c)| i + c.len_utf8()).next_back();
+    let start = match own {
+        Some(own) if random.chance(80) => positions.iter().position(|p| *p == own).unwrap(),
+        _ => random.below(positions.len()),
+    };
+    let end = (start + random.below(4)).min(positions.len() - 1);
+    let (from, length) = (positions[start], positions[end] - positions[start]);
+    match random.below(10) {
+        0..=5 => {
+            random.1 += 1;
+            let new = letter(client, random.1).to_string();
+            let remove = if random.chance(80) { 0 } else { length };
+            let inherit = random.pick(&[Inherit::None, Inherit::Before, Inherit::After]);
+            tx.splice_text(node, TEXT, from, remove, &new, inherit)
+        }
+        6..=7 => tx.splice_text(node, TEXT, from, length, "", Inherit::None),
+        8 => {
+            let name = format!("format {client}");
+            tx.format_text(node, TEXT, from, length, &name, Some(true.into()))
+        }
+        _ => {
+            let value = random.chance(70).then(|| Reference::here(other).into());
+            tx.format_text(node, TEXT, from, length, "link", value)
+        }
+    }
 }
 
 /// The node may be gone, which is not the same as one that never existed
@@ -578,6 +740,13 @@ fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
             );
         }
     }
+    let after_letters: BTreeSet<_> = letters(after).into_iter().collect();
+    for letter in letters(before) {
+        if !after_letters.contains(&letter) {
+            let typed_by = typed_by(letter);
+            assert_eq!(typed_by, client, "client {client} at {now} undoes typing");
+        }
+    }
     for (id, source) in before.sources() {
         if after.source(id) != Some(source) {
             let name = &source.name;
@@ -644,8 +813,13 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
-    match random.below(32) {
-        28.. => edit_reference(tx, random, client, node, other),
+    match random.below(42) {
+        32.. => {
+            // Mostly in the same one
+            let node = if random.chance(80) { ROOT } else { node };
+            edit_text(tx, random, client, node, other)
+        }
+        28..=31 => edit_reference(tx, random, client, node, other),
         24..=27 => {
             // Mostly on the same one, so that several people answer
             let node = if random.chance(60) { nodes[0] } else { node };
@@ -717,9 +891,83 @@ fn start_server(disk: Disk, max_size: usize, has_login: bool, keep: Option<u64>)
     }
 }
 
+/// The letter in front of the cursor, if there is one, and all of them
+fn cursor(replica: &Replica) -> (Option<char>, Vec<char>) {
+    let letters = letters(replica.nodes());
+    let selection = replica.selection().filter(|s| s.node == ROOT);
+    let before = selection.map(|selection| {
+        let mut end = 0;
+        let mut before = letters.iter().take_while(|c| {
+            end += c.len_utf8();
+            end <= selection.head
+        });
+        before.by_ref().last().copied()
+    });
+    (before.flatten(), letters)
+}
+
+/// Every letter is there that was typed and that nobody has removed, in the right order, and with the formats that it got
+fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
+    let stored: BTreeSet<_> = stored.iter().collect();
+    let final_letters = letters(nodes);
+    let places: BTreeMap<char, usize> = final_letters.iter().copied().zip(0..).collect();
+    assert!(places.len() <= final_letters.len());
+    let mut unsure: BTreeSet<char> = peers.iter().flat_map(|p| &p.undone).copied().collect();
+    let changes = |peer: usize| peers[peer].texts.iter().map(move |(id, c)| (peer, id, c));
+    let all: Vec<_> = (0..peers.len()).flat_map(changes).collect();
+    for (peer, id, change) in &all {
+        if peers[*peer].unclear.contains(id) {
+            unsure.extend(change.inserted.iter().chain(&change.removed));
+            unsure.extend(&change.formatted);
+        }
+    }
+    let accepted: Vec<_> = all
+        .iter()
+        .filter(|(_, id, _)| stored.contains(id))
+        .collect();
+    let removed = accepted.iter().flat_map(|(_, _, c)| &c.removed);
+    let removed: BTreeSet<_> = removed.copied().collect();
+    for (peer, id, change) in &all {
+        let is_stored = stored.contains(id);
+        for letter in change.inserted.iter().filter(|c| !unsure.contains(c)) {
+            let is_expected = is_stored && !removed.contains(letter);
+            let is_there = places.contains_key(letter);
+            // It can be in the other document
+            assert!(
+                is_there == is_expected || !is_stored,
+                "{peer} typed {letter:?}, {is_there}"
+            );
+        }
+        let format = formatted(nodes, *peer);
+        for letter in change.formatted.iter().filter(|_| is_stored) {
+            let is_there = places.contains_key(letter) && !unsure.contains(letter);
+            assert!(
+                !is_there || format.contains(letter),
+                "{peer} formatted {letter:?}"
+            );
+        }
+    }
+    for letter in removed.iter().filter(|c| !unsure.contains(c)) {
+        assert!(!places.contains_key(letter), "{letter:?} was removed");
+    }
+    // What was typed after one that was given up doesn't know its letters any more
+    let given_up = all
+        .iter()
+        .filter(|(peer, id, _)| peers[*peer].given_up.contains(id));
+    unsure.extend(given_up.flat_map(|(_, _, c)| &c.inserted));
+    for (a, b) in accepted.iter().flat_map(|(_, _, c)| &c.order) {
+        if !unsure.contains(a)
+            && !unsure.contains(b)
+            && let (Some(a), Some(b)) = (places.get(a), places.get(b))
+        {
+            assert!(a < b, "the order has changed");
+        }
+    }
+}
+
 impl Simulation {
     fn new(seed: u64) -> Simulation {
-        let mut random = Random(seed);
+        let mut random = Random(seed, 0);
         let max_size = random.pick(&[300, 1000, 1 << 20]);
         let disk = Disk::default();
         let failure = disk.failure.clone();
@@ -744,6 +992,8 @@ impl Simulation {
         for path in paths {
             let path = path.to_string();
             let mut document = Document::default();
+            let text = |tx: &mut Transaction| tx.set_attribute(ROOT, TEXT, Text::new());
+            document.transact(text).unwrap();
             ids.push(document.get_or_assign_id().unwrap());
             let mut operations = vec![];
             let range = 0..document.num_operations();
@@ -770,8 +1020,11 @@ impl Simulation {
                 documents,
                 link: None,
                 latency: random.time(latency),
+                texts: BTreeMap::new(),
+                undone: BTreeSet::new(),
                 rejected: BTreeSet::new(),
                 unclear: BTreeSet::new(),
+                given_up: BTreeSet::new(),
                 saved: vec![Document::default(); paths.len()],
                 paths: PATHS.map(str::to_string).to_vec(),
                 forgotten: BTreeSet::new(),
@@ -1253,9 +1506,16 @@ impl Simulation {
             peer.documents.iter().map(state).collect()
         };
         let before = state(&self.peers[i]);
+        let cursors = |peer: &Peer| -> Vec<_> {
+            let replicas = peer
+                .documents
+                .iter()
+                .map(|d| peer.client.replica(*d).unwrap());
+            replicas.map(cursor).collect()
+        };
+        let cursors_before = cursors(&self.peers[i]);
         // Not possible after what the client knew, so the user went on without them
-        let given_up: BTreeSet<Uuid> = {
-            let peer = &self.peers[i];
+        let given_up = |peer: &Peer| -> BTreeSet<Uuid> {
             let replicas = peer
                 .documents
                 .iter()
@@ -1263,6 +1523,24 @@ impl Simulation {
             let drafts = replicas.flat_map(|r| r.drafts());
             let drafts = drafts.filter(|d| d.known.is_none());
             drafts.filter_map(|d| d.info.id).collect()
+        };
+        let given_up_before = given_up(&self.peers[i]);
+        // Those that were removed and came back, both by changes that the server may reject
+        let restored: BTreeSet<char> = {
+            let peer = &self.peers[i];
+            let documents = peer.documents.iter();
+            let replicas = documents.filter_map(|d| peer.client.replica(*d));
+            let restored = replicas.flat_map(|r| {
+                let confirmed = letters(&r.confirmed().nodes);
+                let operations = r.drafts().flat_map(|d| &d.operations);
+                let inserted = operations.filter_map(|o| match o {
+                    Operation::SpliceText { insert, .. } => Some(insert.chars()),
+                    _ => None,
+                });
+                let inserted = inserted.flatten().filter(move |c| confirmed.contains(c));
+                inserted.collect::<Vec<_>>()
+            });
+            restored.collect()
         };
         // As if there were a bug that makes the copies different
         let mut bytes = bytes.to_vec();
@@ -1280,6 +1558,34 @@ impl Simulation {
         let after = state(&self.peers[i]);
         let is_too_large = self.events(i);
 
+        // The cursor stays behind the same letter, unless that was removed, even if it came back at once
+        let has_removed = |(d, before): (&DocumentId, &(_, _, usize, _))| {
+            let replica = self.peers[i].client.replica(*d).unwrap();
+            let operations = replica.confirmed().journal.operations().iter();
+            operations
+                .skip(before.2)
+                .any(|o| matches!(o, Operation::SpliceText { remove: 1.., .. }))
+        };
+        let documents = self.peers[i].documents.iter();
+        let has_removed = documents.zip(&before).any(has_removed);
+        // Otherwise, what was received before isn't in the view yet
+        let is_live = before.iter().all(|s| s.0 == Some(Status::Live));
+        let given_up_now = given_up(&self.peers[i]);
+        let is_same = given_up_now.is_subset(&given_up_before);
+        self.peers[i].given_up.extend(given_up_now);
+        let cursors = cursors_before.into_iter().zip(cursors(&self.peers[i]));
+        for (before, (after, letters)) in cursors.map(|(b, a)| (b.0, a)) {
+            if let (Some(before), Some(after)) = (before, after)
+                && letters.contains(&before)
+                && !restored.contains(&before)
+                && !has_removed
+                && is_live
+                && is_same
+            {
+                assert_eq!(before, after, "client {i} at {}", self.now);
+            }
+        }
+
         // As long as nobody else changes anything, the user sees no difference when the server answers,
         // whether it accepts the changes or not
         for (d, (before, after)) in before.iter().zip(&after).enumerate() {
@@ -1293,7 +1599,7 @@ impl Simulation {
                 // it possible again. Then the user sees it again.
                 Operation::Transaction { info, .. } | Operation::Snapshot { info } => {
                     info.id.is_some_and(|id| {
-                        self.peers[i].made[d].contains(&id) && !given_up.contains(&id)
+                        self.peers[i].made[d].contains(&id) && !given_up_before.contains(&id)
                     })
                 }
                 Operation::Checkpoint { .. } => true,
@@ -1387,7 +1693,23 @@ impl Simulation {
             let name = format!("{i}");
             client.set_presence(document, Presence { name, nodes });
         }
-        match random.below(21) {
+        if random.chance(20) {
+            let nodes = client.replica(document).unwrap().nodes();
+            let letters = letters(nodes);
+            let count = random.below(letters.len() + 1);
+            let head = letters[..count].iter().map(|c| c.len_utf8()).sum();
+            let attribute = nodes.attribute_names.get_index(TEXT);
+            let selection = attribute.map(|attribute| Selection {
+                node: ROOT,
+                attribute,
+                anchor: head,
+                head,
+            });
+            client.set_selection(document, selection);
+        }
+        let before = client.replica(document).unwrap().snapshot();
+        let action = random.below(21);
+        match action {
             20 => {
                 let before = view(client.replica(document).unwrap().nodes());
                 let info = TransactionInfo::default();
@@ -1440,7 +1762,20 @@ impl Simulation {
         }
         let drafts = client.replica(document).unwrap().drafts();
         let drafts: Vec<Uuid> = drafts.map(|d| d.info.id.unwrap()).collect();
+        let after = client.replica(document).unwrap().nodes();
+        let change = TextChange::new(&before, after, i);
         let peer = &mut self.peers[i];
+        if action <= 2 {
+            let changed = [&change.inserted, &change.removed, &change.formatted];
+            peer.undone.extend(changed.into_iter().flatten());
+        } else if let Some(id) = drafts.last().filter(|_| rejected.is_empty()) {
+            // A letter can be added to the last one
+            peer.texts.entry(*id).or_default().add(change);
+        } else {
+            // One that was too large, so nothing can be said about it
+            let changed = [&change.inserted, &change.removed, &change.formatted];
+            peer.undone.extend(changed.into_iter().flatten());
+        }
         for id in rejected.iter().chain(&drafts) {
             if !peer.made[d].contains(id) {
                 peer.made[d].push(*id);
@@ -1540,6 +1875,7 @@ impl Simulation {
             let authors: BTreeMap<_, _> = all.into_iter().collect();
             statistics.compactions += u64::from(stored.journal.beginning() > 0);
 
+            check_letters(&stored.nodes, &self.peers, &ids);
             for (i, peer) in self.peers.iter_mut().enumerate() {
                 let document = peer.documents[d];
                 let replica = peer.client.replica(document).unwrap();

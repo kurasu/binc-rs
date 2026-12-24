@@ -10,6 +10,7 @@ use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
 use binc::operation::TransactionInfo;
 use binc::replica::{Draft, Replica};
+use binc::text::Selection;
 use binc::transaction::Transaction;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{Display, Formatter};
@@ -571,6 +572,13 @@ impl Client {
         if let Some(open) = self.documents.get_mut(&id) {
             open.presence = Some(presence);
             self.send_presence(id);
+        }
+    }
+
+    /// Remember what the user has selected in a text, see `Replica::selection`
+    pub fn set_selection(&mut self, id: DocumentId, selection: Option<Selection>) {
+        if let Some(open) = self.documents.get_mut(&id) {
+            open.replica.set_selection(selection);
         }
     }
 

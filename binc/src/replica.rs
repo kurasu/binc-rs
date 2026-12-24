@@ -6,10 +6,13 @@ use crate::error::Error;
 use crate::hash::{RunningHash, is_checkpoint};
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
+use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
-use crate::reverse::{Step, forget_positions, merge};
+use crate::reverse::{Difference, Step, StepList, forget_positions, merge, shift_steps};
+use crate::shift::{Shift, cross, inverse_shifts};
+use crate::text::Selection;
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
@@ -34,26 +37,43 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Whether elements of an array have other positions afterwards
+    /// Whether this relies on positions that others may have changed
+    fn has_positions(&self) -> bool {
+        has_positions(&self.operations)
+    }
+
+    /// Whether elements of an array or characters of a text have other positions afterwards
     fn moves_elements(&self) -> bool {
         let mut moved = Moved::default();
-        self.operations.iter().for_each(|o| moved.note(o, 0));
+        self.operations.iter().for_each(|o| moved.note_all(o, 0));
         !moved.is_empty()
     }
 
-    /// The arrays in which elements would have moved, if this is not going to happen. Later drafts may have the id
+    /// The arrays in which elements would have moved, if this is not going to happen. With `texts`, also the texts, whose
+    /// positions can be corrected otherwise. Later drafts may have the id
     /// of an attribute with the same name instead of the alias, which only the view knows if an earlier draft
     /// has defined it.
     fn note(&self, moved: &mut Moved, nodes: &NodeStore, aliases: &AliasMap, view: &NodeStore) {
+        self.note_with(moved, nodes, aliases, view, Moved::note);
+    }
+
+    fn note_with(
+        &self,
+        moved: &mut Moved,
+        nodes: &NodeStore,
+        aliases: &AliasMap,
+        view: &NodeStore,
+        note: impl Fn(&mut Moved, &Operation, usize),
+    ) {
         let mut names = AliasMap::default();
         for operation in &self.operations {
             let mut operation = operation.clone();
             aliases.resolve_all(&mut operation);
-            moved.note(&operation, usize::MAX);
+            note(moved, &operation, usize::MAX);
             for aliases in [view, nodes].iter().filter_map(|n| n.aliases.as_ref()) {
                 let mut operation = operation.clone();
                 aliases.map.resolve_all(&mut operation);
-                moved.note(&operation, usize::MAX);
+                note(moved, &operation, usize::MAX);
             }
             if let Some((kind, id, name)) = defined_name(&operation)
                 && let Some(existing) = nodes.names(kind).and_then(|n| n.get_index(name))
@@ -61,7 +81,7 @@ impl Draft {
                 names.insert(kind, id, existing);
             }
             names.resolve_all(&mut operation);
-            moved.note(&operation, usize::MAX);
+            note(moved, &operation, usize::MAX);
         }
     }
 
@@ -214,6 +234,27 @@ impl From<Vec<Draft>> for Unconfirmed {
     }
 }
 
+/// How to undo or redo a transaction
+struct Reversal {
+    /// The transactions that this reverses. There are several if a word was typed while it was being sent.
+    drafts: Vec<Uuid>,
+    /// `None` if that isn't possible
+    steps: Option<Vec<Step>>,
+}
+
+impl StepList for Reversal {
+    fn steps(&mut self) -> Option<&mut Vec<Step>> {
+        self.steps.as_mut()
+    }
+}
+
+/// A change of positions in texts that the view doesn't have yet
+struct Pending {
+    shifts: Vec<Shift>,
+    /// The draft that was given up, if that is the reason
+    given_up: Option<Uuid>,
+}
+
 /// `Draft::known` for something that the document doesn't have yet
 const LATER: usize = usize::MAX - 1;
 
@@ -247,9 +288,17 @@ pub struct Replica {
     aliases: AliasMap,
     session: Uuid,
     counter: u64,
-    /// How to undo each transaction, or `None` if that isn't possible
-    undo: Vec<(Uuid, Option<Vec<Step>>)>,
-    redo: Vec<Vec<Step>>,
+    undo: Vec<Reversal>,
+    redo: Vec<Reversal>,
+    /// What has moved positions in texts since the view was updated. These come after all drafts.
+    pending: Vec<Pending>,
+    /// What the user has selected in a text, as in the view
+    selection: Option<Selection>,
+    /// What was known when the drafts were stored that `resume` continues with, while the document is older than that. `None`
+    /// if it doesn't matter, because none of them has positions.
+    ahead: Option<Ahead>,
+    /// The last edit, if it was typing or removing letters, so that a word can be undone at once
+    typing: Option<Operation>,
 }
 
 impl Replica {
@@ -273,6 +322,10 @@ impl Replica {
             counter: 0,
             undo: vec![],
             redo: vec![],
+            ahead: None,
+            pending: vec![],
+            selection: None,
+            typing: None,
         };
         Arc::make_mut(&mut replica.nodes).aliases = Some(Aliases::default());
         replica
@@ -317,9 +370,20 @@ impl Replica {
                 true => LATER,
                 false => known.revision,
             };
-            // It is 0 if they were stored while the document was received again
             for draft in &mut drafts {
-                draft.known = draft.known.map(|known| known.max(revision));
+                draft.known = match draft.known {
+                    // They were made after an earlier `resume` that was like this one, in an older document
+                    Some(older @ 1..) if older < known.revision => match is_other {
+                        true => (!draft.has_positions()).then_some(LATER),
+                        false => Some(older),
+                    },
+                    // It is 0 if they were stored while the document was received again
+                    draft_known => draft_known.map(|known| known.max(revision)),
+                }
+            }
+            let is_relevant = |d: &Draft| d.known.is_some() && d.has_positions();
+            if revision > journal.len() && drafts.iter().any(is_relevant) {
+                replica.ahead = Some(Ahead { known, is_other });
             }
         }
         replica.drafts = drafts.into();
@@ -354,6 +418,9 @@ impl Replica {
     }
 
     fn known_point(&self) -> KnownPoint {
+        if let Some(ahead) = &self.ahead {
+            return ahead.known.clone();
+        }
         let journal = &self.confirmed.journal;
         let mut end = journal.len();
         while end > 0 && is_checkpoint(&journal.operations()[end - 1]) {
@@ -408,7 +475,7 @@ impl Replica {
         for i in 0..self.unclear {
             let new = self.next_transaction_id();
             let old = self.drafts[i].info.id.replace(new);
-            for (id, _) in &mut self.undo {
+            for id in self.undo.iter_mut().flat_map(|entry| &mut entry.drafts) {
                 if Some(*id) == old {
                     *id = new;
                 }
@@ -508,19 +575,50 @@ impl Replica {
             return result;
         }
         self.redo.clear();
+        self.move_selection(&operations);
         let is_mergeable = is_plain && operations.len() == 1;
+        let typing = operations
+            .first()
+            .filter(|o| is_mergeable && Shift::of(o).is_some());
+        let last = std::mem::replace(&mut self.typing, typing.cloned());
+        if let (Some(last), [operation]) = (last, operations.as_slice())
+            && is_mergeable
+            && let Some(joined) = operation.joined(&last)
+            && let Some(entry) = self.undo.last_mut()
+        {
+            merge(&mut entry.steps, reverse);
+            self.typing = Some(joined.clone());
+            if self.can_merge
+                && self.pending.is_empty()
+                && self.drafts.len() > self.sent
+                && let Some(last) = self.drafts.back_mut()
+                && let Some(first) = last.operations.first()
+                && let Some(joined) = operation.joined(first)
+            {
+                last.operations = vec![joined];
+                return result;
+            }
+            let entry = self.add_draft(info, operations, places, None);
+            if let Some(last) = self.undo.last_mut() {
+                last.drafts.extend(entry.drafts);
+            }
+            self.can_merge = true;
+            return result;
+        }
         if is_mergeable
             && self.can_merge
             && self.drafts.len() > self.sent
             && let Some(last) = self.drafts.back_mut()
-            && operations[0].can_replace(&last.operations[0])
+            // Nothing may be left of it after changes by others
+            && let Some(first) = last.operations.first()
+            && operations[0].can_replace(first)
         {
             // Typing a name is one edit per key. Undo goes back to before the first one.
             last.operations = operations;
             last.places = places;
             last.known = Some(self.view_revision.max(last.known.unwrap_or(0)));
-            if let Some((_, steps)) = self.undo.last_mut() {
-                merge(steps, reverse);
+            if let Some(last) = self.undo.last_mut() {
+                merge(&mut last.steps, reverse);
             }
         } else {
             let entry = self.add_draft(info, operations, places, reverse);
@@ -584,14 +682,14 @@ impl Replica {
         Uuid::from_slice(&hash[..16]).expect("16 bytes")
     }
 
-    /// Returns its id, and how to reverse it if that is possible
+    /// Returns how to reverse it
     fn add_draft(
         &mut self,
         info: TransactionInfo,
-        operations: Vec<Operation>,
+        mut operations: Vec<Operation>,
         places: Vec<Place>,
         reverse: Option<Vec<Step>>,
-    ) -> (Uuid, Option<Vec<Step>>) {
+    ) -> Reversal {
         let id = self.next_transaction_id();
         let info = TransactionInfo {
             id: Some(id),
@@ -602,6 +700,28 @@ impl Replica {
         let is_right = operations
             .iter()
             .all(|operation| moved.check(operation, self.view_revision));
+        // The view is older than what the others know, and it can't be told any more what was new since then
+        let is_restarted = self.again.is_some();
+        let is_too_old = self
+            .ahead
+            .as_ref()
+            .is_some_and(|ahead| ahead.is_other || is_restarted);
+        let is_right = is_right && !(is_too_old && has_positions(&operations));
+        if is_right {
+            for pending in &mut self.pending {
+                let shifts = std::mem::take(&mut pending.shifts);
+                pending.shifts = cross(&mut operations, shifts, &self.aliases);
+            }
+        } else {
+            let shifts = inverse_shifts(&operations, &self.aliases);
+            self.pending.insert(
+                0,
+                Pending {
+                    shifts,
+                    given_up: Some(id),
+                },
+            );
+        }
         let draft = Draft {
             info,
             operations,
@@ -622,7 +742,124 @@ impl Replica {
             );
         }
         self.drafts.push_back(draft);
-        (id, reverse.filter(|_| is_right))
+        Reversal {
+            drafts: vec![id],
+            steps: reverse.filter(|_| is_right),
+        }
+    }
+
+    /// What the user has selected in a text, or where the cursor is. It stays on the same characters while others
+    /// change the text, and is in the view, which can be older than what was received.
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    pub fn set_selection(&mut self, selection: Option<Selection>) {
+        self.selection = selection;
+    }
+
+    /// The selection as it would be in the confirmed document. `None` if the server doesn't know the text yet.
+    pub fn confirmed_selection(&self) -> Option<Selection> {
+        let mut selection = self.selection?;
+        selection.node = self.nodes.resolve(selection.node);
+        let attribute = selection.attribute;
+        selection.attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
+        if !self.pending.is_empty()
+            || selection.node.index() >= FIRST_ALIAS
+            || selection.attribute >= FIRST_ALIAS
+        {
+            return None;
+        }
+        let drafts = self.drafts.iter().rev().filter(|d| d.known.is_some());
+        for draft in drafts {
+            for shift in inverse_shifts(&draft.operations, &self.aliases) {
+                selection = shift.selection(selection, false);
+            }
+        }
+        Some(selection)
+    }
+
+    /// Where a selection in the confirmed document is in the view
+    pub fn selection_in_view(&self, mut selection: Selection) -> Selection {
+        for draft in self.drafts.iter().filter(|d| d.known.is_some()) {
+            for mut shift in draft.operations.iter().filter_map(Shift::of) {
+                shift.resolve(&self.aliases);
+                selection = shift.selection(selection, false);
+            }
+        }
+        selection
+    }
+
+    /// After edits by the user, the cursor is behind what was inserted
+    fn move_selection(&mut self, operations: &[Operation]) {
+        let Some(selection) = &mut self.selection else {
+            return;
+        };
+        selection.node = self.nodes.resolve(selection.node);
+        selection.attribute = self
+            .nodes
+            .resolve_id(IdKind::Attribute, selection.attribute);
+        for mut shift in operations.iter().filter_map(Shift::of) {
+            shift.node = self.nodes.resolve(shift.node);
+            shift.attribute = self.nodes.resolve_id(IdKind::Attribute, shift.attribute);
+            *selection = shift.selection(*selection, true);
+        }
+    }
+
+    /// Somebody else has changed texts, which is known from a revision on, or a draft before the one at `from` is not going to happen
+    fn shift_drafts(
+        &mut self,
+        mut shifts: Vec<Shift>,
+        from: usize,
+        given_up: Option<Uuid>,
+        revision: usize,
+    ) {
+        for draft in self.drafts.iter_mut().skip(from) {
+            // After `resume`, there can be some that were made with a later document than the one that is here
+            if draft.known.is_some_and(|known| known < revision) && !shifts.is_empty() {
+                shifts = cross(&mut draft.operations, shifts, &self.aliases);
+            }
+        }
+        if !shifts.is_empty() || given_up.is_some() {
+            self.pending.push(Pending { shifts, given_up });
+        }
+    }
+
+    /// Bring what isn't in a draft in line with the view that was just computed
+    fn apply_pending(&mut self) {
+        for Pending { shifts, given_up } in std::mem::take(&mut self.pending) {
+            if let Some(selection) = &mut self.selection {
+                selection.node =
+                    NodeId::new(self.aliases.resolve(IdKind::Node, selection.node.index()));
+                selection.attribute = self.aliases.resolve(IdKind::Attribute, selection.attribute);
+                for shift in &shifts {
+                    *selection = shift.selection(*selection, false);
+                }
+            }
+            if let Some(typing) = self.typing.take() {
+                let mut moved = vec![typing];
+                cross(&mut moved, shifts.clone(), &self.aliases);
+                self.typing = moved.pop().filter(|_| moved.is_empty());
+            }
+            for list in [&mut self.undo, &mut self.redo] {
+                let is_it = |r: &Reversal| given_up.is_some_and(|id| r.drafts == [id]);
+                let first = list.iter().rposition(is_it);
+                let later = list.iter_mut().skip(first.map_or(0, |i| i + 1));
+                let shifts = shift_steps(later.rev(), &shifts, &self.aliases);
+                if let Some(first) = first
+                    && let (earlier, [it, ..]) = list.split_at_mut(first)
+                    && let Some(steps) = &it.steps
+                {
+                    // Giving it up did the same as reversing it, unless a part of it was gone already
+                    let difference = Difference::instead_of(steps, shifts, &self.aliases);
+                    difference.correct(earlier, &self.aliases);
+                }
+                if let Some(id) = given_up {
+                    list.iter_mut().for_each(|r| r.drafts.retain(|d| *d != id));
+                    list.retain(|r| !r.drafts.is_empty());
+                }
+            }
+        }
     }
 
     /// Tell that the first drafts are about to be sent
@@ -641,14 +878,20 @@ impl Replica {
         self.hash.add(journal, start..journal.len());
         match self.again {
             Some(_) => Ok(0),
-            None => Ok(self.confirm(start)),
+            None => {
+                let revision = self.revision();
+                self.ahead
+                    .take_if(|ahead| !ahead.is_other && ahead.known.revision <= revision);
+                Ok(self.confirm(Some(start)))
+            }
         }
     }
 
     /// Everything has been received again. Find out what is new.
     fn finish_receiving(&mut self, known: Option<KnownPoint>) {
         let start = known.and_then(|known| known.find(&self.confirmed.journal));
-        let count = self.confirm(start.unwrap_or(0));
+        self.ahead = None;
+        let count = self.confirm(start);
         // The server handles them in order. So if it has one, or what was there before, then those that it doesn't have
         // now were never stored. Otherwise they may be in the part of the history that is gone.
         self.unclear = match (start, count) {
@@ -659,9 +902,13 @@ impl Replica {
         };
     }
 
-    /// Compare the operations from a revision on with the drafts. Returns how many are confirmed.
-    fn confirm(&mut self, start: usize) -> usize {
-        let journal = &self.confirmed.journal;
+    /// Compare the operations from a revision on with the drafts. Returns how many are confirmed. Without a revision, that
+    /// is the whole document, and nobody knows what was in it when the drafts were made.
+    fn confirm(&mut self, start: Option<usize>) -> usize {
+        let is_known = start.is_some();
+        let start = start.unwrap_or(0);
+        // It is put back below, so that the drafts can be changed while it is read
+        let journal = std::mem::take(&mut self.confirmed.journal);
         let mut count = 0;
         let mut moved = Moved::default();
         // Also those that a later transaction from here has set again
@@ -691,8 +938,23 @@ impl Replica {
                     moved.note(operation, revision);
                     self.moved.note(operation, revision);
                     all_moved.note(operation, revision);
+                    if is_known && let Some(shift) = Shift::of(operation) {
+                        self.shift_drafts(vec![shift], 0, None, revision);
+                    }
                 }
             }
+        }
+        self.confirmed.journal = journal;
+        if !is_known {
+            let is_in_text =
+                |s: &Step| matches!(s, Step::SpliceText { .. } | Step::FormatText { .. });
+            let reversals = self.undo.iter_mut().chain(&mut self.redo);
+            for steps in reversals.filter_map(StepList::steps) {
+                steps.retain(|step| !is_in_text(step));
+            }
+            self.selection = None;
+            self.typing = None;
+            self.pending.clear();
         }
         if count > 0 {
             self.sent = self.sent.saturating_sub(count);
@@ -707,21 +969,23 @@ impl Replica {
             }
         }
         if !all_moved.is_empty() {
-            let undo = self.undo.iter_mut().filter_map(|(_, steps)| steps.as_mut());
-            let steps = undo.chain(&mut self.redo).flatten();
+            let reversals = self.undo.iter_mut().chain(&mut self.redo);
+            let steps = reversals.filter_map(StepList::steps).flatten();
             forget_positions(steps, &all_moved, |kind, id| self.aliases.resolve(kind, id));
         }
         let revision = self.confirmed.num_operations();
         let nodes = &self.confirmed.nodes;
         let mut given_up = vec![];
-        for draft in &mut self.drafts {
+        for (index, draft) in self.drafts.iter_mut().enumerate() {
             let was_known = draft.known.is_some();
             draft.update_known(&mut moved, revision, nodes, &self.aliases, &self.nodes);
             if was_known && draft.known.is_none() {
                 draft.note(&mut self.moved, nodes, &self.aliases, &self.nodes);
-                given_up.push(draft.clone());
+                given_up.push((index, draft.clone()));
             }
         }
+        self.shift_after_all(&given_up);
+        let given_up: Vec<_> = given_up.into_iter().map(|(_, draft)| draft).collect();
         self.forget_steps(&given_up);
         count
     }
@@ -732,7 +996,9 @@ impl Replica {
         let draft = self.drafts.pop_front()?;
         self.sent = self.sent.saturating_sub(1);
         self.unclear = self.unclear.saturating_sub(1);
-        self.undo.retain(|(id, _)| !draft.is(Some(*id)));
+        if draft.known.is_some() {
+            self.shift_after(&draft, 0);
+        }
 
         // The later ones have positions as if this one had been accepted, unless it was given up before
         if draft.known.is_some() {
@@ -772,32 +1038,51 @@ impl Replica {
         draft.note(&mut moved, nodes, &self.aliases, &self.nodes);
         let mut given_up = vec![];
         if !moved.is_empty() {
-            for later in self.drafts.iter_mut().skip(from) {
+            for (index, later) in self.drafts.iter_mut().enumerate().skip(from) {
                 let was_known = later.known.is_some();
                 later.update_known(&mut moved, 0, nodes, &self.aliases, &self.nodes);
                 if was_known && later.known.is_none() {
-                    given_up.push(later.clone());
+                    given_up.push((index, later.clone()));
                 }
             }
         }
-        given_up
+        self.shift_after_all(&given_up);
+        given_up.into_iter().map(|(_, draft)| draft).collect()
     }
 
-    /// What was given up can't be undone, and what was undone since can't be done again at the same positions
+    /// What was given up can't be undone, and what was undone since can't be done again at the same positions. If it was
+    /// an undo, then the edits before that can't be undone at the same positions either.
     fn forget_steps(&mut self, given_up: &[Draft]) {
-        let mut moved = Moved::default();
         for draft in given_up {
-            self.undo.retain(|(id, _)| !draft.is(Some(*id)));
+            let mut moved = Moved::default();
             draft.note(
                 &mut moved,
                 &self.confirmed.nodes,
                 &self.aliases,
                 &self.nodes,
             );
+            let mut undo = self.undo.iter();
+            let has_undone = !undo.any(|r| r.drafts.iter().any(|id| draft.is(Some(*id))));
+            let undo = self.undo.iter_mut().filter(|_| has_undone);
+            let reversals = undo.chain(&mut self.redo);
+            let steps = reversals.filter_map(StepList::steps).flatten();
+            forget_positions(steps, &moved, |kind, id| self.aliases.resolve(kind, id));
         }
-        forget_positions(self.redo.iter_mut().flatten(), &moved, |kind, id| {
-            self.aliases.resolve(kind, id)
-        });
+    }
+
+    /// The drafts from an index on have positions in texts as if this one had been accepted. It can't be undone either, but
+    /// `apply_pending` still needs how, for the positions of the others.
+    fn shift_after(&mut self, draft: &Draft, from: usize) {
+        let shifts = inverse_shifts(&draft.operations, &self.aliases);
+        self.shift_drafts(shifts, from, draft.info.id, usize::MAX);
+    }
+
+    /// The same for several, with their indexes. The last one has to go first: the earlier ones have no positions
+    /// that rely on it.
+    fn shift_after_all(&mut self, given_up: &[(usize, Draft)]) {
+        for (index, draft) in given_up.iter().rev() {
+            self.shift_after(draft, index + 1);
+        }
     }
 
     /// Forget the confirmed document, to get it again from the start. The drafts are kept, and so is the
@@ -811,6 +1096,18 @@ impl Replica {
         // If this happens twice, then it is about what was known before the first time
         if self.again.is_none() {
             self.again = Some(Some(self.known_point()));
+        }
+        if let Some(ahead) = &self.ahead {
+            // Those that were made since then don't know what was new, and it can't be told any more what that was
+            let is_older = |d: &Draft| d.known.is_some_and(|known| known < ahead.known.revision);
+            let mut given_up = vec![];
+            for (index, draft) in self.drafts.iter_mut().enumerate() {
+                if is_older(draft) && draft.has_positions() {
+                    given_up.push((index, draft.clone()));
+                    draft.known = None;
+                }
+            }
+            self.shift_after_all(&given_up);
         }
         self.view_revision = 0;
         self.drafts.iter_mut().for_each(forget_revision);
@@ -877,12 +1174,13 @@ impl Replica {
                 }
                 if is_ahead {
                     for moved in [&mut self.moved, &mut unknown] {
-                        draft.note(moved, &nodes, &self.aliases, &nodes);
+                        draft.note_with(moved, &nodes, &self.aliases, &nodes, Moved::note_all);
                     }
                 } else if draft.moves_elements() {
                     // From now on, the user makes edits without it, so it must not become possible again
                     let draft = draft.clone();
                     self.drafts[i].known = None;
+                    self.shift_after(&draft, i + 1);
                     let mut given_up = self.give_up_after(&draft, i + 1, Some(&nodes));
                     given_up.push(draft);
                     self.forget_steps(&given_up);
@@ -898,12 +1196,13 @@ impl Replica {
             });
         }
         self.nodes = Arc::new(nodes);
+        self.apply_pending();
         // Something is missing in the view, and it is known to exist
         self.is_stale = !self.moved.is_empty();
     }
 
     pub fn can_undo(&self) -> bool {
-        self.nodes.is_complete() && self.undo.iter().any(|(_, steps)| steps.is_some())
+        self.nodes.is_complete() && self.undo.iter().any(|entry| entry.steps.is_some())
     }
 
     pub fn can_redo(&self) -> bool {
@@ -913,10 +1212,17 @@ impl Replica {
     /// Undo the last transaction that was made here and can be undone, by making a new one
     pub fn undo(&mut self) {
         while self.can_undo()
-            && let Some((_, steps)) = self.undo.pop()
+            && let Some(entry) = self.undo.pop()
         {
-            if let Some((_, reverse)) = steps.and_then(|s| self.apply_steps(s)) {
-                self.redo.extend(reverse);
+            let Some(steps) = entry.steps else {
+                continue;
+            };
+            let (reversal, difference) = self.apply_steps(steps);
+            difference.correct(&mut self.undo, &self.aliases);
+            if let Some(reversal) = reversal {
+                if reversal.steps.is_some() {
+                    self.redo.push(reversal);
+                }
                 break;
             }
         }
@@ -924,9 +1230,14 @@ impl Replica {
 
     pub fn redo(&mut self) {
         while self.can_redo()
-            && let Some(steps) = self.redo.pop()
+            && let Some(entry) = self.redo.pop()
         {
-            if let Some(entry) = self.apply_steps(steps) {
+            let Some(steps) = entry.steps else {
+                continue;
+            };
+            let (entry, difference) = self.apply_steps(steps);
+            difference.correct(&mut self.redo, &self.aliases);
+            if let Some(entry) = entry {
                 self.undo.push(entry);
                 break;
             }
@@ -934,27 +1245,52 @@ impl Replica {
     }
 
     /// Returns the new transaction and how to reverse it, or `None` if there is nothing left to do, or if
-    /// others made it impossible
-    fn apply_steps(&mut self, steps: Vec<Step>) -> Option<(Uuid, Option<Vec<Step>>)> {
+    /// others made it impossible, and what was done differently
+    fn apply_steps(&mut self, steps: Vec<Step>) -> (Option<Reversal>, Difference) {
+        let mut difference = Difference::new(&steps, &self.aliases);
         let backup = self.is_stale.then(|| self.nodes.clone());
         let mut transaction = Transaction::new(Arc::make_mut(&mut self.nodes), true);
-        let result = steps
-            .into_iter()
-            .try_for_each(|step| transaction.apply_step(step));
+        let result = transaction.apply_steps(steps);
         let places = transaction.take_places();
         let (operations, reverse) = transaction.into_parts();
         if result.is_err() {
             self.restore(backup);
-            return None;
+            return (None, difference);
         }
         if operations.is_empty() {
-            return None;
+            return (None, difference);
         }
         self.can_merge = false;
+        self.typing = None;
         let (operations, places) = self.resolve_confirmed(operations, places);
+        difference.set_done(&operations, &self.aliases);
+        // The user should see what was undone
+        if let Some(selection) = &mut self.selection
+            && let Some(first) = operations.iter().find_map(Shift::of)
+        {
+            selection.node = first.node;
+            selection.attribute = first.attribute;
+            (selection.anchor, selection.head) = (first.start, first.start);
+        }
+        self.move_selection(&operations);
         let info = TransactionInfo::default();
-        Some(self.add_draft(info, operations, places, reverse))
+        let reversal = self.add_draft(info, operations, places, reverse);
+        (Some(reversal), difference)
     }
+}
+
+/// What was known when drafts were stored, if the document is older
+#[derive(Debug, Clone)]
+struct Ahead {
+    known: KnownPoint,
+    /// The history was changed in between, so its revisions can't be compared with those of the document
+    is_other: bool,
+}
+
+/// Whether some operations rely on positions that others may have changed
+fn has_positions(operations: &[Operation]) -> bool {
+    let mut now = Moved::nothing_known();
+    !operations.iter().all(|operation| now.check(operation, 0))
 }
 
 /// The revisions are those of another history now

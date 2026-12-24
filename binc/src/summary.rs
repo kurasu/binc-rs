@@ -136,6 +136,7 @@ fn read_change<R: Read>(r: &mut R, operation: u64, size: u64) -> io::Result<Opti
             | OperationIds::SET_BINARY..=OperationIds::SET_ARRAY
             | OperationIds::SET_TIME
             | OperationIds::SET_REFERENCE
+            | OperationIds::SET_TEXT
     );
     let is_name = operation == OperationIds::DEFINE_ATTRIBUTE_NAME;
     if !is_value && !is_name {

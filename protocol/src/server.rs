@@ -1077,6 +1077,7 @@ impl<S: Storage> Server<S> {
         let unknown = &open.document.journal.operations()[known as usize..];
         for (index, operation) in unknown.iter().enumerate() {
             moved.note(operation, known as usize + index + 1);
+            moved.note_shift(operation);
         }
         let mut aliases = AliasMap::default();
         let mut places = places.into_iter();

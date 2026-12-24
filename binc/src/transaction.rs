@@ -8,10 +8,11 @@ use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
 use crate::reverse::{
-    Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
+    ArrayStep, Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
     is_still_set, reverse,
 };
 use crate::source::Source;
+use crate::text::{Formats, Inherit, Text};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -108,9 +109,29 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    /// Make the steps of undoing or redoing a transaction
+    pub(crate) fn apply_steps(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<()> {
+        let mut left_out: Vec<ArrayStep> = vec![];
+        for mut step in steps {
+            if let Step::Array(step) = &mut step
+                && left_out.iter().any(|other| step.relies_on(other))
+            {
+                step.give_up();
+            }
+            let count = self.operations.len();
+            let array = match &step {
+                Step::Array(step) => Some(step.clone()),
+                _ => None,
+            };
+            self.apply_step(step)?;
+            left_out.extend(array.filter(|_| self.operations.len() == count));
+        }
+        Ok(())
+    }
+
     /// Make a step of undoing or redoing. It is left out if others have changed the same thing since, or if they
     /// made it impossible.
-    pub(crate) fn apply_step(&mut self, step: Step) -> Result<()> {
+    fn apply_step(&mut self, step: Step) -> Result<()> {
         let count = self.operations.len();
         match self.try_step(step) {
             // Nothing was changed
@@ -162,6 +183,66 @@ impl<'a> Transaction<'a> {
                 Some(operation) => self.apply_edit(operation),
                 None => Ok(()),
             },
+            Step::SpliceText {
+                node,
+                attribute,
+                start,
+                remove,
+                insert,
+            } => {
+                if remove == 0 && insert.is_empty() {
+                    return Ok(());
+                }
+                self.apply_edit(Operation::SpliceText {
+                    node,
+                    attribute,
+                    start,
+                    remove,
+                    insert: insert.to_string(),
+                    inherit: Inherit::None,
+                })?;
+                for (range, formats) in insert.runs() {
+                    for (format, value) in formats.iter() {
+                        self.apply_edit(Operation::FormatText {
+                            node,
+                            attribute,
+                            start: start + range.start,
+                            length: range.len(),
+                            format,
+                            value: Some(value.clone()),
+                        })?;
+                    }
+                }
+                Ok(())
+            }
+            Step::FormatText {
+                node,
+                attribute,
+                start,
+                length,
+                format,
+                to,
+                from,
+            } => {
+                let node = self.nodes.resolve(node);
+                let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
+                let format = self.nodes.resolve_id(IdKind::Attribute, format);
+                let from = from.map(|value| self.resolve_value(node, attribute, value));
+                let part = self.text(node, attribute)?.slice(start, length)?;
+                for (range, formats) in part.runs() {
+                    if is_same_value(formats.get(format), from.as_ref()) {
+                        self.apply_edit(Operation::FormatText {
+                            node,
+                            attribute,
+                            start: start + range.start,
+                            length: range.len(),
+                            format,
+                            value: to.clone(),
+                        })?;
+                    }
+                }
+                Ok(())
+            }
             Step::SetTag { node, tag, is_set } => {
                 let node = self.nodes.resolve(node);
                 let tag = self.nodes.resolve_id(IdKind::Tag, tag);
@@ -421,6 +502,75 @@ impl<'a> Transaction<'a> {
             Some(AttributeValue::Array(array)) => Ok(array),
             _ => Err(InvalidOperation::NotAnArray.into()),
         }
+    }
+
+    fn text(&self, node: NodeId, attribute: usize) -> Result<&Text> {
+        let content = self.nodes.get(node);
+        let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+        match content.get_attribute(attribute) {
+            Some(AttributeValue::Text(text)) => Ok(text),
+            _ => Err(InvalidOperation::NotAText.into()),
+        }
+    }
+
+    /// Remove characters of a text, and insert others there. Positions are in bytes. Set the attribute to a
+    /// [`Text`] first.
+    pub fn splice_text(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        start: usize,
+        remove: usize,
+        insert: &str,
+        inherit: Inherit,
+    ) -> Result<()> {
+        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        self.text(node, attribute)?;
+        if remove == 0 && insert.is_empty() {
+            return Ok(());
+        }
+        self.apply(Operation::SpliceText {
+            node,
+            attribute,
+            start,
+            remove,
+            insert: insert.to_string(),
+            inherit,
+        })
+    }
+
+    /// Set a format of characters of a text, or remove it. Does nothing if all of them have that already.
+    pub fn format_text(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        start: usize,
+        length: usize,
+        format: &str,
+        value: Option<AttributeValue>,
+    ) -> Result<()> {
+        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        let part = self.text(node, attribute)?.slice(start, length)?;
+        let (id, exists) = self.find_or_next(IdKind::Attribute, format);
+        let is_set = |formats: &Formats| exists && formats.get(id).is_some();
+        let is_done = part.runs().iter().all(|(_, formats)| match &value {
+            Some(value) => is_set(formats) && is_same_value(formats.get(id), Some(value)),
+            None => !is_set(formats),
+        });
+        if is_done {
+            return Ok(());
+        }
+        let format = self.attribute_id(format)?;
+        self.apply(Operation::FormatText {
+            node,
+            attribute,
+            start,
+            length,
+            format,
+            value,
+        })
     }
 
     /// Replace the elements of an array from a position on, in every dimension. The new elements have the same

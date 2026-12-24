@@ -1,10 +1,14 @@
-//! Finding edits of arrays with old positions (SP10).
+//! Finding edits of arrays with old positions (SP10), and correcting those of texts (SP19).
 //!
 //! When somebody inserts elements into an array, those after it move. Unlike nodes, elements have no ids, so an
-//! edit that was made without knowing this would change the wrong ones. It is rejected instead.
+//! edit that was made without knowing this would change the wrong ones. It is rejected instead. In a text, the position
+//! is moved, unless somebody has replaced the whole text.
 
+use crate::alias::AliasMap;
+use crate::attributes::AttributeValue;
 use crate::node_id::NodeId;
 use crate::operation::Operation;
+use crate::shift::{Shift, cross};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The arrays in which elements have moved, and the last revision where that happened
@@ -13,6 +17,8 @@ pub struct Moved {
     arrays: BTreeMap<(NodeId, usize), usize>,
     /// Those that are known, if the others are not. Otherwise all others are.
     only_known: Option<BTreeSet<(NodeId, usize)>>,
+    /// What others have done to positions in texts. Only for `Document::accept`.
+    shifts: Vec<Shift>,
 }
 
 impl Moved {
@@ -21,6 +27,7 @@ impl Moved {
         Moved {
             arrays: BTreeMap::new(),
             only_known: Some(BTreeSet::new()),
+            shifts: vec![],
         }
     }
 
@@ -39,11 +46,49 @@ impl Moved {
         }
         | Operation::SpliceArray {
             node, attribute, ..
+        }
+        | Operation::SetAttribute {
+            node,
+            attribute,
+            value: AttributeValue::Text(_),
         } = operation
         {
             let last = self.arrays.entry((*node, *attribute)).or_default();
             *last = revision.max(*last);
         }
+    }
+
+    /// Remember that the positions in an array or a text are not known
+    pub(crate) fn note_array(&mut self, node: NodeId, attribute: usize) {
+        self.arrays.insert((node, attribute), usize::MAX);
+    }
+
+    /// Like `note`, and positions in a text are not known after changes of it either
+    pub(crate) fn note_all(&mut self, operation: &Operation, revision: usize) {
+        self.note(operation, revision);
+        if let Operation::SpliceText {
+            node, attribute, ..
+        } = operation
+        {
+            self.arrays.insert((*node, *attribute), revision);
+        }
+    }
+
+    /// Remember how an operation that others have made moves the positions in a text
+    pub fn note_shift(&mut self, operation: &Operation) {
+        self.shifts.extend(Shift::of(operation));
+    }
+
+    /// Move the positions in an operation past what others did. Call this for all their operations in order. It can
+    /// become several operations, or none if there is nothing left to do.
+    pub(crate) fn correct(&mut self, operation: Operation) -> Vec<Operation> {
+        if self.shifts.is_empty() {
+            return vec![operation];
+        }
+        let mut operations = vec![operation];
+        let shifts = std::mem::take(&mut self.shifts);
+        self.shifts = cross(&mut operations, shifts, &AliasMap::default());
+        operations
     }
 
     /// Whether the positions in an operation are right, if whoever made it knew everything up to a revision.
@@ -52,6 +97,11 @@ impl Moved {
         match operation {
             Operation::SetArray {
                 node, attribute, ..
+            }
+            | Operation::SetAttribute {
+                node,
+                attribute,
+                value: AttributeValue::Text(_),
             } => {
                 self.arrays.remove(&(*node, *attribute));
                 if let Some(known) = &mut self.only_known {
@@ -63,6 +113,12 @@ impl Moved {
                 node, attribute, ..
             }
             | Operation::SpliceArray {
+                node, attribute, ..
+            }
+            | Operation::SpliceText {
+                node, attribute, ..
+            }
+            | Operation::FormatText {
                 node, attribute, ..
             } => {
                 let last = self.arrays.get(&(*node, *attribute));

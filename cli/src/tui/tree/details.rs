@@ -104,6 +104,7 @@ pub fn details(view: &View, node: &Node, width: usize) -> Details {
     for attribute in node.attributes.iter() {
         let text = match &attribute.value {
             AttributeValue::String(text) => short_lines(text),
+            AttributeValue::Text(text) => short_lines(&text.to_string()),
             AttributeValue::Bool(true) => "✔ true".to_string(),
             AttributeValue::Bool(false) => "✘ false".to_string(),
             value => {

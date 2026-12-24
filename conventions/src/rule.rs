@@ -280,6 +280,48 @@ fn day_number(start: &Time) -> i64 {
     }
 }
 
+/// The parts that say on which days it repeats, such as `BYDAY=MO`. Without them, it is as in the start.
+pub fn days_of_rule(text: &str) -> Vec<&str> {
+    text.split(';').filter(|p| p.starts_with("BY")).collect()
+}
+
+/// The rule for a start that is some days later, where every time is later by the same. `None` if no rule says that, such
+/// as for the day after each second Tuesday of a month, or if this one can't be read.
+pub fn move_days(text: &str, start: &Time, days: i64) -> Option<String> {
+    if days == 0 || days_of_rule(text).is_empty() {
+        return Some(text.to_string());
+    }
+    let rule = Rule::parse(text, start, None)?;
+    let is_short = matches!(rule.frequency, Frequency::Daily | Frequency::Weekly);
+    if !is_short || rule.months != 0 || !rule.month_days.is_empty() {
+        return None;
+    }
+    let days = days.rem_euclid(7);
+    let name = |day: i64| WEEKDAYS[((day + days) % 7) as usize];
+    let mut parts: Vec<_> = text.split(';').map(str::to_string).collect();
+    for part in parts.iter_mut().filter(|p| p.starts_with("BYDAY=")) {
+        let names: Vec<_> = rule.weekdays.iter().map(|(_, day)| name(*day)).collect();
+        *part = format!("BYDAY={}", names.join(","));
+    }
+    // Some days could get into another week than the others. That only matters if weeks are left out or have positions.
+    let is_in_next = |day: i64| (day - rule.first_weekday).rem_euclid(7) + days >= 7;
+    let with_start = is_in_next(weekday_of(day_number(start)));
+    let is_split = rule
+        .weekdays
+        .iter()
+        .any(|(_, d)| is_in_next(*d) != with_start);
+    let has_weeks = rule.interval > 1 || !rule.positions.is_empty();
+    if rule.frequency == Frequency::Weekly && has_weeks && is_split {
+        parts.retain(|p| !p.starts_with("WKST="));
+        let first = name(rule.first_weekday);
+        // Weeks begin on Monday if nothing else is said
+        if first != WEEKDAYS[0] {
+            parts.push(format!("WKST={first}"));
+        }
+    }
+    Some(parts.join(";"))
+}
+
 /// The form depends on the start: a day, a time on the clock, or a time in UTC if there is a time zone
 fn parse_until(text: &str, start: &Time, zone: Option<&TimeZone>) -> Option<Until> {
     let (day, clock) = match text.split_once('T') {

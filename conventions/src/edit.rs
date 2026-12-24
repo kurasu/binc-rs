@@ -3,6 +3,7 @@
 //! A start is set with `Moved`, and never alone. For a single time, `change_of` has the node with its own values.
 
 use crate::event::{CHANGE, Event, Occurrence, children, clock_of, time, time_like};
+use crate::rule::{days_of_rule, move_days};
 use crate::zone::{find, to_moment};
 use binc::error::Error;
 use binc::node_id::NodeId;
@@ -63,13 +64,14 @@ pub fn end_on_day(start: &Time, rule: &str, day: &Time) -> Result<String, String
     until(&last.of).ok_or_else(|| format!("Nobody knows the time zone {}", start.zone()))
 }
 
-/// Another start for an event, with what has to move along: the times that are different, and the end of the rule.
-/// Otherwise the changes would mean other times, or none.
+/// Another start for an event, with what has to move along: the times that are different, and the weekdays and the end of
+/// the rule. Otherwise the changes would mean other times, or none. Some rules can't move: ask `days_that_stay`.
 pub struct Moved {
     id: NodeId,
     start: Time,
     changes: Vec<(NodeId, Time)>,
     rule: Option<String>,
+    days_that_stay: Option<String>,
 }
 
 impl Moved {
@@ -79,6 +81,7 @@ impl Moved {
             start: start.clone(),
             changes: vec![],
             rule: None,
+            days_that_stay: None,
         };
         let is_planned = |t: &&Time| matches!(t.kind(), TimeKind::Day | TimeKind::Clock);
         let Some(old) = time(nodes, id, "start").filter(is_planned) else {
@@ -92,18 +95,34 @@ impl Moved {
             Some((change, time_like(start, clock_of(of) + difference)?))
         });
         moved.changes = changes.collect();
-        let rule = nodes.string_attribute(id, "repeat").unwrap_or_default();
-        if end_of_rule(rule).is_some_and(|end| end.starts_with("UNTIL=")) {
+        let old_rule = nodes.string_attribute(id, "repeat").unwrap_or_default();
+        let day = |time: &Time| clock_of(time).div_euclid(MS_PER_DAY);
+        let mut rule = match move_days(old_rule, old, day(start) - day(old)) {
+            Some(rule) => rule,
+            None => {
+                moved.days_that_stay = Some(days_of_rule(old_rule).join(";"));
+                old_rule.to_string()
+            }
+        };
+        if end_of_rule(old_rule).is_some_and(|end| end.starts_with("UNTIL=")) {
             // One that can't be read stays as it is
-            let times = Event::planned_from(old, rule)
+            let times = Event::planned_from(old, old_rule)
                 .map(|event| event.times().take(MOST_TIMES).collect());
             let times: Vec<_> = times.unwrap_or_default();
             let last = times.last().filter(|_| times.len() < MOST_TIMES);
             let last = last.and_then(|o| time_like(start, clock_of(&o.of) + difference));
-            let end = last.and_then(|last| until(&last));
-            moved.rule = end.map(|end| with_end(rule, Some(&end)));
+            if let Some(end) = last.and_then(|last| until(&last)) {
+                rule = with_end(&rule, Some(&end));
+            }
         }
+        moved.rule = Some(rule).filter(|rule| rule != old_rule);
         moved
+    }
+
+    /// The parts of the rule that still mean the same days as before, although the start is on another one, such as
+    /// `BYDAY=2TU` for each month. Then only the start moves to that day. Tell the user, or don't do it.
+    pub fn days_that_stay(&self) -> Option<&str> {
+        self.days_that_stay.as_deref()
     }
 
     pub fn apply(&self, tx: &mut Transaction) -> Result<(), Error> {
@@ -229,6 +248,120 @@ mod tests {
             let difference = clock_of(&new) - clock_of(&old);
             let expected = [0, 2].map(|i: usize| clock_of(&before[i].of) + difference);
             assert_eq!(after, expected, "{old} to {new}");
+        }
+    }
+
+    /// An event with a rule, and the same after its start has moved
+    fn move_start(old: &str, rule: &str, new: &str) -> (Event, Event, String, Option<String>) {
+        let mut document = Document::default();
+        let id = document.transact(|tx| {
+            let id = tx.add_node(EVENT, NodeId::ROOT_NODE)?;
+            tx.set_attribute(id, "start", at(old))?;
+            tx.set_string(id, "repeat", rule)?;
+            Ok(id)
+        });
+        let id = id.unwrap();
+        let before = Event::read(&document.nodes, id).unwrap();
+        let moved = Moved::new(&document.nodes, id, &at(new));
+        document.transact(|tx| moved.apply(tx)).unwrap();
+        let after = Event::read(&document.nodes, id).unwrap();
+        let rule = document.nodes.string_attribute(id, "repeat").unwrap();
+        let stays = moved.days_that_stay().map(str::to_string);
+        (before, after, rule.to_string(), stays)
+    }
+
+    #[test]
+    fn weekdays_move_along() {
+        // 1 March 2027 is a Monday
+        let rule = |rule: &str, new: &str| {
+            let (_, _, rule, stays) = move_start("2027-03-01T10:00", rule, new);
+            assert_eq!(stays, None);
+            rule
+        };
+        let weekly = "FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4";
+        let tuesday = "2027-03-02T10:00";
+        assert_eq!(rule(weekly, tuesday), "FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4");
+        assert_eq!(
+            rule(weekly, "2027-02-28T10:00"),
+            "FREQ=WEEKLY;BYDAY=SU,TU;COUNT=4"
+        );
+        assert_eq!(rule(weekly, "2027-03-01T12:00"), weekly);
+        assert_eq!(rule(weekly, "2027-03-08T10:00"), weekly);
+        // Only two hours, but on the next day
+        let late = move_start("2027-03-01T23:00", weekly, "2027-03-02T01:00");
+        assert_eq!(late.2, "FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4");
+        // The last time is on Friday, 12 March
+        assert_eq!(
+            rule(
+                "FREQ=WEEKLY;BYDAY=MO,FR;UNTIL=20270313T100000",
+                "2027-03-02T09:00"
+            ),
+            "FREQ=WEEKLY;BYDAY=TU,SA;UNTIL=20270313T090000"
+        );
+        // The first day of the week only matters if Sunday would get into the week before
+        assert_eq!(
+            rule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE", tuesday),
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH"
+        );
+        let split = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU";
+        let moved = "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,MO;WKST=TU";
+        assert_eq!(rule(split, tuesday), moved);
+        let back = move_start(tuesday, moved, "2027-03-01T10:00");
+        assert_eq!(back.2, split);
+    }
+
+    #[test]
+    fn days_that_stay() {
+        for (rule, days) in [
+            ("FREQ=MONTHLY;BYDAY=1MO", "BYDAY=1MO"),
+            ("FREQ=MONTHLY;BYMONTHDAY=1,15", "BYMONTHDAY=1,15"),
+            (
+                "FREQ=WEEKLY;BYMONTH=3,4;BYDAY=MO;COUNT=9",
+                "BYMONTH=3,4;BYDAY=MO",
+            ),
+            ("FREQ=WEEKLY;BYDAY=MO;BYHOUR=9", "BYDAY=MO;BYHOUR=9"),
+        ] {
+            let (_, _, after, stays) = move_start("2027-03-01", rule, "2027-03-02");
+            assert_eq!((after.as_str(), stays.as_deref()), (rule, Some(days)));
+            // On the same day, there is nothing to say
+            let (_, _, after, stays) = move_start("2027-03-01", rule, "2027-03-01T10:00");
+            assert_eq!((after.as_str(), stays), (rule, None));
+        }
+        let (_, _, _, stays) = move_start("2027-03-01", "FREQ=MONTHLY", "2027-03-02");
+        assert_eq!(stays, None);
+    }
+
+    /// Also if weeks are left out, have positions, or begin on another day, and if the start isn't one of the weekdays
+    #[test]
+    fn all_weekdays_move_by_the_same() {
+        let days = ["MO", "SU", "MO,WE", "TU,SA,SU", "FR,MO", "MO,TU,WE,TH,FR"];
+        let others = [
+            "",
+            ";WKST=SU",
+            ";WKST=TH",
+            ";BYSETPOS=1",
+            ";BYSETPOS=2,-1;WKST=WE",
+        ];
+        for frequency in ["DAILY", "WEEKLY"] {
+            for interval in 1..=3 {
+                for (days, other) in days.iter().flat_map(|d| others.map(|o| (d, o))) {
+                    let rule = format!("FREQ={frequency};INTERVAL={interval};BYDAY={days}{other}");
+                    for first in 1..=7 {
+                        for by in -8..=8 {
+                            let start = Time::day(2027, 3, first).unwrap();
+                            let new = Time::new(TimeKind::Day, start.value() + by, "").unwrap();
+                            let (before, after, moved, stays) =
+                                move_start(&start.to_string(), &rule, &new.to_string());
+                            assert_eq!(stays, None);
+                            let times = |event: &Event, by| -> Vec<_> {
+                                event.times().take(12).map(|o| o.of.value() + by).collect()
+                            };
+                            let expected = times(&before, by);
+                            assert_eq!(times(&after, 0), expected, "{rule} to {moved}, {start}");
+                        }
+                    }
+                }
+            }
         }
     }
 }

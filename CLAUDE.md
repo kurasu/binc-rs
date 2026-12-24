@@ -225,7 +225,7 @@ After a change to `repo`, `view`, `login` or `conventions`, also run its tests, 
 ## Conventions (`conventions/src`)
 
 `event.rs` — `Event::read` for a node of type `binc.event`, then `times`, which can have no end, or `between` for the days that a calendar shows. It skips what is before those, except with `COUNT`. An `Occurrence`
-has the name, the location and the people at that time, with all changes, and `on_clock_of` its start and end for whoever looks at it. `edit.rs` changes when events take place: **set a start only with `Moved`,** which moves the changes and the end of the rule along. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
+has the name, the location and the people at that time, with all changes, and `on_clock_of` its start and end for whoever looks at it. `edit.rs` changes when events take place: **set a start only with `Moved`,** which moves the changes, and the weekdays and the end of the rule, along, and says in `days_that_stay` when a rule can't move. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
 
 ```bash
 BINC_SEEDS=20 cargo test -p binc-conventions -- --ignored

@@ -144,6 +144,18 @@ As strong as it can be made:
 
 Arguments 1 to 4 for named lists are answered by rules, see [below](#rules-that-conventions-could-take), and 5 to 7 by measurements.
 
+## What two worked examples add
+
+[text-and-tables.md](text-and-tables.md) stores a text and a spreadsheet with binc as it is. For this question, it shows:
+
+- **Both examples from the top of this page go away when they are worked out.** A footnote is best where it is referred to, among the words, as in OpenDocument. So there is no list of
+  footnotes next to the body. Rows and columns are fine in one list, because a program reads all rows of a sheet anyway. The hard part is the cells, which need a reference to their column in
+  every design.
+- **The node with two lists that a text really has is the item of a list:** its own words, and the blocks that are indented below it. Types tell them apart, for nothing. A group for
+  each would add two nodes to every item of every list.
+- **A text is only possible because there is one list:** blocks of any kind in an order, and in each block, words with notes and pictures between them.
+- **What makes those two documents hard is elsewhere:** a string that can only be replaced as a whole, and the memory that a node takes.
+
 ## Judged one by one
 
 ### Indexes and places when several people edit
@@ -303,7 +315,7 @@ As a proposal for [conventions.md](conventions.md), not written there:
 3. **The order between kinds means nothing,** unless the convention says that it is the content, as in the body of a text. No convention says that kinds are together, or
    which comes first. A program puts a new node after the last one of its kind, or last.
 4. **An index is never a meaning.** Not "the first child is the title".
-5. **Use a group node** when a list is large and next to others, or when the list itself needs attributes, comments, or to be referred to. It has a type, such as `binc.table.rows`,
+5. **Use a group node** when the list itself needs attributes, comments, or to be referred to, or when it is large, next to others, and programs need the others without it. It has a type, such as `binc.table.rows`,
    because names belong to people, who can change them. Add it together with its parent. **A reader takes all groups of that type in a node as one list,** in their order, because
    two people can add it at the same time.
 6. **Nodes without a type are groups that people made,** as rule 1 of the conventions says already. Programs look through them.
@@ -316,7 +328,7 @@ As a proposal for [conventions.md](conventions.md), not written there:
 | 1 | Does a node keep exactly one ordered list of children in v2? | **Yes.** Every kind of document above can be stored, and the kinds that people write need it. |
 | 2 | Should a child be able to have a role in the format, as a field at the end of `Add Node` and `Move Node`? | **Not now.** It is the only form of named lists that v1 survives, and it can be added later without converting anything. Look at it again if documents like syntax trees become a goal, where it would save 40 % of the bytes against groups. |
 | 3 | Separate lists with their own indexes? | **No.** They need version 2 of the file, and give nothing that a label doesn't. |
-| 4 | Should the rules above go into the conventions? | **Yes,** after a convention with a large list has tried them. A table is the obvious one. |
+| 4 | Should the rules above go into the conventions? | **Yes,** after a convention with several kinds of children has tried them. A table is the obvious one. |
 | 5 | Are group nodes typed, or nodes without a type and with a name? | **Typed,** for what programs look for. Nodes without a type stay what people use for order. |
 | 6 | References as elements of arrays, for a second order? | **Wait** for an application with views. |
 | 7 | A tree instead of a plain list for children in binc-rs, and an index by type? | **When an application has 100,000 children in one node.** It is in [throughput.md](throughput.md) already, and no format question. |

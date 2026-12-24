@@ -59,7 +59,8 @@ For these types, next to the list of all values, which is always one click away:
 | `binc.participant` | person, answer |
 
 What a form doesn't know stays in the document. An unknown status or rule is shown as it is. If the start of an event moves, the
-single times that are different and the end of the rule move along.
+single times that are different, and the weekdays and the end of the rule, move along. A start on another day is refused if the rule can't
+follow, such as one for each last Friday of a month.
 
 ## What is missing
 

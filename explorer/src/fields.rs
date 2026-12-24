@@ -112,6 +112,12 @@ impl Slot {
                 let nodes = store.shown().nodes();
                 if name == "start" && nodes.get(id).is_some_and(|n| has_type(nodes, n, EVENT)) {
                     let edit = Moved::new(nodes, id, &time);
+                    if let Some(days) = edit.days_that_stay() {
+                        return Err(format!(
+                            "The rule repeats it on certain days ({days}), which would stay the same. For a start on another \
+                             day, choose another rule first, such as “Every month”."
+                        ));
+                    }
                     return store.edit_values(cx, |tx| edit.apply(tx));
                 }
                 store.edit_values(cx, |tx| tx.set_attribute(id, name, time))

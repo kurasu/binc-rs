@@ -657,6 +657,26 @@ fn events() {
     test.click("none location");
     assert!(test.value(node(5), "location").is_none());
 
+    // The weekdays of a rule move along
+    test.click("node 22");
+    test.fill("field start", "2026-09-04 18:00[Europe/Berlin]");
+    test.keys("enter");
+    let rule = test.text(node(22), "repeat");
+    assert_eq!(rule, "FREQ=WEEKLY;BYDAY=WE;COUNT=3");
+    // But no rule says "the day before the last Friday"
+    test.click("node 25");
+    let start = "2026-01-30T12:00:00[Europe/Berlin]";
+    assert_eq!(test.text(node(25), "start"), start);
+    test.fill("field start", "2026-01-29 12:00[Europe/Berlin]");
+    test.keys("enter");
+    test.picture("days that stay");
+    assert_eq!(test.text(node(25), "start"), start);
+    assert_eq!(test.text(node(25), "repeat"), "FREQ=MONTHLY;BYDAY=-1FR");
+    test.fill("field start", "2026-01-30 13:00[Europe/Berlin]");
+    test.keys("enter");
+    let start = "2026-01-30T13:00:00[Europe/Berlin]";
+    assert_eq!(test.text(node(25), "start"), start);
+
     // What can't be read is shown, and stays
     test.click("node 27");
     test.picture("unknown rule");

@@ -49,5 +49,9 @@
     { "node": 23, "name": "Without a scheme", "url": "example.com/soup" },
     { "node": 24, "name": "Nothing to open" },
     { "node": 25, "name": "Unknown values" }
+  ],
+  "folders": [
+    { "node": 1, "name": "Cooking", "text": "Only what somebody has tried", "tags": ["home"] },
+    { "node": 6, "name": "Empty" }
   ]
 }

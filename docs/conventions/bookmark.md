@@ -23,11 +23,10 @@ Browsers export bookmarks as the [Netscape bookmark file](https://learn.microsof
 
 ## Folders
 
-A folder is a node without a type, with bookmarks or other folders in it. That is what [rule 1](../conventions.md#1-the-type-of-a-node-says-what-it-is) says about nodes that are only for order, so nothing new is needed.
+A folder is a [`binc.folder`](folder.md), with bookmarks or other folders in it. Nodes without a type are shown as folders as well, if a bookmark is in them.
 
 - The order of the nodes is the one that people have chosen.
 - A bookmark can also be next to other things, such as in the notes for a trip. A program for bookmarks finds it there, and shows the nodes above it as its folders.
-- An empty folder is only shown in documents that are for bookmarks. Anywhere else, a node without a type can be anything.
 - What is special in one browser, such as the folder for its toolbar, is an attribute with a full name.
 
 ## Icons
@@ -78,15 +77,16 @@ All of it can be added later without changing what is here.
 - "Map of the paths" is in a group in the task, and not directly in it. So it is a bookmark, but not a link of the task.
 - "A script" and "A file" are never opened. "Without a scheme" isn't a whole address.
 - "Unknown values" has a number as its address, a day and not a moment in `added`, and a text as its icon.
+- "Cooking" and "Empty" are folders with the type. "Bread", "Trip to the lake" and "Later" have none, but group as well.
 - One address is there twice, and one bookmark has no name.
 
 ```
-Cooking  #1
+Cooking  binc.folder  [home]  text=Only what somebody has tried  #1
   Soup of the day  binc.bookmark  [quick]  [autumn]  url=https://example.com/soup?day=monday&for=2#salt  added=2023-11-14T22:13:21Z  text=Half the salt is enough.\nBetter on the second day.  icon=PNG, 69 bytes  com.example.color=red  #2
   Bread  #3
     binc.bookmark  url=https://example.net/bücher  #4
     What goes with bread  binc.bookmark  url=https://example.com/soup?day=monday&for=2#salt  #5
-  Empty  #6
+  Empty  binc.folder  #6
 Trip to the lake  #7
   Book a cabin  binc.task  due=2027-02-01  #8
     Cabins with a view  binc.bookmark  url=https://example.net/cabins?beds=4  added=2026-12-21T09:30:00Z  #9
@@ -125,11 +125,11 @@ By the spec owner on 2026-12-24:
 |---|---|---|---|
 | 1 | Is `added` stored? [Rule 7](../conventions.md#7-fields-that-several-types-have) says that when something was made isn't stored again. | Yes, as an exception. The newest first is how many programs show bookmarks, and an import brings years of dates that aren't in our history. The history is also slow to ask for each one, and compaction removes it. [Pinboard](https://pinboard.in/api/), [linkding](https://linkding.link/api/) and the [AT Protocol](https://github.com/lexicon-community/lexicon/tree/main/community/lexicon/bookmarks) all have it. | Only the history. An import loses the dates. |
 | 2 | Is `url` a string, or does an address get an attribute type of its own, as times did? | A string. The bookmark itself is the better form for an address: an attribute with one would soon need a title and more as well. | A type, so that tools offer to open every address without knowing the convention |
-| 3 | Are folders nodes without a type? | Yes, as for tasks and people | `binc.folder`, which could have a `text` or a color. It would be the first type that is only for order, and others would want it too. |
+| 3 | Are folders nodes without a type? | No, they have [a type of their own](folder.md#decisions), for everything and not only bookmarks. Nodes without a type still work. This was decided the other way at first, on the same day. | Only nodes without a type |
 | 4 | Is a bookmark in a task, event or person its link? | Yes. One type for all links | A `url` attribute for each of them. Shorter, but only one link, and without a title. |
 | 5 | Is there a field for reading later? | Not now. A tag, or a task with the bookmark in it | `status` with `unread`, as in Pinboard and linkding. It would be the same for everybody who uses the document. |
 | 6 | Are icons stored? | Yes, like the `photo` of a person. So they are there without a connection, and in web pages, which often can't load them from elsewhere. | Each program loads them and keeps them for itself. Documents with many bookmarks are much smaller. |
 
 ## Changes
 
-- 2026-12-24: The first version
+- 2026-12-24: The first version, and folders with a type

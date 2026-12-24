@@ -162,6 +162,7 @@ pub fn node_icon(view: &View, node: &Node) -> Option<Icon> {
         conventions::PERSON | conventions::PARTICIPANT => Icon::Person,
         conventions::EVENT | conventions::EVENT_CHANGE => Icon::Calendar,
         conventions::BOOKMARK => Icon::Link,
+        conventions::FOLDER => Icon::Folder,
         _ => return None,
     })
 }
@@ -450,6 +451,7 @@ impl Tree {
                 ("Add person inside", Icon::Person, conventions::PERSON),
                 ("Add event inside", Icon::Calendar, conventions::EVENT),
                 ("Add bookmark inside", Icon::Link, conventions::BOOKMARK),
+                ("Add folder inside", Icon::Folder, conventions::FOLDER),
             ] {
                 let entity = cx.entity();
                 entries.push(Entry::new(text, Some(icon), move |window, cx| {

@@ -808,6 +808,21 @@ fn bookmarks() {
     );
     test.picture("bookmark that leads elsewhere");
     assert_eq!(test.text(node(2), "com.example.color"), "red");
+    test.click("node 1");
+    test.fill("field text", "For the weekend");
+    assert_eq!(test.text(node(1), "text"), "For the weekend");
+    test.picture("folder of bookmarks");
+    let at = test.part_of("node 1", (0.5, 0.5));
+    test.click_at(at, MouseButton::Right);
+    test.click("choice Add folder inside");
+    test.write("Soups");
+    test.keys("enter");
+    let soups = test.read(Store::selected);
+    assert_eq!(test.name(soups), "Soups");
+    let view = test.view();
+    let kind = view.type_name(view.get(soups).unwrap().type_id);
+    assert_eq!(kind, "binc.folder");
+    drop(view);
     // One without a name
     let rows = test.rows();
     assert!(

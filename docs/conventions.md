@@ -34,7 +34,7 @@ Spring party
 
 ### 1. The type of a node says what it is
 
-`People` and `Spring party` have no type here, so they are only for order. An application looks for the types that it knows, anywhere in the tree, and doesn't
+`People` and `Spring party` have no type here, so they are only for order. New ones should be a [`binc.folder`](conventions/folder.md), which says so. An application looks for the types that it knows, anywhere in the tree, and doesn't
 depend on what is around them.
 
 A node has one type. Something that is a task and an event at once is two nodes, or a task with a `start`.
@@ -121,6 +121,7 @@ Each has its own page, with [example files](conventions/examples):
 ### After that
 
 - [`binc.bookmark`](conventions/bookmark.md), an address to find again, which is also the link in a task, an event or a person. Since 2026-12-24.
+- [`binc.folder`](conventions/folder.md), a group that people make, of anything. Since 2026-12-24.
 
 ### Not now
 
@@ -143,7 +144,7 @@ There is one page for each convention, with its own list of changes. They don't 
 
 ### Example files
 
-They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks, events and bookmarks in it, in the order of the document. To test a program, read the first and compare what it has found:
+They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks, events, bookmarks and folders in it, in the order of the document. To test a program, read the first and compare what it has found:
 
 - `node` is the id in the document. All names are those of the fields, and what is missing or unknown is left out.
 - `status` is always there, and `needs-action` or `confirmed` if nothing else is known. Its other values are as in the document.
@@ -157,6 +158,7 @@ They are in [`conventions/examples`](conventions/examples). For each `.binc` fil
     - `of`, only if it isn't the same as `start`, and the fields that are different this time.
 - Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in.
 - All bookmarks are in `bookmarks`, wherever they are. A task, an event or a person has the ids of those directly in it in `links`.
+- `folders` has those of type `binc.folder`, without what is in them.
 
 A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
 

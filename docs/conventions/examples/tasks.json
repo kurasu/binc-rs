@@ -46,5 +46,6 @@
     { "node": 15, "name": "Water the flowers", "status": "needs-action" }
   ],
   "events": [],
-  "bookmarks": []
+  "bookmarks": [],
+  "folders": []
 }

@@ -10,7 +10,7 @@ mod person;
 mod task;
 
 use crate::conventions::{
-    self, BOOKMARK, EVENT, EVENT_CHANGE, PARTICIPANT, PERSON, TASK, TimeUse, has_type,
+    self, BOOKMARK, EVENT, EVENT_CHANGE, FOLDER, PARTICIPANT, PERSON, TASK, TimeUse, has_type,
 };
 use crate::fields::Slot;
 use crate::icons::Icon;
@@ -65,6 +65,11 @@ pub const FORMS: &[FormType] = &[
         title: "Bookmark",
         render: bookmark::render,
     },
+    FormType {
+        type_name: FOLDER,
+        title: "Folder",
+        render: folder,
+    },
 ];
 
 pub fn find(type_name: &str) -> Option<&'static FormType> {
@@ -88,6 +93,18 @@ fn warning(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let color = cx.global::<Theme>().warning;
     let note = div().text_xs().text_color(color).child(text.into());
     note.into_any_element()
+}
+
+/// What is in it is in the tree
+fn folder(
+    inspector: &mut Inspector,
+    view: &View,
+    node: &Node,
+    window: &mut Window,
+    cx: &mut Context<Inspector>,
+) -> AnyElement {
+    let (at, text) = ((view, node.id), Slot::Text("text".into()));
+    form(vec![field_row("Text", at, text, inspector, window, cx)])
 }
 
 /// An image that can be replaced and removed

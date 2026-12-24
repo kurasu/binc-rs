@@ -19,6 +19,7 @@ const PARTICIPANT: &str = "binc.participant";
 const EVENT: &str = "binc.event";
 const CHANGE: &str = "binc.event.change";
 const BOOKMARK: &str = "binc.bookmark";
+const FOLDER: &str = "binc.folder";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
@@ -442,7 +443,9 @@ fn bookmarks() -> Result<Document> {
     document(BOOKMARKS, |tx| {
         let root = NodeId::ROOT_NODE;
         let url = |text: &str| ("url", AttributeValue::from(text));
-        let cooking = add(tx, root, "", "Cooking", &[])?;
+        let about = [("text", "Only what somebody has tried".into())];
+        let cooking = add(tx, root, FOLDER, "Cooking", &about)?;
+        tx.set_tag(cooking, "home")?;
         let soup = [
             url("https://example.com/soup?day=monday&for=2#salt"),
             ("added", time("2023-11-14T22:13:21Z")),
@@ -456,6 +459,7 @@ fn bookmarks() -> Result<Document> {
         let soup = add(tx, cooking, BOOKMARK, "Soup of the day", &soup)?;
         tx.set_tag(soup, "quick")?;
         tx.set_tag(soup, "autumn")?;
+        // It has no type, but is shown as a folder as well
         let bread = add(tx, cooking, "", "Bread", &[])?;
         add(
             tx,
@@ -467,7 +471,7 @@ fn bookmarks() -> Result<Document> {
         // The same address in another folder
         let again = [url("https://example.com/soup?day=monday&for=2#salt")];
         add(tx, bread, BOOKMARK, "What goes with bread", &again)?;
-        add(tx, cooking, "", "Empty", &[])?;
+        add(tx, cooking, FOLDER, "Empty", &[])?;
 
         // Links of other things. The one in the group is only a bookmark.
         let trip = add(tx, root, "", "Trip to the lake", &[])?;

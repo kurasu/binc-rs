@@ -1,4 +1,4 @@
-//! Tasks, people, events and bookmarks as in `docs/conventions`, without anything that draws them. What is unknown is as if it was
+//! Tasks, people, events, bookmarks and folders as in `docs/conventions`, without anything that draws them. What is unknown is as if it was
 //! missing, but stays in the document.
 
 use binc::attributes::{AttributeValue, Image};
@@ -17,6 +17,7 @@ pub const PARTICIPANT: &str = "binc.participant";
 pub const EVENT: &str = "binc.event";
 pub const EVENT_CHANGE: &str = "binc.event.change";
 pub const BOOKMARK: &str = "binc.bookmark";
+pub const FOLDER: &str = "binc.folder";
 
 /// Whoever knows a type may add nodes of it to a document of this type
 const OPEN_DOCUMENT: &str = "https://github.com/kurasu/binc#data";

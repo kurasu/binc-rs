@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finds the people, tasks, events and bookmarks in a document, as docs/conventions describes them:
+"""Finds the people, tasks, events, bookmarks and folders in a document, as docs/conventions describes them:
 
     conventions.py show <file>        print them as JSON
     conventions.py check <file>...    compare them with the .json files next to the documents
@@ -139,6 +139,10 @@ class Conventions:
             icon=self.image(node, "icon"),
             tags=self.tags(node),
         )
+
+    def folder(self, node_id, node):
+        text = self.string(node, "text")
+        return clean(node=node_id, name=node.name, text=text, tags=self.tags(node))
 
     def person(self, node_id, node):
         return clean(
@@ -282,7 +286,7 @@ class Conventions:
 
     def find(self):
         """Everything, wherever it is. Tasks go into the nearest one above them."""
-        result = {"people": [], "tasks": [], "events": [], "bookmarks": []}
+        result = {"people": [], "tasks": [], "events": [], "bookmarks": [], "folders": []}
         waiting = [(0, result)]
         while waiting:
             node_id, above = waiting.pop()
@@ -297,6 +301,8 @@ class Conventions:
                 result["events"].append(self.event(node_id, node))
             elif self.type(node) == "binc.bookmark":
                 result["bookmarks"].append(self.bookmark(node_id, node))
+            elif self.type(node) == "binc.folder":
+                result["folders"].append(self.folder(node_id, node))
             waiting += [(child, above) for child in reversed(node.children)]
         return result
 

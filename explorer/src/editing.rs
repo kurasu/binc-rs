@@ -117,7 +117,7 @@ impl Store {
     ) -> Option<NodeId> {
         let new = self.try_edit(cx, |tx| {
             let id = tx.insert_node(type_name, parent, index)?;
-            crate::conventions::prepare(tx, id, type_name)?;
+            crate::conventions::prepare(tx, id, type_name, crate::services::now())?;
             Ok(id)
         })?;
         self.select(new, cx);

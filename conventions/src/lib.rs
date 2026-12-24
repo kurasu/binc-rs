@@ -1,5 +1,5 @@
-//! What applications share about the types in `docs/conventions`, where it is easy to get something wrong. So far that is
-//! when an event takes place, and how to change that.
+//! What applications share about the types in `docs/conventions`, where it is easy to get something wrong: when an event
+//! takes place, how to change that, and whether the address of a bookmark can be opened.
 //!
 //! ```
 //! use binc::document::Document;
@@ -27,6 +27,7 @@
 //! assert_eq!(event.between(&from, &until, "America/New_York"), [third]);
 //! ```
 
+pub mod bookmark;
 pub mod edit;
 pub mod event;
 mod rule;

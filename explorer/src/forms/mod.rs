@@ -3,19 +3,24 @@
 //!
 //! For another type, write a function like those in the other files, and add it to `FORMS`.
 
+mod bookmark;
 mod event;
 mod people;
 mod person;
 mod task;
 
-use crate::conventions::{self, EVENT, EVENT_CHANGE, PARTICIPANT, PERSON, TASK, TimeUse, has_type};
+use crate::conventions::{
+    self, BOOKMARK, EVENT, EVENT_CHANGE, PARTICIPANT, PERSON, TASK, TimeUse, has_type,
+};
 use crate::fields::Slot;
 use crate::icons::Icon;
-use crate::inspector::{Inspector, row, unknown_value};
+use crate::inspector::{Inspector, row, unknown_value, wrong_value};
 use crate::overlays::Entry;
 use crate::services::time_zone;
 use crate::theme::Theme;
+use crate::values::{file_buttons, read_file};
 use crate::widgets::{Marked, icon, link, text_button};
+use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::time::{Time, TimeKind};
@@ -55,6 +60,11 @@ pub const FORMS: &[FormType] = &[
         title: "Different time",
         render: event::render_change,
     },
+    FormType {
+        type_name: BOOKMARK,
+        title: "Bookmark",
+        render: bookmark::render,
+    },
 ];
 
 pub fn find(type_name: &str) -> Option<&'static FormType> {
@@ -66,6 +76,57 @@ pub fn find(type_name: &str) -> Option<&'static FormType> {
 fn form(rows: Vec<AnyElement>) -> AnyElement {
     let form = div().flex().flex_col().gap_2();
     form.children(rows).into_any_element()
+}
+
+fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let muted = cx.global::<Theme>().muted;
+    let note = div().text_xs().text_color(muted).child(text.into());
+    note.into_any_element()
+}
+
+fn warning(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let color = cx.global::<Theme>().warning;
+    let note = div().text_xs().text_color(color).child(text.into());
+    note.into_any_element()
+}
+
+/// An image that can be replaced and removed
+fn picture(
+    inspector: &mut Inspector,
+    view: &View,
+    id: NodeId,
+    name: &'static str,
+    largest: f32,
+    cx: &mut Context<Inspector>,
+) -> AnyElement {
+    let nodes = view.nodes();
+    let is_editable = inspector.store(cx).is_editable();
+    let store = inspector.parts.store.clone();
+    let element_id = |what: &str| SharedString::from(format!("{what} {name}"));
+    let value = conventions::attribute(nodes, id, name);
+    if let (Some(value @ AttributeValue::Image(_)), Some(key)) =
+        (value, nodes.attribute_names.get_index(name))
+    {
+        let drawn = inspector.drawn(id, key, value, largest, cx);
+        let buttons = file_buttons(inspector, id, name, value, cx);
+        let remove = text_button(element_id("remove"), "Remove", cx).on_click(move |_, _, cx| {
+            store.update(cx, |store, cx| {
+                store.try_edit(cx, |tx| tx.remove_attribute(id, name));
+            });
+        });
+        let buttons = div().flex().gap_1().text_xs().child(buttons);
+        let buttons = buttons.when(is_editable, |row| row.child(remove));
+        let picture = div().flex().flex_col().gap_1().child(drawn).child(buttons);
+        return picture.into_any_element();
+    }
+    let choose = is_editable.then(|| {
+        text_button(element_id("choose"), "Choose…", cx)
+            .on_click(move |_, _, cx| read_file(store.clone(), id, name, true, cx))
+    });
+    let wrong = value.map(|value| wrong_value(value, cx));
+    let choose = div().flex().children(choose);
+    let picture = div().flex_1().min_w_0().child(choose).children(wrong);
+    picture.into_any_element()
 }
 
 /// A line with a field
@@ -81,6 +142,7 @@ fn field_row(
         Slot::Time(_, TimeUse::Birthday) => ("1980-05-01, or --05-01", false),
         Slot::Time(_, TimeUse::Duration) => ("PT1H30M, or P2D", false),
         Slot::Time(_, TimeUse::Planned) => ("2027-01-11, or 2027-01-11 18:00", false),
+        Slot::Text(name) if name == conventions::URL => ("https://example.com/page", false),
         Slot::Text(name) => ("", name == "text"),
         _ => ("", false),
     };

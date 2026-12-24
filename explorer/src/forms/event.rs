@@ -1,7 +1,8 @@
 //! The forms for `binc.event`, and for a single time of one that is different
 
-use super::{choice, choice_of_text, field_row, form, others, people};
-use crate::conventions::{EVENT_CHANGE, PARTICIPANT, TimeUse, children, text, time};
+use super::bookmark::links;
+use super::{choice, choice_of_text, field_row, form, note, others, people, warning};
+use crate::conventions::{BOOKMARK, EVENT_CHANGE, PARTICIPANT, TimeUse, children, text, time};
 use crate::events::{self, RULES};
 use crate::fields::Slot;
 use crate::icons::Icon;
@@ -36,18 +37,6 @@ fn duration() -> Slot {
     Slot::Time("duration".to_string(), TimeUse::Duration)
 }
 
-fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let muted = cx.global::<Theme>().muted;
-    let note = div().text_xs().text_color(muted).child(text.into());
-    note.into_any_element()
-}
-
-fn warning(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let color = cx.global::<Theme>().warning;
-    let note = div().text_xs().text_color(color).child(text.into());
-    note.into_any_element()
-}
-
 pub fn render(
     inspector: &mut Inspector,
     view: &View,
@@ -80,7 +69,13 @@ pub fn render(
     if let Some(event) = &event {
         rows.extend(times(inspector, view, event, cx));
     }
-    rows.extend(others(view, node, &[PARTICIPANT, EVENT_CHANGE], cx));
+    rows.push(links(inspector, view, id, cx));
+    rows.extend(others(
+        view,
+        node,
+        &[PARTICIPANT, EVENT_CHANGE, BOOKMARK],
+        cx,
+    ));
     form(rows)
 }
 

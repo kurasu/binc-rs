@@ -1,13 +1,12 @@
 //! The form for `binc.person`
 
-use super::{choice_of_text, field_row, form, others};
-use crate::conventions::{CONTACT, TimeUse, children, image};
+use super::bookmark::links;
+use super::{choice_of_text, field_row, form, others, picture};
+use crate::conventions::{BOOKMARK, CONTACT, TimeUse, children};
 use crate::fields::Slot;
 use crate::inspector::{Inspector, remove_button, row};
 use crate::theme::Theme;
-use crate::values::{file_buttons, read_file};
 use crate::widgets::{Marked, heading, text_button};
-use binc::attributes::AttributeValue;
 use binc::node_store::Node;
 use binc_repo::View;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
@@ -34,32 +33,7 @@ pub fn render(
     let text = |name: &str| Slot::Text(name.to_string());
     let birthday = Slot::Time("birthday".to_string(), TimeUse::Birthday);
 
-    let photo = match (
-        image(nodes, id, PHOTO),
-        nodes.attribute_names.get_index(PHOTO),
-    ) {
-        (Some(photo), Some(key)) => {
-            let value = AttributeValue::Image(photo.clone());
-            let drawn = inspector.drawn(id, key, &value, 120., cx);
-            let buttons = file_buttons(inspector, id, PHOTO, &value, cx);
-            let store = inspector.parts.store.clone();
-            let remove = text_button("remove photo", "Remove", cx).on_click(move |_, _, cx| {
-                store.update(cx, |store, cx| {
-                    store.try_edit(cx, |tx| tx.remove_attribute(id, PHOTO));
-                });
-            });
-            let buttons = div().flex().gap_1().text_xs().child(buttons);
-            let buttons = buttons.when(is_editable, |row| row.child(remove));
-            div().flex().flex_col().gap_1().child(drawn).child(buttons)
-        }
-        _ if is_editable => {
-            let store = inspector.parts.store.clone();
-            let choose = text_button("choose photo", "Choose…", cx)
-                .on_click(move |_, _, cx| read_file(store.clone(), id, PHOTO, true, cx));
-            div().flex().child(choose)
-        }
-        _ => div(),
-    };
+    let photo = picture(inspector, view, id, PHOTO, 120., cx);
     let mut rows = vec![
         row("Photo", photo, cx),
         field_row(
@@ -107,6 +81,7 @@ pub fn render(
                 .into_any_element(),
         );
     }
-    rows.extend(others(view, node, &[CONTACT], cx));
+    rows.push(links(inspector, view, id, cx));
+    rows.extend(others(view, node, &[CONTACT, BOOKMARK], cx));
     form(rows)
 }

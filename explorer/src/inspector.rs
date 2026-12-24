@@ -648,14 +648,16 @@ pub fn unknown_value(view: &View, id: NodeId, slot: &Slot, cx: &App) -> Option<A
     {
         return None;
     }
+    Some(wrong_value(value, cx))
+}
+
+pub fn wrong_value(value: &AttributeValue, cx: &App) -> AnyElement {
     let text: String = value.to_string().chars().take(100).collect();
     let warning = cx.global::<Theme>().warning;
     let text = format!("“{text}” is not what belongs here");
-    Some(
-        div()
-            .text_xs()
-            .text_color(warning)
-            .child(text)
-            .into_any_element(),
-    )
+    div()
+        .text_xs()
+        .text_color(warning)
+        .child(text)
+        .into_any_element()
 }

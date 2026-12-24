@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided, except for [bookmarks](conventions/bookmark.md), which are only proposed. Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -96,7 +96,7 @@ be managed in one document, and used in many others that only read it. Tools can
 | Order of nodes | | The order that people have chosen |
 | Comments | | Those of the format, [SP14](spec-proposals/sp14-comments.md) |
 
-Who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time.
+Who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time. The one exception is `added` of a [bookmark](conventions/bookmark.md).
 
 **Times** are used for two purposes:
 
@@ -118,9 +118,9 @@ Each has its own page, with [example files](conventions/examples):
 - [`binc.person`](conventions/person.md), with `binc.contact` and `binc.participant`
 - [`binc.event`](conventions/event.md), with `binc.event.change`
 
-### Proposed next
+### After that
 
-- [`binc.bookmark`](conventions/bookmark.md), an address to find again, which can also be a link in a task, an event or a person
+- [`binc.bookmark`](conventions/bookmark.md), an address to find again, which is also the link in a task, an event or a person. Since 2026-12-24.
 
 ### Not now
 
@@ -143,23 +143,24 @@ There is one page for each convention, with its own list of changes. They don't 
 
 ### Example files
 
-They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks and events in it, in the order of the document. To test a program, read the first and compare what it has found:
+They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks, events and bookmarks in it, in the order of the document. To test a program, read the first and compare what it has found:
 
 - `node` is the id in the document. All names are those of the fields, and what is missing or unknown is left out.
 - `status` is always there, and `needs-action` or `confirmed` if nothing else is known. Its other values are as in the document.
 - Times are written as in [SP16](spec-proposals/sp16-times.md#text).
 - A reference has the `name` to show, and also the `node` if it was found, with the address of its `document` if that is another one.
-- Tags are sorted by name. A `photo` has its format and the number of bytes.
+- Tags are sorted by name. A `photo` or an `icon` has its format and the number of bytes.
 - An event has `times`, the first ten at which it takes place, in the order of the times that they had before any change. Each has:
     - `start`, on the clock there. If the clock skips that time, it is the one that the clock shows instead.
     - `last`, the last day, for days. Otherwise `end`, on the same clock, if it has one.
     - `moment`, which is the start in UTC, if the time zone is known.
     - `of`, only if it isn't the same as `start`, and the fields that are different this time.
 - Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in.
+- All bookmarks are in `bookmarks`, wherever they are. A task, an event or a person has the ids of those directly in it in `links`.
 
 A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
 
-`conformance/reference/conventions.py` finds the same, in about 260 lines of Python, and `repeating.py` next to it has the rules for repeating:
+`conformance/reference/conventions.py` finds the same, in about 330 lines of Python, and `repeating.py` next to it has the rules for repeating:
 
 ```bash
 python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc

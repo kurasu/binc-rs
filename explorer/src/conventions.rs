@@ -1,4 +1,4 @@
-//! Tasks, people and events as in `docs/conventions`, without anything that draws them. What is unknown is as if it was
+//! Tasks, people, events and bookmarks as in `docs/conventions`, without anything that draws them. What is unknown is as if it was
 //! missing, but stays in the document.
 
 use binc::attributes::{AttributeValue, Image};
@@ -16,6 +16,7 @@ pub const CONTACT: &str = "binc.contact";
 pub const PARTICIPANT: &str = "binc.participant";
 pub const EVENT: &str = "binc.event";
 pub const EVENT_CHANGE: &str = "binc.event.change";
+pub const BOOKMARK: &str = "binc.bookmark";
 
 /// Whoever knows a type may add nodes of it to a document of this type
 const OPEN_DOCUMENT: &str = "https://github.com/kurasu/binc#data";
@@ -23,6 +24,9 @@ const OPEN_DOCUMENT: &str = "https://github.com/kurasu/binc#data";
 pub const STATUS: &str = "status";
 pub const COMPLETED: &str = "completed";
 pub const UID: &str = "uid";
+pub const URL: &str = "url";
+pub const ADDED: &str = "added";
+pub const ICON: &str = "icon";
 
 pub const CONTACT_KINDS: [&str; 4] = ["email", "phone", "address", "url"];
 pub const REPLIES: [&str; 3] = ["accepted", "declined", "tentative"];
@@ -34,9 +38,13 @@ pub const TASK_STATUSES: [(&str, &str); 4] = [
 ];
 
 /// What a new node of a type needs. Only what can be exchanged with other programs has an id of its own.
-pub fn prepare(tx: &mut Transaction, id: NodeId, type_name: &str) -> Result<(), Error> {
+pub fn prepare(tx: &mut Transaction, id: NodeId, type_name: &str, now: u64) -> Result<(), Error> {
     match type_name {
         TASK | PERSON | EVENT => tx.set_string(id, UID, &Uuid::new_v4().to_string()),
+        BOOKMARK => match Time::moment(now as i64) {
+            Some(now) => tx.set_attribute(id, ADDED, now),
+            None => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -84,15 +92,18 @@ pub enum TimeUse {
     Birthday,
     /// How long an event takes
     Duration,
+    /// When something has happened
+    Moment,
 }
 
 impl TimeUse {
     pub fn accepts(self, time: &Time) -> bool {
-        use TimeKind::{Clock, Day, DayInEveryYear, Length, LengthInDays};
+        use TimeKind::{Clock, Day, DayInEveryYear, Length, LengthInDays, Moment};
         match self {
             TimeUse::Planned => matches!(time.kind(), Day | Clock),
             TimeUse::Birthday => matches!(time.kind(), Day | DayInEveryYear),
             TimeUse::Duration => matches!(time.kind(), Length | LengthInDays) && time.value() > 0,
+            TimeUse::Moment => time.kind() == Moment,
         }
     }
 
@@ -101,6 +112,7 @@ impl TimeUse {
             TimeUse::Planned => "2027-01-11, or 2027-01-11 18:00[Europe/Berlin]",
             TimeUse::Birthday => "1980-05-01, or --05-01 without the year",
             TimeUse::Duration => "PT1H30M, or P2D for days",
+            TimeUse::Moment => "2027-01-11T17:00:00Z",
         }
     }
 }
@@ -200,6 +212,10 @@ mod tests {
                     let time = time(nodes, id, field).filter(|t| TimeUse::Birthday.accepts(t));
                     time.map(|t| t.to_string().into())
                 }
+                'M' => {
+                    let time = time(nodes, id, field).filter(|t| TimeUse::Moment.accepts(t));
+                    time.map(|t| t.to_string().into())
+                }
                 'i' => image(nodes, id, field)
                     .map(|i| json!({"format": i.format_name(), "bytes": i.data.len()})),
                 _ => panic!("{kind}"),
@@ -289,6 +305,28 @@ mod tests {
             Value::from(person)
         });
         assert_eq!(Value::from(found.collect::<Vec<_>>()), expected["people"]);
+    }
+
+    #[test]
+    fn example_bookmarks() {
+        let (view, expected) = example("bookmarks");
+        let nodes = view.nodes();
+        let kind = nodes.type_names.get_index(BOOKMARK);
+        let mut all: Vec<_> = nodes.nodes().filter(|n| n.type_id == kind).collect();
+        // They were added in the order of the document
+        all.sort_by_key(|node| node.id.index());
+        let fields = [(URL, 't'), ("text", 't'), (ADDED, 'M'), (ICON, 'i')];
+        let found = all.iter().map(|node| {
+            let mut bookmark = describe(nodes, node.id, &fields);
+            bookmark.insert("node".to_string(), node.id.index().into());
+            bookmark.entry("name").or_insert("".into());
+            Value::from(bookmark)
+        });
+        let expected = without(expected["bookmarks"].clone(), &["tags"]);
+        assert_eq!(Value::from(found.collect::<Vec<_>>()), expected);
+        for (id, count) in [(8, 2), (13, 1), (15, 1)] {
+            assert_eq!(children(nodes, NodeId::new(id), BOOKMARK).len(), count);
+        }
     }
 
     #[test]

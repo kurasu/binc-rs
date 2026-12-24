@@ -17,7 +17,7 @@ explorer. Reading a whole module is usually cheaper than searching.
 | `fake-provider` | `fake-provider/` | A provider for OpenID Connect, for tests and for trying logins by hand. |
 | `binc-view` | `view/` | What the explorer and the terminal both show, without drawing: rows of the tree, changes in words, values, search, typed values. |
 | `binc-cli` | `cli/` | The `binc` command, on paths and `binc://` addresses. |
-| `binc-conventions` | `conventions/` | What applications share about the types in `docs/conventions`: when an event takes place. |
+| `binc-conventions` | `conventions/` | What applications share about the types in `docs/conventions`: when an event takes place, and which addresses can be opened. |
 | `binc-conformance` | `conformance/` | Test files for any binc implementation, a runner, and a reference reader in Python. See its README. |
 | `binc-fuzz` | `fuzz/` | Fuzz targets. Outside the workspace, because fuzzing needs nightly. |
 | `binc-explorer` | `explorer/` | The explorer, which shows and edits any document, with forms for the types in `docs/conventions`. With GPUI, and outside the workspace. |
@@ -207,7 +207,7 @@ has the features, what is missing, and how long things take with large documents
 and servers), `tree.rs` (tree and columns, where only visible rows are drawn), `inspector.rs` (the selected node), `history.rs`, `comments.rs`, `overlays.rs` (menus and dialogs). `editing.rs` adds, moves and
 removes nodes, each as one transaction. `moving.rs` renames, deletes and restores documents on servers. `field.rs` is the text field, which GPUI doesn't have, and `fields.rs` connects it with values. What takes long, such as opening and searching, runs in other threads.
 
-`conventions.rs` has the edits of tasks and people, and `events.rs` the texts for times, without drawing. `forms/` has their forms. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place, and the edits that change it, come from
+`conventions.rs` has the edits of tasks, people and bookmarks, and `events.rs` the texts for times, without drawing. `forms/` has their forms. Open addresses only with `Services::open_url`, or tests would open the browser. **For another type,** write a function there and add it to `FORMS` in `forms/mod.rs`. When events take place, and the edits that change it, come from
 `binc-conventions`.
 
 ```bash
@@ -225,7 +225,7 @@ After a change to `repo`, `view`, `login` or `conventions`, also run its tests, 
 ## Conventions (`conventions/src`)
 
 `event.rs` — `Event::read` for a node of type `binc.event`, then `times`, which can have no end, or `between` for the days that a calendar shows. It skips what is before those, except with `COUNT`. An `Occurrence`
-has the name, the location and the people at that time, with all changes, and `on_clock_of` its start and end for whoever looks at it. `edit.rs` changes when events take place: **set a start only with `Moved`,** which moves the changes, and the weekdays and the end of the rule, along, and says in `days_that_stay` when a rule can't move. `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
+has the name, the location and the people at that time, with all changes, and `on_clock_of` its start and end for whoever looks at it. `edit.rs` changes when events take place: **set a start only with `Moved`,** which moves the changes, and the weekdays and the end of the rule, along, and says in `days_that_stay` when a rule can't move. `bookmark.rs` has `Address`: **ask it before anything opens an address from a document.** `rule.rs` has the rules for repeating, and `zone.rs` time zones, with `jiff`. Everything that reads events uses this. After a change, compare it with the reader in Python on random events:
 
 ```bash
 BINC_SEEDS=20 cargo test -p binc-conventions -- --ignored

@@ -277,5 +277,6 @@
       "repeat": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
       "times": [{ "start": "2026-02-01", "last": "2026-02-01" }]
     }
-  ]
+  ],
+  "bookmarks": []
 }

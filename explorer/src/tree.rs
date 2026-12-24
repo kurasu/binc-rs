@@ -133,7 +133,11 @@ pub fn node_title(view: &View, node: &Node) -> SharedString {
     {
         return crate::events::show_time(of).into();
     }
-    if let Some(title) = title(node) {
+    // Whatever else is known, such as a description, says less than the address
+    let is_bookmark = conventions::has_type(view.nodes(), node, conventions::BOOKMARK);
+    let url = conventions::text(view.nodes(), node.id, conventions::URL);
+    let url = url.filter(|_| is_bookmark && node.get_name().is_none_or(str::is_empty));
+    if let Some(title) = url.or_else(|| title(node)) {
         // One line, and not a whole book
         let line = title.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return line.chars().take(200).collect::<String>().into();
@@ -157,6 +161,7 @@ pub fn node_icon(view: &View, node: &Node) -> Option<Icon> {
         },
         conventions::PERSON | conventions::PARTICIPANT => Icon::Person,
         conventions::EVENT | conventions::EVENT_CHANGE => Icon::Calendar,
+        conventions::BOOKMARK => Icon::Link,
         _ => return None,
     })
 }
@@ -444,6 +449,7 @@ impl Tree {
                 ("Add task inside", Icon::Box, TASK),
                 ("Add person inside", Icon::Person, conventions::PERSON),
                 ("Add event inside", Icon::Calendar, conventions::EVENT),
+                ("Add bookmark inside", Icon::Link, conventions::BOOKMARK),
             ] {
                 let entity = cx.entity();
                 entries.push(Entry::new(text, Some(icon), move |window, cx| {

@@ -241,7 +241,7 @@ fn add_person(store: &mut Store, name: &str, cx: &mut gpui::Context<Store>) -> O
     let id = store.try_edit(cx, |tx| {
         let id = tx.add_node(PERSON, parent)?;
         tx.set_name(id, name)?;
-        conventions::prepare(tx, id, PERSON)?;
+        conventions::prepare(tx, id, PERSON, crate::services::now())?;
         Ok(id)
     })?;
     Some(Reference {

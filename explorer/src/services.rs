@@ -4,9 +4,9 @@ use crate::places::Recent;
 use binc::time::Time;
 use binc_login::Logins;
 use binc_repo::Repo;
-use gpui::Global;
+use gpui::{App, Global};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct Services {
@@ -15,8 +15,10 @@ pub struct Services {
     pub recent: Recent,
     /// The name of whoever sits here, for comments and for the others who have a document open. A login has its own.
     pub user: String,
-    /// Whether the page for logging in opens by itself. Tests must not open the browser of the user.
+    /// Whether the page for logging in opens by itself, and those of bookmarks. Tests must not open the browser of the user.
     pub opens_browser: bool,
+    /// What would have been opened last otherwise
+    pub not_opened: Arc<Mutex<Option<String>>>,
 }
 
 impl Global for Services {}
@@ -34,6 +36,16 @@ impl Services {
             recent,
             user,
             opens_browser: false,
+            not_opened: Arc::default(),
+        }
+    }
+
+    /// Open an address in the browser, or in whatever is for it
+    pub fn open_url(&self, url: &str, cx: &App) {
+        if self.opens_browser {
+            cx.open_url(url);
+        } else {
+            *self.not_opened.lock().unwrap() = Some(url.to_string());
         }
     }
 

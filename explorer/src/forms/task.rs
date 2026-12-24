@@ -1,7 +1,8 @@
 //! The form for `binc.task`
 
+use super::bookmark::links;
 use super::{choice, field_row, form, others, people};
-use crate::conventions::{COMPLETED, children, tasks_in, time};
+use crate::conventions::{BOOKMARK, COMPLETED, children, tasks_in, time};
 use crate::conventions::{PARTICIPANT, TASK, TASK_STATUSES, TimeUse, set_task_status, task_status};
 use crate::fields::Slot;
 use crate::icons::Icon;
@@ -138,6 +139,7 @@ pub fn render(
         let text = format!("and {} more, see the tree", tasks.len() - 100);
         rows.push(div().text_color(theme.muted).child(text).into_any_element());
     }
-    rows.extend(others(view, node, &[PARTICIPANT, TASK], cx));
+    rows.push(links(inspector, view, id, cx));
+    rows.extend(others(view, node, &[PARTICIPANT, TASK, BOOKMARK], cx));
     form(rows)
 }

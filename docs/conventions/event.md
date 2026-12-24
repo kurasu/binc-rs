@@ -10,6 +10,7 @@ Something that happens at a time, as in a calendar. The [rules for all conventio
 | `location` | String | `LOCATION` |
 | `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO` | `RRULE` |
 | Nodes of type [`binc.participant`](person.md#bincparticipant) directly in it | Those who take part | `ATTENDEE` |
+| Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links | `URL` |
 | Nodes of type [`binc.event.change`](#binceventchange) directly in it | Single times that are different | `RECURRENCE-ID`, `EXDATE`, `RDATE` |
 
 - **An event without a `start`** isn't in any calendar, but stays in the document. A moment, such as `2027-01-11T17:00:00Z`, isn't a planned time. An import of one uses the time zone `Etc/UTC`.
@@ -160,3 +161,4 @@ By the spec owner on 2026-12-23, about questions that came up while writing the 
 ## Changes
 
 - 2026-12-23: The first version
+- 2026-12-24: Links

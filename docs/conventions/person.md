@@ -8,6 +8,7 @@ Somebody, in an address book or anywhere else. The [rules for all conventions](.
 | `birthday` | A day, or a day in every year if the year isn't known | `BDAY` |
 | `photo` | Image, [in the document](../spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `PHOTO` |
 | Nodes of type `binc.contact` in it | How to reach them, see below | `EMAIL`, `TEL`, `ADR`, `URL` |
+| Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links | |
 
 The name is one text. Splitting it into given name and family name doesn't work everywhere, and can be added later for sorting.
 
@@ -86,3 +87,4 @@ Office move  #2
 ## Changes
 
 - 2026-12-23: The first version
+- 2026-12-24: Links

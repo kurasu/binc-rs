@@ -47,7 +47,14 @@ fn example(name: &str) -> PathBuf {
     let to = folder().join("examples");
     std::fs::create_dir_all(&to).unwrap();
     // Others in the same folder are the sources
-    for name in ["tasks", "people", "assigned", "events", "repeating"] {
+    for name in [
+        "tasks",
+        "people",
+        "assigned",
+        "events",
+        "repeating",
+        "bookmarks",
+    ] {
         let name = format!("{name}.binc");
         if !to.join(&name).exists() {
             std::fs::copy(from.join(&name), to.join(&name)).unwrap();
@@ -776,6 +783,88 @@ fn people() {
     // Following a link in the same document
     test.store(|store, cx| store.select(person.node, cx));
     test.picture("new person");
+}
+
+/// The form for bookmarks, what can be opened, and links in tasks
+fn bookmarks() {
+    let mut test = Test::open(&example("bookmarks"));
+    test.store(|store, cx| store.expand_all(cx));
+    test.picture("tree of bookmarks");
+    test.click("node 2");
+    test.picture("bookmark");
+    test.click("open 2");
+    let last = |test: &mut Test| {
+        let last = test
+            .cx
+            .update(|cx| cx.global::<Services>().not_opened.clone());
+        last.lock().unwrap().take().unwrap_or_default()
+    };
+    let opened = last(&mut test);
+    assert_eq!(opened, "https://example.com/soup?day=monday&for=2#salt");
+    test.fill("field url", "https://example.com@example.net/leek");
+    assert_eq!(
+        test.text(node(2), "url"),
+        "https://example.com@example.net/leek"
+    );
+    test.picture("bookmark that leads elsewhere");
+    assert_eq!(test.text(node(2), "com.example.color"), "red");
+    // One without a name
+    let rows = test.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("https://example.net/bücher")),
+        "{rows:?}"
+    );
+
+    // These are never opened, and this one only after a question
+    for id in [19, 20, 24, 25] {
+        test.click(&format!("node {id}"));
+        assert!(!test.is_drawn(&format!("open {id}")));
+    }
+    test.picture("unknown values of a bookmark");
+    test.click("node 19");
+    test.picture("bookmark of a script");
+    test.click("node 21");
+    test.click("open 21");
+    test.picture("question about an address");
+    test.click("answer Cancel");
+    assert_eq!(last(&mut test), "");
+    test.click("open 21");
+    test.click("answer Open");
+    assert_eq!(last(&mut test), "mailto:walter@example.com");
+
+    test.click("node 23");
+    assert!(!test.is_drawn("open 23"));
+    test.picture("bookmark without a scheme");
+    test.click("complete address");
+    assert_eq!(test.text(node(23), "url"), "https://example.com/soup");
+    assert!(test.is_drawn("open 23"));
+
+    // The links of a task
+    test.click("node 8");
+    test.picture("task with links");
+    test.click("open 9");
+    assert_eq!(last(&mut test), "https://example.net/cabins?beds=4");
+    test.click("add link");
+    test.write("Map");
+    test.keys("enter");
+    let new = test.read(Store::selected);
+    assert_eq!(test.name(new), "Map");
+    assert_eq!(test.view().get(new).unwrap().parent, Some(node(8)));
+    assert!(matches!(
+        test.value(new, "added"),
+        Some(AttributeValue::Time(_))
+    ));
+    test.fill("field url", "https://example.org/map");
+    assert_eq!(test.text(new, "url"), "https://example.org/map");
+    test.click("node 8");
+    test.click("remove 10");
+    assert!(test.view().get(node(10)).is_none());
+    for id in [13, 15] {
+        test.click(&format!("node {id}"));
+        test.picture(&format!("links of {id}"));
+        assert!(test.is_drawn(&format!("open {}", id + 1)));
+    }
 }
 
 /// A comment is written, answered, changed, resolved and removed
@@ -1532,7 +1621,7 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 16] = [
+    let all: [(&str, fn()); 17] = [
         ("typing", typing),
         ("values", values),
         ("mouse", mouse),
@@ -1540,6 +1629,7 @@ fn main() {
         ("events", events),
         ("adding", adding),
         ("people", people),
+        ("bookmarks", bookmarks),
         ("comments", comments),
         ("history", history),
         ("commands", commands),

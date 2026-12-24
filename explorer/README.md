@@ -55,6 +55,7 @@ For these types, next to the list of all values, which is always one click away:
 | `binc.task` | status, due, start, who is responsible, text, participants, smaller tasks |
 | `binc.person` | organization, birthday, photo, contacts, text |
 | `binc.event` | start, duration, status, location, repetition and its end, text, participants, single times |
+| `binc.bookmark` | address, which can be opened, icon, text. In a task, a person or an event, it is a link. |
 | `binc.event.change` | everything about a single time that is different |
 | `binc.participant` | person, answer |
 

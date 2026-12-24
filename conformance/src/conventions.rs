@@ -18,6 +18,7 @@ const CONTACT: &str = "binc.contact";
 const PARTICIPANT: &str = "binc.participant";
 const EVENT: &str = "binc.event";
 const CHANGE: &str = "binc.event.change";
+const BOOKMARK: &str = "binc.bookmark";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
@@ -26,6 +27,7 @@ const TASKS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b02");
 const ASSIGNED: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b03");
 const EVENTS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b05");
 const REPEATING: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b06");
+const BOOKMARKS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b07");
 const NOWHERE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b04");
 
 /// One brown pixel
@@ -435,6 +437,87 @@ fn repeating() -> Result<Document> {
     })
 }
 
+fn bookmarks() -> Result<Document> {
+    let icon = Image::new(parse_hex(PHOTO)?).ok_or("not an image")?;
+    document(BOOKMARKS, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let url = |text: &str| ("url", AttributeValue::from(text));
+        let cooking = add(tx, root, "", "Cooking", &[])?;
+        let soup = [
+            url("https://example.com/soup?day=monday&for=2#salt"),
+            ("added", time("2023-11-14T22:13:21Z")),
+            (
+                "text",
+                "Half the salt is enough.\nBetter on the second day.".into(),
+            ),
+            ("icon", icon.into()),
+            ("com.example.color", "red".into()),
+        ];
+        let soup = add(tx, cooking, BOOKMARK, "Soup of the day", &soup)?;
+        tx.set_tag(soup, "quick")?;
+        tx.set_tag(soup, "autumn")?;
+        let bread = add(tx, cooking, "", "Bread", &[])?;
+        add(
+            tx,
+            bread,
+            BOOKMARK,
+            "",
+            &[url("https://example.net/bücher")],
+        )?;
+        // The same address in another folder
+        let again = [url("https://example.com/soup?day=monday&for=2#salt")];
+        add(tx, bread, BOOKMARK, "What goes with bread", &again)?;
+        add(tx, cooking, "", "Empty", &[])?;
+
+        // Links of other things. The one in the group is only a bookmark.
+        let trip = add(tx, root, "", "Trip to the lake", &[])?;
+        let cabin = [("due", time("2027-02-01"))];
+        let cabin = add(tx, trip, TASK, "Book a cabin", &cabin)?;
+        let view = [
+            url("https://example.net/cabins?beds=4"),
+            ("added", time("2026-12-21T09:30:00Z")),
+        ];
+        add(tx, cabin, BOOKMARK, "Cabins with a view", &view)?;
+        let form = [url("https://example.net/form")];
+        add(tx, cabin, BOOKMARK, "The form", &form)?;
+        let later = add(tx, cabin, "", "Later", &[])?;
+        let paths = [url("https://example.org/maps#north")];
+        add(tx, later, BOOKMARK, "Map of the paths", &paths)?;
+        let concert = plan(tx, trip, "Concert", "2027-02-20", &[])?;
+        let page = [url("https://example.org/concert")];
+        add(tx, concert, BOOKMARK, "Who is playing", &page)?;
+        let nora = add(tx, trip, PERSON, "Nora Lind", &[])?;
+        let blog = [url("https://example.com/nora")];
+        add(tx, nora, BOOKMARK, "Pictures of last year", &blog)?;
+        let note = add(tx, root, "com.example.note", "Garden", &[])?;
+        let roses = [url("https://example.com/roses")];
+        add(tx, note, BOOKMARK, "Roses", &roses)?;
+
+        // Not only web pages. The first two are never opened.
+        for (name, address) in [
+            ("A script", "javascript:alert(1)"),
+            ("A file", "file:///etc/hosts"),
+            ("Write to Walter", "mailto:walter@example.com"),
+            ("The plan", "binc://localhost/plans/party.binc"),
+            // What is typed isn't always whole
+            ("Without a scheme", "example.com/soup"),
+        ] {
+            add(tx, root, BOOKMARK, name, &[url(address)])?;
+        }
+        add(tx, root, BOOKMARK, "Nothing to open", &[])?;
+        // Values of other types, and a day instead of a moment
+        let wrong = [
+            ("url", AttributeValue::U8(7)),
+            ("added", time("2026-12-21")),
+            ("icon", "https://example.com/icon.png".into()),
+        ];
+        add(tx, root, BOOKMARK, "Unknown values", &wrong)?;
+        let other = [url("https://example.com/")];
+        add(tx, root, "bookmark", "Not a bookmark for others", &other)?;
+        Ok(())
+    })
+}
+
 /// All example files, with their contents
 pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/conventions/examples");
@@ -445,6 +528,7 @@ pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
         ("assigned.binc", assigned()?),
         ("events.binc", events()?),
         ("repeating.binc", repeating()?),
+        ("bookmarks.binc", bookmarks()?),
     ] {
         let mut bytes = vec![];
         document.write(&mut bytes)?;

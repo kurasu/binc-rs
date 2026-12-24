@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finds the people, tasks and events in a document, as docs/conventions describes them:
+"""Finds the people, tasks, events and bookmarks in a document, as docs/conventions describes them:
 
     conventions.py show <file>        print them as JSON
     conventions.py check <file>...    compare them with the .json files next to the documents
@@ -117,11 +117,30 @@ class Conventions:
         children = (self.document.nodes[c] for c in node.children)
         return [c for c in children if self.type(c) == kind]
 
+    def image(self, node, name):
+        image = self.value(node, name, "image")
+        if image is None:
+            return None
+        image_format, size = map(int, image.split(" ")[:2])
+        return {"format": FORMATS.get(image_format, "unknown"), "bytes": size}
+
+    def links(self, node):
+        """The ids of the bookmarks directly in something else"""
+        return [c for c in node.children if self.type(self.document.nodes[c]) == "binc.bookmark"]
+
+    def bookmark(self, node_id, node):
+        return clean(
+            node=node_id,
+            name=node.name,
+            url=self.string(node, "url"),
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            added=self.time(node, "added", MOMENT),
+            icon=self.image(node, "icon"),
+            tags=self.tags(node),
+        )
+
     def person(self, node_id, node):
-        photo = self.value(node, "photo", "image")
-        if photo:
-            image_format, size = map(int, photo.split(" ")[:2])
-            photo = {"format": FORMATS.get(image_format, "unknown"), "bytes": size}
         return clean(
             node=node_id,
             name=node.name,
@@ -129,11 +148,12 @@ class Conventions:
             text=self.string(node, "text"),
             organization=self.string(node, "organization"),
             birthday=self.time(node, "birthday", DAY, YEARLY),
-            photo=photo,
+            photo=self.image(node, "photo"),
             contacts=[
                 clean(**{name: self.string(c, name) for name in ("kind", "value", "label")})
                 for c in self.children(node, "binc.contact")
             ],
+            links=self.links(node),
             tags=self.tags(node),
         )
 
@@ -150,6 +170,7 @@ class Conventions:
             due=self.time(node, "due", CLOCK, DAY),
             assignee=self.reference(node, "assignee"),
             participants=self.participants(node),
+            links=self.links(node),
             tags=self.tags(node),
         )
 
@@ -190,6 +211,7 @@ class Conventions:
             location=self.string(node, "location"),
             repeat=self.string(node, "repeat"),
             participants=self.participants(node),
+            links=self.links(node),
             tags=self.tags(node),
             times=start and list(islice(self.times(node, start), 10)),
         )
@@ -260,7 +282,7 @@ class Conventions:
 
     def find(self):
         """Everything, wherever it is. Tasks go into the nearest one above them."""
-        result = {"people": [], "tasks": [], "events": []}
+        result = {"people": [], "tasks": [], "events": [], "bookmarks": []}
         waiting = [(0, result)]
         while waiting:
             node_id, above = waiting.pop()
@@ -273,6 +295,8 @@ class Conventions:
                 above = task
             elif self.type(node) == "binc.event":
                 result["events"].append(self.event(node_id, node))
+            elif self.type(node) == "binc.bookmark":
+                result["bookmarks"].append(self.bookmark(node_id, node))
             waiting += [(child, above) for child in reversed(node.children)]
         return result
 

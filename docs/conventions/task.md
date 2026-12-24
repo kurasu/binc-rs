@@ -9,6 +9,7 @@ Something that somebody has to do. The [rules for all conventions](../convention
 | `due`, `start` | A planned time: a day, or a time on the clock | `DUE`, `DTSTART` |
 | `assignee` | Reference to the [person](person.md) who is responsible | `ATTENDEE` |
 | Nodes of type [`binc.participant`](person.md#bincparticipant) in it | Others who take part, as in an event | `ATTENDEE` |
+| Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links | `URL` |
 | Nodes of type `binc.task` in it, at any depth | Smaller tasks | `RELATED-TO` |
 
 | `status` | |
@@ -64,3 +65,4 @@ Garden  com.example.note  #14
 ## Changes
 
 - 2026-12-23: The first version
+- 2026-12-24: Links

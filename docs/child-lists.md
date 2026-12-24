@@ -318,7 +318,8 @@ As a proposal for [conventions.md](conventions.md), not written there:
 5. **Use a group node** when the list itself needs attributes, comments, or to be referred to, or when it is large, next to others, and programs need the others without it. It has a type, such as `binc.table.rows`,
    because names belong to people, who can change them. Add it together with its parent. **A reader takes all groups of that type in a node as one list,** in their order, because
    two people can add it at the same time.
-6. **Nodes without a type are groups that people made,** as rule 1 of the conventions says already. Programs look through them.
+6. **Groups that people make are another thing:** a [`binc.folder`](conventions/folder.md), or a node without a type, as rule 1 of the conventions says already. Programs look through them. A group of a
+   convention has a type of that convention.
 7. **Where only one child of a kind counts, it is the last one.** The others are kept.
 
 ## Questions for the spec owner
@@ -329,7 +330,7 @@ As a proposal for [conventions.md](conventions.md), not written there:
 | 2 | Should a child be able to have a role in the format, as a field at the end of `Add Node` and `Move Node`? | **Not now.** It is the only form of named lists that v1 survives, and it can be added later without converting anything. Look at it again if documents like syntax trees become a goal, where it would save 40 % of the bytes against groups. |
 | 3 | Separate lists with their own indexes? | **No.** They need version 2 of the file, and give nothing that a label doesn't. |
 | 4 | Should the rules above go into the conventions? | **Yes,** after a convention with several kinds of children has tried them. A table is the obvious one. |
-| 5 | Are group nodes typed, or nodes without a type and with a name? | **Typed,** for what programs look for. Nodes without a type stay what people use for order. |
+| 5 | Are group nodes typed, or nodes without a type and with a name? | **Typed,** with a type of their convention, for what programs look for. `binc.folder` and nodes without a type stay what people use for order. |
 | 6 | References as elements of arrays, for a second order? | **Wait** for an application with views. |
 | 7 | A tree instead of a plain list for children in binc-rs, and an index by type? | **When an application has 100,000 children in one node.** It is in [throughput.md](throughput.md) already, and no format question. |
 | 8 | Should the Java implementation follow SP3 soon? | **Yes,** whatever is decided here. |

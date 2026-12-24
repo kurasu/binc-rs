@@ -11,7 +11,7 @@ use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
 use crate::reverse::{Difference, Step, StepList, forget_positions, merge, shift_steps};
-use crate::shift::{Shift, cross, inverse_shifts};
+use crate::shift::{Shift, after_own, cross, inverse_shifts};
 use crate::text::Selection;
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
@@ -558,7 +558,8 @@ impl Replica {
             return Err(Error::ReadOnly);
         }
         let backup = self.is_stale.then(|| self.nodes.clone());
-        let mut transaction = Transaction::new(Arc::make_mut(&mut self.nodes), true);
+        let transaction = Transaction::new(Arc::make_mut(&mut self.nodes), true);
+        let mut transaction = transaction.with_selection(self.selection);
         let result = edit(&mut transaction);
         let places = transaction.take_places();
         let (operations, reverse) = transaction.into_parts();
@@ -575,7 +576,7 @@ impl Replica {
             return result;
         }
         self.redo.clear();
-        self.move_selection(&operations);
+        self.move_selection(&operations, false);
         let is_mergeable = is_plain && operations.len() == 1;
         let typing = operations
             .first()
@@ -713,6 +714,8 @@ impl Replica {
                 pending.shifts = cross(&mut operations, shifts, &self.aliases);
             }
         } else {
+            // It is in the view until that is computed again
+            self.is_stale = true;
             let shifts = inverse_shifts(&operations, &self.aliases);
             self.pending.insert(
                 0,
@@ -772,38 +775,43 @@ impl Replica {
         }
         let drafts = self.drafts.iter().rev().filter(|d| d.known.is_some());
         for draft in drafts {
+            let mut operations = draft.operations.iter();
+            if operations.any(|o| selection.is_replaced_by(o)) {
+                return None;
+            }
             for shift in inverse_shifts(&draft.operations, &self.aliases) {
                 selection = shift.selection(selection, false);
             }
         }
-        Some(selection)
+        selection.within(&self.confirmed.nodes)
     }
 
-    /// Where a selection in the confirmed document is in the view
-    pub fn selection_in_view(&self, mut selection: Selection) -> Selection {
+    /// Where a selection in the confirmed document is in the view. `None` if the text is gone.
+    pub fn selection_in_view(&self, mut selection: Selection) -> Option<Selection> {
         for draft in self.drafts.iter().filter(|d| d.known.is_some()) {
             for mut shift in draft.operations.iter().filter_map(Shift::of) {
                 shift.resolve(&self.aliases);
                 selection = shift.selection(selection, false);
             }
         }
-        selection
+        selection.within(&self.nodes)
     }
 
-    /// After edits by the user, the cursor is behind what was inserted
-    fn move_selection(&mut self, operations: &[Operation]) {
-        let Some(selection) = &mut self.selection else {
-            return;
-        };
-        selection.node = self.nodes.resolve(selection.node);
-        selection.attribute = self
-            .nodes
-            .resolve_id(IdKind::Attribute, selection.attribute);
-        for mut shift in operations.iter().filter_map(Shift::of) {
+    /// After edits by the user, or `is_undo`
+    fn move_selection(&mut self, operations: &[Operation], is_undo: bool) {
+        let shifts = operations.iter().filter_map(Shift::of);
+        let mut shifts: Vec<_> = shifts.collect();
+        for shift in &mut shifts {
             shift.node = self.nodes.resolve(shift.node);
             shift.attribute = self.nodes.resolve_id(IdKind::Attribute, shift.attribute);
-            *selection = shift.selection(*selection, true);
         }
+        if let Some(selection) = &mut self.selection {
+            selection.node = self.nodes.resolve(selection.node);
+            selection.attribute = self
+                .nodes
+                .resolve_id(IdKind::Attribute, selection.attribute);
+        }
+        self.selection = after_own(self.selection, shifts, is_undo);
     }
 
     /// Somebody else has changed texts, which is known from a revision on, or a draft before the one at `from` is not going to happen
@@ -1264,15 +1272,7 @@ impl Replica {
         self.typing = None;
         let (operations, places) = self.resolve_confirmed(operations, places);
         difference.set_done(&operations, &self.aliases);
-        // The user should see what was undone
-        if let Some(selection) = &mut self.selection
-            && let Some(first) = operations.iter().find_map(Shift::of)
-        {
-            selection.node = first.node;
-            selection.attribute = first.attribute;
-            (selection.anchor, selection.head) = (first.start, first.start);
-        }
-        self.move_selection(&operations);
+        self.move_selection(&operations, true);
         let info = TransactionInfo::default();
         let reversal = self.add_draft(info, operations, places, reverse);
         (Some(reversal), difference)

@@ -8,6 +8,9 @@ use crate::alias::IdKind;
 use crate::attributes::AttributeValue;
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
+use crate::node_store::NodeStore;
+use crate::operation::Operation;
+use crate::shift::Shift;
 use std::fmt::{Display, Formatter};
 use std::ops::Range;
 use std::sync::Arc;
@@ -544,6 +547,61 @@ pub struct Selection {
     pub anchor: usize,
     /// Where the cursor is
     pub head: usize,
+}
+
+impl Selection {
+    pub fn text<'a>(&self, nodes: &'a NodeStore) -> Option<&'a Text> {
+        let mut attributes = nodes.get(self.node)?.attributes.iter();
+        match &attributes.find(|a| a.key == self.attribute)?.value {
+            AttributeValue::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Correct it if somebody has replaced the text. `None` if there is no text any more.
+    pub fn within(self, nodes: &NodeStore) -> Option<Selection> {
+        let text = self.text(nodes)?;
+        let valid = |position: usize| {
+            let mut position = position.min(text.len());
+            while !text.is_boundary(position) {
+                position -= 1;
+            }
+            position
+        };
+        Some(Selection {
+            anchor: valid(self.anchor),
+            head: valid(self.head),
+            ..self
+        })
+    }
+
+    /// Where it is after some operations. With `follows`, a cursor is behind what is inserted at its place, as it is
+    /// for whoever has typed that. If the text is replaced, it goes to the start.
+    pub fn after(mut self, operations: &[Operation], follows: bool) -> Selection {
+        for operation in operations {
+            if self.is_replaced_by(operation) {
+                (self.anchor, self.head) = (0, 0);
+            } else if let Some(shift) = Shift::of(operation) {
+                self = shift.selection(self, follows);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn is_replaced_by(&self, operation: &Operation) -> bool {
+        match operation {
+            Operation::SetAttribute {
+                node, attribute, ..
+            }
+            | Operation::SetArray {
+                node, attribute, ..
+            }
+            | Operation::RemoveAttribute { node, attribute } => {
+                (*node, *attribute) == (self.node, self.attribute)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]

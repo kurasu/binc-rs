@@ -4,6 +4,7 @@ use binc::journal::Hash;
 use binc::node_id::NodeId;
 use binc::place::Place;
 use binc::readwrite::{ReadExt, WriteExt};
+use binc::text::Selection;
 use std::fmt::{Display, Formatter};
 use std::io;
 use uuid::Uuid;
@@ -225,6 +226,8 @@ pub struct Presence {
     pub name: String,
     /// The nodes that are selected, with their real ids
     pub nodes: Vec<NodeId>,
+    /// What is selected in a text, or where the cursor is (SP19)
+    pub selection: Option<Selection>,
 }
 
 impl Presence {
@@ -234,17 +237,40 @@ impl Presence {
 
     fn write(&self, w: &mut Vec<u8>) -> io::Result<()> {
         w.write_str(&self.name)?;
-        write_numbers(w, self.nodes.iter().map(|id| id.index() as u64))
+        write_numbers(w, self.nodes.iter().map(|id| id.index() as u64))?;
+        // Always the last part, which programs from before SP19 ignore
+        let Some(selection) = self.selection else {
+            return Ok(());
+        };
+        w.write_bool(true)?;
+        w.write_varint(selection.node.index() as u64)?;
+        w.write_varint(selection.attribute as u64)?;
+        w.write_varint(selection.anchor as u64)?;
+        w.write_varint(selection.head as u64)
     }
 
     fn read(r: &mut &[u8]) -> io::Result<Presence> {
         let name = r.read_string()?;
         let nodes = read_numbers(r)?.into_iter();
         let nodes = nodes.map(|id| NodeId::new(usize::try_from(id).unwrap_or(usize::MAX)));
-        Ok(Presence {
+        let mut presence = Presence {
             name,
             nodes: nodes.collect(),
-        })
+            selection: None,
+        };
+        if !r.is_empty() && r.read_bool()? {
+            let mut number = || Ok::<_, io::Error>(usize::try_from(r.read_varint()?));
+            let selection = (number()?, number()?, number()?, number()?);
+            if let (Ok(node), Ok(attribute), Ok(anchor), Ok(head)) = selection {
+                presence.selection = Some(Selection {
+                    node: NodeId::new(node),
+                    attribute,
+                    anchor,
+                    head,
+                });
+            }
+        }
+        Ok(presence)
     }
 }
 
@@ -285,7 +311,12 @@ pub enum ClientMessage {
     /// Stop following a document
     Close { channel: u64 },
     /// Tell others who follow the document about this client. From then on, it also hears about them.
-    Present { channel: u64, presence: Presence },
+    Present {
+        channel: u64,
+        presence: Presence,
+        /// What the client has of the document, which the positions of its selection are for. Only sent with one.
+        revision: u64,
+    },
     /// Give a document or a directory another path (SP18). If there is an id, it has to be that of the document.
     Move {
         path: String,
@@ -481,9 +512,17 @@ impl ClientMessage {
             ClientMessage::Close { channel } => {
                 message(CLOSE, request, |w| w.write_varint(*channel))
             }
-            ClientMessage::Present { channel, presence } => message(PRESENT, request, |w| {
+            ClientMessage::Present {
+                channel,
+                presence,
+                revision,
+            } => message(PRESENT, request, |w| {
                 w.write_varint(*channel)?;
-                presence.write(w)
+                presence.write(w)?;
+                match presence.selection {
+                    Some(_) => w.write_varint(*revision),
+                    None => Ok(()),
+                }
             }),
             ClientMessage::Move { path, id, new_path } => message(MOVE, request, |w| {
                 w.write_str(path)?;
@@ -554,10 +593,19 @@ impl ClientMessage {
             CLOSE => ClientMessage::Close {
                 channel: r.read_varint()?,
             },
-            PRESENT => ClientMessage::Present {
-                channel: r.read_varint()?,
-                presence: Presence::read(r)?,
-            },
+            PRESENT => {
+                let channel = r.read_varint()?;
+                let presence = Presence::read(r)?;
+                let revision = match presence.selection {
+                    Some(_) => r.read_varint()?,
+                    None => 0,
+                };
+                ClientMessage::Present {
+                    channel,
+                    presence,
+                    revision,
+                }
+            }
             MOVE => ClientMessage::Move {
                 path: r.read_string()?,
                 id: read_optional(r)?.map(Uuid::from_bytes),
@@ -769,12 +817,15 @@ impl ServerMessage {
             PERSON => {
                 let channel = r.read_varint()?;
                 let person = r.read_varint()?;
-                let is_here = r.read_bool()?;
-                let presence = Presence::read(r)?;
+                let presence = match r.read_bool()? {
+                    true => Some(Presence::read(r)?),
+                    // What follows has no meaning
+                    false => None,
+                };
                 ServerMessage::Person {
                     channel,
                     person,
-                    presence: is_here.then_some(presence),
+                    presence,
                 }
             }
             MOVED => ServerMessage::Moved {

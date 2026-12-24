@@ -13,6 +13,7 @@ use binc::journal::{Hash, Journal};
 use binc::moved::Moved;
 use binc::operation::Operation;
 use binc::place::Place;
+use binc::text::Selection;
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
@@ -141,7 +142,39 @@ struct Follower {
     presence: Option<Presence>,
 }
 
+/// Where a selection is that a client had at a revision. `None` if it never was a possible one.
+fn selection_now(document: &Document, selection: Selection, revision: u64) -> Option<Selection> {
+    let operations = document.journal.operations();
+    let is_possible = |position: usize| position < usize::MAX / 4;
+    if !is_possible(selection.anchor) || !is_possible(selection.head) {
+        return None;
+    }
+    let new = operations.get(usize::try_from(revision).ok()?..)?;
+    selection.after(new, false).within(&document.nodes)
+}
+
 impl OpenDocument {
+    /// Move what everybody has selected after new operations. The clients do the same without being told, but they don't know
+    /// who has made them. Returns whether that matters, because the author has typed something at the cursor.
+    fn move_selections(
+        &mut self,
+        accepted: Range<usize>,
+        is_author: impl Fn(&Follower) -> bool,
+    ) -> bool {
+        let operations = &self.document.journal.operations()[accepted];
+        let mut has_typed = false;
+        for follower in &mut self.followers {
+            let follows = is_author(follower);
+            let selection = follower.presence.as_mut().map(|p| &mut p.selection);
+            if let Some(Some(selection)) = selection {
+                let old = *selection;
+                *selection = old.after(operations, follows);
+                has_typed |= follows && *selection != old.after(operations, false);
+            }
+        }
+        has_typed
+    }
+
     /// The messages that tell the others about one of the followers, or that they left
     fn tell_others(
         &self,
@@ -581,13 +614,15 @@ impl<S: Storage> Server<S> {
                 self.close(connection, channel);
                 Ok(ServerMessage::Done)
             }
-            Some(ClientMessage::Present { channel, presence }) => {
-                match self.present(connection, channel, presence) {
-                    Ok(()) => Ok(ServerMessage::Done),
-                    Err(e) if e.code == ErrorCode::NotFound => Err(e),
-                    Err(e) => return self.refuse(connection, request, e),
-                }
-            }
+            Some(ClientMessage::Present {
+                channel,
+                presence,
+                revision,
+            }) => match self.present(connection, channel, presence, revision) {
+                Ok(()) => Ok(ServerMessage::Done),
+                Err(e) if e.code == ErrorCode::NotFound => Err(e),
+                Err(e) => return self.refuse(connection, request, e),
+            },
         };
         let reply = result.unwrap_or_else(ServerMessage::Error);
         self.send(connection, request, reply);
@@ -994,6 +1029,7 @@ impl<S: Storage> Server<S> {
         connection: ConnectionId,
         channel: u64,
         mut presence: Presence,
+        revision: u64,
     ) -> Result<(), RemoteError> {
         let malformed = |text| Err(error(ErrorCode::Malformed, text));
         if presence.name.len() > Presence::MAX_NAME || presence.nodes.len() > Presence::MAX_NODES {
@@ -1008,10 +1044,17 @@ impl<S: Storage> Server<S> {
         let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
             return Err(self.unknown_channel(connection, channel));
         };
+        if let Some(selection) = presence.selection {
+            presence.selection = selection_now(&open.document, selection, revision);
+        }
         let is_this = |f: &&mut Follower| f.connection == connection && f.channel == channel;
         let Some(this) = open.followers.iter_mut().find(is_this) else {
             return malformed("unknown channel");
         };
+        if this.presence.as_ref() == Some(&presence) {
+            // The others have moved its selection already
+            return Ok(());
+        }
         let is_new = this.presence.is_none();
         this.presence = Some(presence);
         let this = this.clone();
@@ -1131,12 +1174,19 @@ impl<S: Storage> Server<S> {
                 }
                 return;
             }
+            let is_author = |f: &Follower| (f.connection, f.channel) == (connection, channel);
+            let has_typed = open.move_selections(accepted, is_author);
+            let author = open.followers.iter().find(|f| has_typed && is_author(f));
+            let people = author.map_or(vec![], |f| open.tell_others(f, true));
             let followers = open.followers.iter();
             let followers: Vec<_> = followers.map(|f| (f.connection, f.channel)).collect();
             for (follower, channel) in followers {
                 for message in &messages {
                     self.send(follower, 0, message.for_channel(channel));
                 }
+            }
+            for (follower, message) in people {
+                self.send(follower, 0, message);
             }
         }
         let reply = ServerMessage::Accepted { count, rejected };

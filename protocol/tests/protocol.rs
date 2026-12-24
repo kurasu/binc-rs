@@ -9,6 +9,7 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
 use binc::replica::{Replica, Unconfirmed};
+use binc::text::{Inherit, Selection, Text};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -1029,10 +1030,12 @@ fn encoding() {
     let presence = Presence {
         name: "ann".to_string(),
         nodes: vec![ROOT, NodeId::new(5)],
+        selection: None,
     };
     let present = ClientMessage::Present {
         channel: 1,
         presence: presence.clone(),
+        revision: 0,
     };
     assert_eq!(hex(&present.encode(4)), "07040103616e6e020005");
     let person = ServerMessage::Person {
@@ -1041,6 +1044,34 @@ fn encoding() {
         presence: Some(presence),
     };
     assert_eq!(hex(&person.encode(0)), "480001020103616e6e020005");
+
+    // A cursor is an addition at the end, which older programs ignore
+    let presence = Presence {
+        name: "ann".to_string(),
+        nodes: vec![],
+        selection: Some(Selection {
+            node: ROOT,
+            attribute: 3,
+            anchor: 4,
+            head: 9,
+        }),
+    };
+    let present = ClientMessage::Present {
+        channel: 1,
+        presence: presence.clone(),
+        revision: 7,
+    };
+    assert_eq!(hex(&present.encode(4)), "07040103616e6e00010003040907");
+    let person = ServerMessage::Person {
+        channel: 1,
+        person: 2,
+        presence: Some(presence),
+    };
+    assert_eq!(hex(&person.encode(0)), "480001020103616e6e000100030409");
+    let (_, decoded) = ClientMessage::decode(&present.encode(4)).unwrap();
+    assert_eq!(decoded, Some(present));
+    let (_, decoded) = ServerMessage::decode(&person.encode(0)).unwrap();
+    assert_eq!(decoded, Some(person));
 }
 
 #[test]
@@ -1050,6 +1081,13 @@ fn messages_can_be_read_again() {
     let presence = || Presence {
         name: text(),
         nodes: vec![ROOT, NodeId::new(300)],
+        // The last part, so that only what comes after it is ignored
+        selection: Some(Selection {
+            node: ROOT,
+            attribute: 300,
+            anchor: 0,
+            head: 1,
+        }),
     };
     let client = [
         connect(1, "token"),
@@ -1083,6 +1121,7 @@ fn messages_can_be_read_again() {
         ClientMessage::Present {
             channel: 1,
             presence: presence(),
+            revision: 0,
         },
         ClientMessage::Move {
             path: text(),
@@ -1203,6 +1242,7 @@ fn people_see_each_other() {
         let presence = Presence {
             name: format!("person {i}"),
             nodes: nodes.to_vec(),
+            selection: None,
         };
         setup.clients[i].0.set_presence(documents[i], presence);
     };
@@ -1260,6 +1300,84 @@ fn people_see_each_other() {
     assert_eq!(seen(&setup, 2), []);
 }
 
+/// Two people type in a text and see each other's cursor (SP19)
+#[test]
+fn cursors_in_a_text() {
+    let (mut setup, documents) = Setup::new(2);
+    setup.edit(0, documents[0], |tx| {
+        tx.set_attribute(ROOT, "text", Text::from("one two"))
+    });
+    setup.deliver_all();
+    let nodes = setup.clients[0].0.replica(documents[0]).unwrap().nodes();
+    let attribute = nodes.attribute_names.get_index("text").unwrap();
+    let at = |head: usize| Selection {
+        node: ROOT,
+        attribute,
+        anchor: head,
+        head,
+    };
+    for (i, head) in [(0, 3), (1, 7)] {
+        let presence = Presence {
+            name: format!("person {i}"),
+            ..Default::default()
+        };
+        setup.clients[i].0.set_presence(documents[i], presence);
+        setup.clients[i]
+            .0
+            .set_selection(documents[i], Some(at(head)));
+    }
+    setup.deliver_all();
+    let seen = |setup: &Setup, i: usize| {
+        let people = setup.clients[i].0.people(documents[i]).unwrap();
+        let person = people.values().next().unwrap();
+        person.selection.unwrap().head
+    };
+    assert_eq!((seen(&setup, 0), seen(&setup, 1)), (7, 3));
+
+    let kind = |message: &[u8]| message[0];
+    let type_at = |tx: &mut Transaction, letter: &str| {
+        let head = tx.selection().unwrap().head;
+        tx.splice_text(ROOT, "text", head, 0, letter, Inherit::Before)
+    };
+    // What isn't confirmed moves the others here as well
+    setup.edit(0, documents[0], |tx| type_at(tx, "x"));
+    assert_eq!((seen(&setup, 0), seen(&setup, 1)), (8, 3));
+    // Typing is one message, and the server moves the cursor
+    let messages = std::iter::from_fn(|| setup.clients[0].0.next_message());
+    let messages: Vec<_> = messages.collect();
+    assert_eq!(messages.len(), 1);
+    let connection = setup.clients[0].1;
+    let actions = setup.server.receive(connection, &messages[0]);
+    setup.to_clients.extend(actions);
+    setup.deliver_all();
+    assert_eq!((seen(&setup, 0), seen(&setup, 1)), (8, 4));
+    assert!(setup.clients[0].0.next_message().is_none());
+    assert_eq!(kind(&messages[0]), 5);
+
+    // Both at the same time, at the same place
+    setup.clients[1].0.set_selection(documents[1], Some(at(4)));
+    setup.edit(0, documents[0], |tx| type_at(tx, "a"));
+    setup.edit(1, documents[1], |tx| type_at(tx, "b"));
+    setup.deliver_all();
+    let text = |setup: &Setup, i: usize| {
+        let nodes = setup.clients[i].0.replica(documents[i]).unwrap().nodes();
+        at(0).text(nodes).unwrap().to_string()
+    };
+    assert_eq!(text(&setup, 0), text(&setup, 1));
+    for i in 0..2 {
+        let letter = ["b", "a"][i];
+        let end = text(&setup, i).find(letter).unwrap() + 1;
+        assert_eq!(seen(&setup, i), end, "{}", text(&setup, i));
+    }
+
+    // Somebody replaces the text
+    setup.edit(1, documents[1], |tx| {
+        tx.set_attribute(ROOT, "text", Text::from("new"))
+    });
+    setup.deliver_all();
+    assert!(seen(&setup, 0) <= 3 && seen(&setup, 1) <= 3);
+}
+
 #[test]
 fn server_from_before_presence() {
     let mut client = Client::new("", "", Uuid::nil());
@@ -1291,6 +1409,7 @@ fn server_from_before_presence() {
     let presence = Presence {
         name: "ö".repeat(200),
         nodes: vec![ROOT],
+        selection: None,
     };
     client.set_presence(document, presence);
     assert_eq!(client.next_message(), None);
@@ -1302,10 +1421,17 @@ fn damaged_messages() {
     let presence = Presence {
         name: "ann".to_string(),
         nodes: vec![ROOT, NodeId::new(300)],
+        selection: Some(Selection {
+            node: ROOT,
+            attribute: 1,
+            anchor: 2,
+            head: 300,
+        }),
     };
     let client = ClientMessage::Present {
         channel: 1,
         presence: presence.clone(),
+        revision: 0,
     };
     let server = ServerMessage::Person {
         channel: 1,
@@ -1490,6 +1616,7 @@ fn the_server_knows_the_names() {
         let presence = Presence {
             name: "claimed".to_string(),
             nodes: vec![],
+            selection: None,
         };
         client.set_presence(*document, presence);
         setup.deliver_all();
@@ -1975,6 +2102,7 @@ fn removed_for_good() {
     let present = Presence {
         name: "a".to_string(),
         nodes: vec![],
+        selection: None,
     };
     setup.clients[1]
         .0

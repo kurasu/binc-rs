@@ -1691,7 +1691,12 @@ impl Simulation {
             let nodes: Vec<_> = nodes.collect();
             peer.selected[d] = Some(nodes.clone());
             let name = format!("{i}");
-            client.set_presence(document, Presence { name, nodes });
+            let presence = Presence {
+                name,
+                nodes,
+                selection: None,
+            };
+            client.set_presence(document, presence);
         }
         if random.chance(20) {
             let nodes = client.replica(document).unwrap().nodes();
@@ -1803,20 +1808,29 @@ impl Simulation {
                         let ids = ids.filter(|id| nodes.exists(*id) && id.index() < FIRST_ALIAS);
                         ids.collect::<Vec<_>>()
                     });
-                    open.push((i, *document, selected));
+                    let selection = replica.confirmed_selection();
+                    open.push((i, *document, selected, selection));
                 }
             }
             let sorted = |mut people: Vec<Presence>| {
-                people.sort_by(|a, b| (&a.name, &a.nodes).cmp(&(&b.name, &b.nodes)));
+                let key =
+                    |p: &Presence| (p.name.clone(), p.nodes.clone(), p.selection.map(|s| s.head));
+                people.sort_by_key(key);
                 people
             };
-            for (i, document, selected) in &open {
+            for (i, document, selected, _) in &open {
                 let people = self.peers[*i].client.people(*document).unwrap();
-                let others = open.iter().filter(|(j, d, _)| (j, d) != (i, document));
+                let others = open.iter().filter(|(j, d, ..)| (j, d) != (i, document));
                 let others = others.filter(|_| selected.is_some());
-                let expected = others.filter_map(|(j, _, nodes)| {
+                let expected = others.filter_map(|(j, _, nodes, selection)| {
                     let (name, nodes) = (j.to_string(), nodes.clone()?);
-                    Some(Presence { name, nodes })
+                    let replica = self.peers[*i].client.replica(*document).unwrap();
+                    let selection = selection.and_then(|s| replica.selection_in_view(s));
+                    Some(Presence {
+                        name,
+                        nodes,
+                        selection,
+                    })
                 });
                 assert_eq!(
                     sorted(people.values().cloned().collect()),

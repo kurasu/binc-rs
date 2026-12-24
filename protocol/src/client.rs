@@ -8,7 +8,7 @@ use crate::moves::is_in_trash;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
-use binc::operation::TransactionInfo;
+use binc::operation::{Operation, TransactionInfo};
 use binc::replica::{Draft, Replica};
 use binc::text::Selection;
 use binc::transaction::Transaction;
@@ -152,7 +152,29 @@ impl OpenDocument {
         Some(Presence {
             name: presence.name.clone(),
             nodes: ids.take(Presence::MAX_NODES).collect(),
+            selection: self.replica.confirmed_selection(),
         })
+    }
+
+    /// Move what everybody has selected after new operations, as the server does. `own` are the transactions from here
+    /// that were not confirmed before.
+    fn move_selections(&mut self, start: usize, own: &BTreeSet<Uuid>) {
+        let journal = &self.replica.confirmed().journal;
+        // The server hasn't seen the selection yet when it accepted what comes before its answer, so it doesn't know that
+        // some of that is from here
+        let is_seen = !self.is_presence_waiting;
+        let sent = self.sent_presence.as_mut().map(|p| &mut p.selection);
+        if let Some(Some(selection)) = sent {
+            for transaction in journal.transactions_from(start) {
+                let operations = &journal.operations()[transaction];
+                let is_own = matches!(operations.first(), Some(Operation::Transaction { info, .. })
+                    if info.id.is_some_and(|id| own.contains(&id)));
+                *selection = selection.after(operations, is_own && is_seen);
+            }
+        }
+        for selection in self.people.values_mut().flat_map(|p| &mut p.selection) {
+            *selection = selection.after(&journal.operations()[start..], false);
+        }
     }
 
     /// There is no connection to the server for this document any more
@@ -575,17 +597,24 @@ impl Client {
         }
     }
 
-    /// Remember what the user has selected in a text, see `Replica::selection`
+    /// Remember what the user has selected in a text, see `Replica::selection`. The others hear of it after `set_presence`.
     pub fn set_selection(&mut self, id: DocumentId, selection: Option<Selection>) {
         if let Some(open) = self.documents.get_mut(&id) {
             open.replica.set_selection(selection);
+            self.send_presence(id);
         }
     }
 
     /// The others who have the document open, by a number that each keeps while they are there. Only known with a
-    /// connection, and after `set_presence`.
-    pub fn people(&self, id: DocumentId) -> Option<&BTreeMap<u64, Presence>> {
-        self.documents.get(&id).map(|open| &open.people)
+    /// connection, and after `set_presence`. Their selections are as in the view.
+    pub fn people(&self, id: DocumentId) -> Option<BTreeMap<u64, Presence>> {
+        let open = self.documents.get(&id)?;
+        let mut people = open.people.clone();
+        for person in people.values_mut() {
+            let in_view = |s| open.replica.selection_in_view(s);
+            person.selection = person.selection.and_then(in_view);
+        }
+        Some(people)
     }
 
     /// Tell the server about a new selection. If it still has to answer the last time, that is done later, so
@@ -602,7 +631,11 @@ impl Client {
         {
             open.sent_presence = Some(presence.clone());
             open.is_presence_waiting = true;
-            let message = ClientMessage::Present { channel, presence };
+            let message = ClientMessage::Present {
+                channel,
+                presence,
+                revision: open.replica.revision() as u64,
+            };
             self.request(message, Request::Present(id, channel));
         }
     }
@@ -972,6 +1005,11 @@ impl Client {
             // It was closed in the meantime
             return Ok(());
         };
+        let start = open.replica.revision();
+        // Only those that were sent can come back
+        let sent = open.submitted.map_or(0, |(count, _)| count);
+        let sent = open.replica.drafts().take(sent);
+        let own: BTreeSet<_> = sent.filter_map(|draft| draft.info.id).collect();
         let count = match open.replica.receive(operations) {
             Ok(count)
                 if open.replica.revision() as u64 == revision && open.replica.hash() == hash =>
@@ -985,6 +1023,7 @@ impl Client {
                 return Ok(());
             }
         };
+        open.move_selections(start, &own);
         if let Some((_, confirmed)) = &mut open.submitted {
             *confirmed += count;
         }

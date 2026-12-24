@@ -6,7 +6,8 @@ use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
 use crate::reverse::{Difference, Step, forget_positions, merge, shift_steps};
-use crate::shift::Shift;
+use crate::shift::{Shift, after_own, inverse_shifts};
+use crate::text::Selection;
 use crate::transaction::Transaction;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -29,6 +30,7 @@ pub struct Document {
     same: BTreeMap<usize, usize>,
     /// Set if the document is shared, see `mark_synced`
     shared: Option<Shared>,
+    selection: Option<Selection>,
 }
 
 #[derive(Default, Clone)]
@@ -187,6 +189,7 @@ impl Document {
                 undone: vec![],
                 same: BTreeMap::new(),
                 shared: None,
+                selection: None,
             },
             problem,
         })
@@ -232,13 +235,16 @@ impl Document {
         if !self.nodes.is_complete() {
             return Err(Error::ReadOnly);
         }
-        let mut transaction = Transaction::new(&mut self.nodes, self.shared.is_some());
+        let transaction = Transaction::new(&mut self.nodes, self.shared.is_some());
+        let mut transaction = transaction.with_selection(self.selection);
         let result = edit(&mut transaction);
         let (operations, reverse) = transaction.into_parts();
         match &result {
             Ok(_) => {
                 let length = self.journal.len();
                 let is_empty = operations.is_empty();
+                let shifts = operations.iter().filter_map(Shift::of);
+                self.selection = after_own(self.selection, shifts, false);
                 self.add_transaction(info, operations)?;
                 if let Some(shared) = &mut self.shared
                     && !is_empty
@@ -488,6 +494,7 @@ impl Document {
         }
         difference.set_done(&operations, &AliasMap::default());
         let is_empty = operations.is_empty();
+        self.select_undone(operations.iter().filter_map(Shift::of));
         // Neither replace the last edit, nor let the next edit replace this
         self.mark_synced();
         self.add_transaction(TransactionInfo::default(), operations)
@@ -575,6 +582,10 @@ impl Document {
         let end = self.journal.len();
         if range.start >= self.journal.fixed_end() {
             let operations = self.journal.part(range.start..end);
+            self.select_undone(inverse_shifts(
+                operations.operations(),
+                &AliasMap::default(),
+            ));
             self.remove_from(range.start);
             self.undone.push(Undone {
                 operations,
@@ -593,6 +604,7 @@ impl Document {
             return true;
         }
         let is_changed = !operations.is_empty();
+        self.select_undone(operations.iter().filter_map(Shift::of));
         if is_changed {
             if operations.len() > 1 {
                 let (count, info) = (operations.len(), TransactionInfo::default());
@@ -617,6 +629,8 @@ impl Document {
         match undone.reversed_at {
             // Nothing else has happened since, so it is enough to remove the edits that have undone it
             Some(revision) if revision >= self.journal.fixed_end() => {
+                let operations = &self.journal.operations()[revision..];
+                self.select_undone(inverse_shifts(operations, &AliasMap::default()));
                 self.remove_from(revision);
             }
             reversed_at => {
@@ -624,6 +638,7 @@ impl Document {
                     Some(_) => restore_comments(undone.operations),
                     None => undone.operations,
                 };
+                self.select_undone(operations.operations().iter().filter_map(Shift::of));
                 match Operation::apply_all(operations.operations(), &mut self.nodes) {
                     Ok(()) => self.journal.append(operations),
                     Err(_) => self.recompute(),
@@ -631,6 +646,20 @@ impl Document {
             }
         }
         true
+    }
+
+    /// What the user has selected in a text, or where the cursor is. It moves with all edits.
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    pub fn set_selection(&mut self, selection: Option<Selection>) {
+        self.selection = selection;
+    }
+
+    /// The user should see what was undone
+    fn select_undone(&mut self, shifts: impl IntoIterator<Item = Shift>) {
+        self.selection = after_own(self.selection, shifts, true);
     }
 
     /// Remove operations from the end

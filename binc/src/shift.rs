@@ -160,6 +160,35 @@ pub(crate) struct Part {
     pub has_insert: bool,
 }
 
+/// Where a selection is after changes by the same person: behind what was inserted there. With `is_undo`, it goes to the
+/// first change, so that the user sees that.
+pub(crate) fn after_own(
+    selection: Option<Selection>,
+    shifts: impl IntoIterator<Item = Shift>,
+    is_undo: bool,
+) -> Option<Selection> {
+    let mut selection = selection?;
+    let mut is_first = is_undo;
+    for shift in shifts {
+        if std::mem::take(&mut is_first) {
+            let Shift {
+                node,
+                attribute,
+                start,
+                ..
+            } = shift;
+            selection = Selection {
+                node,
+                attribute,
+                anchor: start,
+                head: start,
+            };
+        }
+        selection = shift.selection(selection, true);
+    }
+    Some(selection)
+}
+
 /// Something with positions in a text that can be moved past the changes of others
 pub(crate) trait Movable: Sized {
     /// The text and the change of its positions, if there is any

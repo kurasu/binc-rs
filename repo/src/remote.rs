@@ -10,6 +10,7 @@ use crate::tokens::{Access, Token};
 use crate::{Error, Event, Notice};
 use binc::document::Document;
 use binc::replica::{Replica, Unconfirmed};
+use binc::text::Selection;
 use binc_protocol::client::{self, Client, DocumentId, Status};
 #[cfg(target_arch = "wasm32")]
 use binc_protocol::message::{Details, Entry};
@@ -99,7 +100,7 @@ impl State {
 
     pub fn people(&self) -> Vec<Presence> {
         let people = self.client.people(self.id);
-        people.map_or(vec![], |p| p.values().cloned().collect())
+        people.map_or(vec![], |p| p.into_values().collect())
     }
 
     pub fn status(&self) -> ServerStatus {
@@ -324,6 +325,13 @@ impl Remote {
         let mut state = lock(&self.shared.state);
         let id = state.id;
         state.client.set_presence(id, presence);
+        self.shared.wake.notify_one();
+    }
+
+    pub fn set_selection(&self, selection: Option<Selection>) {
+        let mut state = lock(&self.shared.state);
+        let id = state.id;
+        state.client.set_selection(id, selection);
         self.shared.wake.notify_one();
     }
 

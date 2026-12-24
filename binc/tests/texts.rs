@@ -292,3 +292,49 @@ fn typing_in_a_file() {
     document.redo();
     assert!("a word".starts_with(&text(&document.nodes).to_string()));
 }
+
+#[test]
+fn the_selection_of_a_document() {
+    let mut document = Server::new("one two").0;
+    let attribute = document.nodes.attribute_names.get_index("text").unwrap();
+    let at = |anchor: usize, head: usize| Selection {
+        node: ROOT,
+        attribute,
+        anchor,
+        head,
+    };
+    let place = |document: &Document| {
+        let selection = document.selection().unwrap();
+        (selection.anchor, selection.head)
+    };
+    document.set_selection(Some(at(3, 3)));
+    // Typing finds the cursor in the transaction, and leaves it behind the letter
+    for letter in ["x", "y"] {
+        document
+            .transact(|tx| {
+                let head = tx.selection().unwrap().head;
+                tx.splice_text(ROOT, "text", head, 0, letter, Inherit::Before)
+            })
+            .unwrap();
+    }
+    assert_eq!(text(&document.nodes).to_string(), "onexy two");
+    assert_eq!(place(&document), (5, 5));
+    // Undo goes to what it has changed
+    document.set_selection(Some(at(9, 9)));
+    document.undo();
+    assert_eq!(place(&document).1, 3);
+    document.redo();
+    assert_eq!(text(&document.nodes).to_string(), "onexy two");
+    assert_eq!(place(&document).1, 5);
+    // Nothing happens to it if a transaction fails
+    let failed = document.transact(|tx| {
+        tx.splice_text(ROOT, "text", 0, 0, "abc", Inherit::None)?;
+        tx.splice_text(ROOT, "text", 1000, 0, "abc", Inherit::None)
+    });
+    assert!(failed.is_err());
+    assert_eq!(place(&document).1, 5);
+    // What is selected is gone
+    document.set_selection(Some(at(0, 9)));
+    document.transact(splice(0, 9, "")).unwrap();
+    assert_eq!(place(&document), (0, 0));
+}

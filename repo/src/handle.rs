@@ -19,6 +19,7 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 #[cfg(not(target_arch = "wasm32"))]
 use binc::summary::Summaries;
+use binc::text::Selection;
 use binc::transaction::Transaction;
 #[cfg(not(target_arch = "wasm32"))]
 use binc_protocol::directory;
@@ -80,6 +81,8 @@ pub(crate) enum Inner {
 /// A document that is not on a server
 pub(crate) struct State {
     pub(crate) document: Arc<Document>,
+    /// Not in the document, or moving the cursor would copy it while there is a view
+    selection: Option<Selection>,
     file: Option<OpenFile>,
     /// Then nothing can be edited
     #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +224,7 @@ impl Repo {
     fn local(&self, document: Document) -> State {
         State {
             document: Arc::new(document),
+            selection: None,
             file: None,
             #[cfg(not(target_arch = "wasm32"))]
             reader: None,
@@ -493,7 +497,9 @@ impl State {
             }
         }
         let mut guard = Guard(Arc::make_mut(&mut self.document), false);
+        guard.0.set_selection(self.selection);
         let result = change(guard.0);
+        self.selection = guard.0.selection();
         guard.1 = true;
         result
     }
@@ -996,7 +1002,33 @@ impl DocHandle {
             remote.set_presence(Presence {
                 name: name.to_string(),
                 nodes: nodes.to_vec(),
+                // From `set_selection`
+                selection: None,
             });
+        }
+    }
+
+    /// What the user has selected in a text, or where the cursor is. It stays on the same characters while anybody changes
+    /// the text, is behind what is typed here, and undo moves it to what was undone. In an edit, use
+    /// `Transaction::selection`: others can change something at any time.
+    pub fn selection(&self) -> Option<Selection> {
+        match &self.inner {
+            Inner::Local(state) => {
+                let state = lock(state);
+                state.selection?.within(&state.document.nodes)
+            }
+            Inner::Remote(remote) => remote.read(|state| {
+                let replica = state.replica();
+                replica.selection()?.within(replica.nodes())
+            }),
+        }
+    }
+
+    /// Others see it if they have called `set_presence`, and this handle as well
+    pub fn set_selection(&self, selection: Option<Selection>) {
+        match &self.inner {
+            Inner::Local(state) => lock(state).selection = selection,
+            Inner::Remote(remote) => remote.set_selection(selection),
         }
     }
 

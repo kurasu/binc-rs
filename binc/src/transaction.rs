@@ -12,7 +12,7 @@ use crate::reverse::{
     is_still_set, reverse,
 };
 use crate::source::Source;
-use crate::text::{Formats, Inherit, Text};
+use crate::text::{Formats, Inherit, Selection, Text};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -28,6 +28,7 @@ pub struct Transaction<'a> {
     /// The places of nodes that are added or moved. Only recorded in a `Replica`.
     places: Vec<Place>,
     recording: Option<Recording>,
+    selection: Option<Selection>,
 }
 
 /// How to reverse a transaction
@@ -67,7 +68,19 @@ impl<'a> Transaction<'a> {
                 steps: Some(vec![]),
                 added: BTreeMap::new(),
             }),
+            selection: None,
         }
+    }
+
+    pub(crate) fn with_selection(self, selection: Option<Selection>) -> Self {
+        let selection = selection.and_then(|s| s.within(self.nodes));
+        Transaction { selection, ..self }
+    }
+
+    /// What the user has selected in a text, or where the cursor is. It is the one from before this transaction, but
+    /// after all changes by others, also those that aren't on the screen yet.
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
     }
 
     /// How to reverse operations that are valid from the state `nodes` on. `None` if there is nothing to reverse,

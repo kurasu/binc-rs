@@ -2,6 +2,7 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::source::Reference;
+use binc::text::{Inherit, Selection, Text};
 use binc_repo::{DocHandle, Error, Event, Keep, Location, Notice, Repo, SourceHandle};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -613,4 +614,36 @@ fn sources_elsewhere_need_permission() {
             .unwrap();
         assert!(plan.source_place(id).unwrap().is_elsewhere);
     }
+}
+
+#[test]
+fn the_cursor_in_a_text() {
+    let doc = Repo::new().create();
+    doc.transact(|tx| tx.set_attribute(NodeId::ROOT_NODE, "text", Text::from("ab")))
+        .unwrap();
+    let attribute = doc
+        .view()
+        .nodes()
+        .attribute_names
+        .get_index("text")
+        .unwrap();
+    let at = |head: usize| Selection {
+        node: NodeId::ROOT_NODE,
+        attribute,
+        anchor: head,
+        head,
+    };
+    assert_eq!(doc.selection(), None);
+    doc.set_selection(Some(at(1)));
+    doc.transact(|tx| {
+        let head = tx.selection().unwrap().head;
+        tx.splice_text(NodeId::ROOT_NODE, "text", head, 0, "ä", Inherit::Before)
+    })
+    .unwrap();
+    assert_eq!(doc.selection(), Some(at(3)));
+    doc.undo();
+    assert_eq!(doc.selection(), Some(at(1)));
+    // It is never outside of the text
+    doc.set_selection(Some(at(100)));
+    assert_eq!(doc.selection(), Some(at(2)));
 }

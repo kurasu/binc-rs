@@ -1,6 +1,6 @@
 # Conventions for data
 
-Status: **draft** of 2026-12-23. All of it is decided. Built so far: the attribute types
+Status: **draft** of 2026-12-23. All of it is decided, except for [bookmarks](conventions/bookmark.md), which are only proposed. Built so far: the attribute types
 for times, [SP16](spec-proposals/sp16-times.md), and for references, [SP17](spec-proposals/sp17-references.md), and tasks and people in [`binc-todo`](#in-binc-todo). The [decisions](#decisions) are at the end.
 
 ## The idea
@@ -117,6 +117,10 @@ Each has its own page, with [example files](conventions/examples):
 - [`binc.task`](conventions/task.md)
 - [`binc.person`](conventions/person.md), with `binc.contact` and `binc.participant`
 - [`binc.event`](conventions/event.md), with `binc.event.change`
+
+### Proposed next
+
+- [`binc.bookmark`](conventions/bookmark.md), an address to find again, which can also be a link in a task, an event or a person
 
 ### Not now
 

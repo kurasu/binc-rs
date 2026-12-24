@@ -146,15 +146,19 @@ Arguments 1 to 4 for named lists are answered by rules, see [below](#rules-that-
 
 ## What two worked examples add
 
-[text-and-tables.md](text-and-tables.md) stores a text and a spreadsheet with binc as it is. For this question, it shows:
+[text-and-tables.md](text-and-tables.md) works out a text editor and a spreadsheet for several people at once, like Google Docs and Sheets. For this question, it shows:
 
 - **Both examples from the top of this page go away when they are worked out.** A footnote is best where it is referred to, among the words, as in OpenDocument. So there is no list of
   footnotes next to the body. Rows and columns are fine in one list, because a program reads all rows of a sheet anyway. The hard part is the cells, which need a reference to their column in
   every design.
-- **The node with two lists that a text really has is the item of a list:** its own words, and the blocks that are indented below it. Types tell them apart, for nothing. A group for
-  each would add two nodes to every item of every list.
-- **A text is only possible because there is one list:** blocks of any kind in an order, and in each block, words with notes and pictures between them.
-- **What makes those two documents hard is elsewhere:** a string that can only be replaced as a whole, and the memory that a node takes.
+- **What people split and join while others type is better a sibling than a parent.** A paragraph that contains its words has to move them when somebody presses Enter, and takes
+  along what others add when it is removed. A node that only starts the paragraph, in the same list as the words, has neither problem: Enter adds one node, and Backspace removes one.
+  Automerge has blocks like that. It needs one list in which kinds are mixed, and where the order between them is the content. Named lists and group nodes would be
+  the wrong tool there.
+- **So a text is one long list:** words, the nodes that start blocks, and the nodes that ranges, comments and suggestions are, told apart by type. That makes
+  [many children in one node](#other-gaps) the thing to make fast in the code.
+- **What makes those two documents hard is elsewhere:** a string that can only be replaced as a whole, a place after a sibling that somebody has removed, and the memory that a node
+  takes.
 
 ## Judged one by one
 
@@ -291,8 +295,8 @@ Adding the field *last* instead, which a mixed list allows, takes 0.5 µs as wel
 
 **These would be the same with named lists:**
 
-1. **Text.** A string is one value, so two people can't type into the same paragraph, and nothing can refer to a range of it. This is the largest gap for an office suite. See
-   [text-and-tables.md](text-and-tables.md#what-is-missing).
+1. **Text.** A string is one value, so two people can't type into the same word, and nothing can refer to a range of it. A node for each word gets around most of that. An operation that
+   changes a range of a string is the largest thing that is missing for an office suite. See [text-and-tables.md](text-and-tables.md#the-smallest-additions).
 2. **Two dimensions.** A cell belongs to a row and to a column, and a tree gives it one parent. The same goes for the grid of scenes and tracks in a music program. See the same page.
 3. **A second order over the same nodes:** the fields in each view of a database, the animations of a slide. Today that is a node for each entry, with a reference. A value that is a
    list of references doesn't exist. *The smallest thing that would close it:* references as an element type of arrays with one dimension, so that the server can replace aliases in

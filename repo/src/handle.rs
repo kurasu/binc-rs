@@ -535,6 +535,16 @@ fn last(operations: &[Operation], count: usize) -> Vec<Operation> {
     operations[operations.len().saturating_sub(count)..].to_vec()
 }
 
+/// What an editor of texts draws, all from the same moment
+#[derive(Clone, Default)]
+pub struct Shown {
+    pub view: View,
+    /// See `DocHandle::selection`
+    pub selection: Option<Selection>,
+    /// See `DocHandle::people`
+    pub people: Vec<Presence>,
+}
+
 impl DocHandle {
     /// What opened this document
     pub fn repo(&self) -> &Repo {
@@ -547,6 +557,32 @@ impl DocHandle {
             Inner::Local(state) => Source::Document(lock(state).document.clone()),
             Inner::Remote(remote) => Source::Nodes(remote.read(|s| s.replica().snapshot())),
         })
+    }
+
+    /// The document as it is now, with the cursors that belong to it. An editor of texts has to draw these, because with one
+    /// call for each, others could change something in between, and the cursors would be in other places.
+    pub fn shown(&self) -> Shown {
+        match &self.inner {
+            Inner::Local(state) => {
+                let state = lock(state);
+                Shown {
+                    view: View(Source::Document(state.document.clone())),
+                    selection: state
+                        .selection
+                        .and_then(|s| s.within(&state.document.nodes)),
+                    people: vec![],
+                }
+            }
+            Inner::Remote(remote) => remote.read(|state| {
+                let replica = state.replica();
+                let nodes = replica.snapshot();
+                Shown {
+                    selection: replica.selection().and_then(|s| s.within(&nodes)),
+                    view: View(Source::Nodes(nodes)),
+                    people: state.people(),
+                }
+            }),
+        }
     }
 
     /// Make some edits as one transaction. If the function returns an error, nothing is changed.

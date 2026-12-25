@@ -306,7 +306,7 @@ ship with it, go through the spec owner: implement them only as proposals on exp
   with large data. `docs/throughput.md` has the results, and every serial step with its reason:
   `cargo run --release -p binc --example throughput`. Run it before and after changing `journal.rs`, `packed.rs` or `Operation::apply_all`.
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
-  `binc-repo` by path), `../binc-todo` (a todo application with GPUI, which uses the crates by path) and `../pbinc`
+  `binc-repo` by path), `../binc-todo`, `../binc-calendar` and `../binc-text` (applications with GPUI, which use the crates by path; the last one is an editor for texts of SP19) and `../pbinc`
   (Python) are separate repositories. Check format changes against them.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
   gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.

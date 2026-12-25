@@ -112,7 +112,9 @@ after that revision:
 - The server writes the final positions into the file, and sends them to everybody.
 - **Clients do exactly the same with their queue** when they receive something, so the text on the screen doesn't change when the server confirms it.
 - **Undo** shifts its positions in the same way, and only removes what was typed here. If others have inserted text in a range that was removed here, undo puts the range back in one piece, in front of theirs.
-- **Offline:** there is no limit for how old a revision can be, except when the server has removed that history (SP11). Then changes to texts are unclear or rejected, like those of arrays.
+- **Offline:** there is no limit for how old a revision can be, except when the server has removed that history (SP11). Then nobody knows where the positions went, and changes to texts are given up, like those of arrays.
+  **So what somebody has typed since then is lost, and they are told.** With `--keep-history 1y`, that takes a year without a connection. A client could compare the text that it knew with the new one, and find the places again.
+  That would be code, and no change to the protocol.
 
 ### Cursors
 
@@ -161,7 +163,9 @@ One megabyte of text with 153,760 words, every tenth of them bold (`cargo run --
   simpler, and slower for large texts.
 
 **Tested:** the simulator, where eight clients edit texts with late messages, broken connections, crashes and older copies, passed 10,000 random series. It compares all texts, and that every cursor is behind the same
-letter for everybody. Two programs typing at once with a real server, and without a connection, are tested as well. **Not tested:** a second implementation. The Python reader doesn't know these operations yet.
+letter for everybody. Two programs typing at once with a real server, and without a connection, are tested as well.
+**An editor** with headings, lists, links and the cursors of others was built on it, in the repository `binc-text`. In its test, four people type, format and undo everywhere at once, about 1000 times each, and end with the same text and
+the same cursors. In a text of 1.6 MB, a key takes 3.6 ms there, with drawing. **Not tested:** a second implementation. The Python reader doesn't know these operations yet.
 
 ## Instead of this
 

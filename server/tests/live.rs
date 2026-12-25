@@ -290,6 +290,11 @@ fn typing_together() {
     let expected = "one and a half two or three";
     for (doc, own, other) in [(&first, 14, 27), (&second, 27, 14)] {
         wait_until("both have the same", || find(doc).unwrap().1 == expected);
+        let shown = doc.shown();
+        assert_eq!(
+            (shown.selection, shown.people),
+            (doc.selection(), doc.people())
+        );
         assert_eq!(doc.selection().unwrap().head, own);
         wait_until("the cursor of the other one", || {
             let people = doc.people();

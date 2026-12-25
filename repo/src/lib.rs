@@ -45,7 +45,7 @@ pub use binc_protocol::message::{Details, Entry, FileInfo, Kind, LoginInfo, Pres
 pub use binc_protocol::moves::{Deleted, TRASH, is_in_trash};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
-pub use handle::{DocHandle, History, Keep, Location, Relocated, Removed, Repo};
+pub use handle::{DocHandle, History, Keep, Location, Relocated, Removed, Repo, Shown};
 pub use remote::ServerStatus;
 pub use sources::{SourceHandle, SourcePlace, SourceTarget, document_id, source_address};
 pub use timeline::{LogEntry, Timeline};

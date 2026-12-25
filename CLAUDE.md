@@ -58,6 +58,9 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share. Missing chunks are zero, and an array can be larger than
   the memory, so never loop over all chunks or call `to_bytes` on one from elsewhere. `InvalidOperation::TooLarge` is not an error in the file.
   `parallel.rs` — `in_parallel`, for work on all cores. `packed.rs` — `Data`, the elements in an operation, in blocks of Zstandard that are packed in parallel. Web pages use `ruzstd` for it.
+- `text.rs` — `Text` (SP19, **a prototype, only proposed,** with ids 192–194): characters with `Formats`, in pieces that copies share. A line feed ends a paragraph and has its formats. Positions are bytes of UTF-8.
+  `Selection` is a cursor. An editor reads its own from `Transaction::selection` **inside** the edit, because others can change the text at any time before.
+- `shift.rs` — `Shift`: positions in texts are moved past changes by others, by the server, in the queue of a `Replica`, in undo and for all selections, always with these functions.
 - `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
   `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
@@ -100,7 +103,7 @@ Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
-clients that send it themselves, and is never stored. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `frame.rs` and `transport.rs` carry messages, for the server and
+clients that send it themselves, and is never stored. The server and all clients shift the cursors in it with every change, so nothing is sent about them for typing. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures,

@@ -77,6 +77,10 @@ attribute type for references, with the id 86. Implemented.
 **Accepted by the spec owner on 2026-12-23:** [SP18](sp18-move-and-delete.md), moving, renaming and deleting documents on a server, with a trash. It only adds to the live sync protocol, and not to the format. Implemented, with
 [four details changed](sp18-move-and-delete.md#changed-while-it-was-built).
 
+## Round 12
+
+**Proposed on 2026-12-25, and not decided:** [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with cursors in the presence. binc-rs has a prototype with the ids 192 to 194, which are only for trying things out.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

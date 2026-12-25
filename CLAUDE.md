@@ -25,7 +25,7 @@ explorer. Reading a whole module is usually cheaper than searching.
 ## Core model (`binc/src`)
 
 - `operation.rs` — **the heart.** `enum Operation`: the edits (AddNode, MoveNode, RemoveNode, SetType, SetName,
-  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), SetTime (SP16) and SetReference (SP17), which are values of SetAttribute, SetSource (SP17), AddComment, SetCommentText, ResolveComment,
+  SetAttribute, RemoveAttribute (SP2), Define{Type,Attribute,Tag}Name, SetTag/RemoveTag), SetArray, UpdateArray, SpliceArray (SP10), SpliceText, FormatText and MoveText (SP19), SetTime (SP16) and SetReference (SP17), which are values of SetAttribute, SetSource (SP17), AddComment, SetCommentText, ResolveComment,
   RemoveComment (SP14), Transaction, Checkpoint (SP12), Snapshot (SP13) and UnknownOperation. Wire ids in `OperationIds` (0x01–0x09 are v1). `apply`
   validates an op and either succeeds or leaves the `NodeStore` as it was.
 - `journal.rs` — `Journal`: ops grouped into whole transactions. File = `b"binc"` + u32 version 1 + ops. Keeps
@@ -58,9 +58,11 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `array.rs` — `Array` (SP10): elements in chunks of 64 KB that copies share. Missing chunks are zero, and an array can be larger than
   the memory, so never loop over all chunks or call `to_bytes` on one from elsewhere. `InvalidOperation::TooLarge` is not an error in the file.
   `parallel.rs` — `in_parallel`, for work on all cores. `packed.rs` — `Data`, the elements in an operation, in blocks of Zstandard that are packed in parallel. Web pages use `ruzstd` for it.
-- `text.rs` — `Text` (SP19, **a prototype, only proposed,** with ids 192–194): characters with `Formats`, in pieces that copies share. A line feed ends a paragraph and has its formats. Positions are bytes of UTF-8.
-  `Selection` is a cursor. An editor reads its own from `Transaction::selection` **inside** the edit, because others can change the text at any time before.
-- `shift.rs` — `Shift`: positions in texts are moved past changes by others, by the server, in the queue of a `Replica`, in undo and for all selections, always with these functions.
+- `text.rs` — `Text` (SP19): characters with `Formats`, in pieces that copies share. Positions are bytes of UTF-8. A `TextId` is a text, a string or the name of a node, and all of these can be spliced and moved. Paragraphs are nodes, and
+  `Transaction::move_text` splits and joins them. **Before a paragraph is removed, move its text elsewhere,** or what others have just typed there is gone. `Selection` is a cursor. An editor reads its own from `Transaction::selection` **inside**
+  the edit, because others can change the text at any time before.
+- `shift.rs` — `Shift`: how edits are carried past changes by others, by the server, in the queue of a `Replica`, in undo and for all selections, always with these functions, and `Shifts::place` for new paragraphs. The test `both_ways` tries every pair
+  of edits. **After a change here, run 10000 series of the simulation.** One in a thousand finds what the pairs don't.
 - `moved.rs` — `Moved`: the arrays in which others have moved elements, so that old positions are rejected. In a
   `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have

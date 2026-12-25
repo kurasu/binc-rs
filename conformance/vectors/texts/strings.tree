@@ -1,0 +1,5 @@
+node 0
+ node 1 name "tesGet oät "
+  set 2 string ""
+ node 2
+  set 2 string "no"

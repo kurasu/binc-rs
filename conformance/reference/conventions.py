@@ -73,8 +73,7 @@ class Conventions:
         return value if found == kind else None
 
     def string(self, node, name):
-        value = self.value(node, name, "string")
-        return None if value is None else unquote(value)
+        return self.value(node, name, "string")
 
     def raw_time(self, node, name, *kinds):
         """The kind, the number and the zone"""

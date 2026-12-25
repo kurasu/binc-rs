@@ -265,6 +265,11 @@ The client does the same with its queue when it receives a change by somebody el
 A transaction that was sent already can still be accepted after the client has given it up. Then it is a change like that of
 somebody else.
 
+### Positions in texts
+
+Edits of ranges in texts, strings and names ([SP19](sp19-texts.md)) are not rejected if others have changed the same text. The server moves their positions past those changes, and also corrects the places of new nodes when a paragraph
+was split. The [rules](sp19-texts.md#the-live-sync-protocol) are part of this protocol, since clients have to do the same with their queue. Only after somebody has replaced the whole text, the transaction is rejected as for arrays.
+
 ### Operations that the server doesn't know
 
 The server stores them as unknown bytes and passes them on, so an application can use newer operations than the
@@ -304,6 +309,7 @@ that never sends `Present` gets no `Person`, and nobody hears about it.
   [logged in](#logging-in): for them, the server uses the name that it knows.
 - The ids are real ones. A client leaves out nodes that the server has not confirmed, and sends them once they are. The
   server doesn't check them: a node can be gone, or be unknown to the receiver for a moment, which ignores it then.
+- After the ids, there can be a selection in texts, with the revision that it is for. The server and all clients shift it with every change, so nobody sends it again because of typing. See [SP19](sp19-texts.md#cursors).
 - A name has at most 256 bytes, and there are at most 1000 ids. More is malformed.
 - A client should wait for `Done` before it sends the next one, and then only send the latest state.
 - When a client's connection is lost, it doesn't know who is there until it has opened the document again.

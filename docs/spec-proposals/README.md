@@ -79,7 +79,8 @@ attribute type for references, with the id 86. Implemented.
 
 ## Round 12
 
-**Proposed on 2026-12-25, and not decided:** [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with cursors in the presence. binc-rs has a prototype with the ids 192 to 194, which are only for trying things out.
+**Accepted by the spec owner on 2026-12-26:** [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with the ids 87 to 90, and cursors in the presence. Implemented. Paragraphs are nodes, which was
+decided against the first version, so some details are [still to be confirmed](sp19-texts.md#decided).
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

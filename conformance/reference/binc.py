@@ -10,6 +10,7 @@ each other. It also shows what the conformance suite expects from an implementat
 """
 
 import hashlib
+import itertools
 import math
 import sys
 import uuid
@@ -240,6 +241,48 @@ class Array:
         return f"{ELEMENTS[self.element][0]} {sizes} {describe(self.elements)}"
 
 
+class Text:
+    """Characters in UTF-8, and the formats of every byte (SP19). A string is one that has none."""
+
+    def __init__(self, data, formats, has_formats=True):
+        self.data = data
+        self.formats = formats
+        self.has_formats = has_formats
+
+    @staticmethod
+    def of_string(string):
+        data = string.encode("utf-8")
+        return Text(data, [{}] * len(data), False)
+
+    def check(self, start, length):
+        """Both ends have to be between two characters"""
+        for position in (start, start + length):
+            is_inside = position < len(self.data) and self.data[position] & 0xC0 == 0x80
+            if position > len(self.data) or is_inside:
+                raise Invalid("not a position in the text")
+
+    def replace(self, start, length, other):
+        self.data = self.data[:start] + other.data + self.data[start + length :]
+        self.formats = self.formats[:start] + other.formats + self.formats[start + length :]
+
+    def splice(self, start, remove, insert, inherit):
+        self.check(start, remove)
+        neighbour = {0: -1, 1: start - 1, 2: start}[inherit]
+        formats = self.formats[neighbour] if 0 <= neighbour < len(self.formats) else {}
+        self.replace(start, remove, Text(insert, [formats] * len(insert)))
+
+    def __str__(self):
+        result = quote(self.data.decode("utf-8"))
+        start = 0
+        for formats, group in itertools.groupby(self.formats):
+            length = len(list(group))
+            if formats:
+                values = "".join(f" {name}={show(*formats[name])}" for name in sorted(formats))
+                result += f" {start}+{length}{values}"
+            start += length
+        return result
+
+
 class Node:
     def __init__(self, parent, type_id=0):
         self.parent = parent
@@ -305,6 +348,81 @@ class Document:
             raise Invalid("the name is used by another id")
         names[name_id] = name
 
+    def read_value(self, operation, r):
+        """The type of a value, and the value"""
+        if operation == 8:
+            return "bool", "false" if r.bytes(1) == b"\0" else "true"
+        if operation == 9:
+            return "string", r.string()
+        if operation == UUID:  # SP9
+            return "uuid", str(uuid.UUID(bytes=r.bytes(16)))
+        if operation in INTEGERS:  # SP9
+            kind, size, signed = INTEGERS[operation]
+            return kind, str(int.from_bytes(r.bytes(size), "big", signed=signed))
+        if operation in FLOATS:  # SP9
+            kind, size = FLOATS[operation]
+            return kind, r.bytes(size).hex()
+        if operation == 80:  # Binary data (SP10)
+            return "binary", describe(r.bytes(r.varint()))
+        if operation == 81:  # An image (SP10)
+            return "image", f"{r.varint()} {describe(r.bytes(r.varint()))}"
+        if operation == 82:  # An array (SP10)
+            return "array", Array.read(r)
+        if operation == 85:  # A time (SP16)
+            kind, value, zone = r.varint(), int.from_bytes(r.bytes(8), "big", signed=True), r.string()
+            if kind in TIMES and value not in TIMES[kind]:
+                raise Invalid("the time is out of range")
+            if zone and kind in (1, 3, 4, 5, 6):
+                raise Invalid("only a time on the clock has a zone")
+            return "time", f"{kind} {value} {quote(zone)}" if zone else f"{kind} {value}"
+        if operation == 86:  # A reference (SP17)
+            source, target, name = r.id(), r.id(), r.string()
+            if source and source not in self.sources:
+                raise Invalid("the source doesn't exist")
+            return "reference", f"{source} {target} {quote(name)}" if name else f"{source} {target}"
+        if operation == 87:  # A text (SP19)
+            data = r.bytes(r.varint())
+            data.decode("utf-8")
+            text = Text(data, [{}] * len(data))
+            start = 0
+            for _ in range(r.varint()):
+                length = r.varint()
+                text.check(start, length)
+                formats = {}
+                for _ in range(r.varint()):
+                    name, kind = r.id(), r.varint()
+                    formats[name] = self.read_format(kind, r)
+                text.formats[start : start + length] = [formats] * length
+                start += length
+            return "text", text
+        raise Invalid("not a value")
+
+    def read_format(self, kind, r):
+        if kind in (80, 81, 82, 87):
+            raise Invalid("a format can't have this type")
+        return self.read_value(kind, r)
+
+    def text(self, node_id, field):
+        """The name of a node, or one of its attributes, if that has characters (SP19)"""
+        node = self.node(node_id)
+        if field == 0:
+            return Text.of_string(node.name)
+        kind, value = node.attributes.get(field - 1, (None, None))
+        if kind == "string":
+            return Text.of_string(value)
+        if kind != "text":
+            raise Invalid("not a text")
+        return value
+
+    def set_text(self, node_id, field, text):
+        node = self.node(node_id)
+        if field == 0:
+            node.name = text.data.decode("utf-8")
+        elif text.has_formats:
+            node.attributes[field - 1] = ("text", text)
+        else:
+            node.attributes[field - 1] = ("string", text.data.decode("utf-8"))
+
     def apply(self, operation, r):
         """May leave the document half changed if the operation is invalid"""
         if operation == 1:  # Add Node
@@ -349,12 +467,10 @@ class Document:
         elif operation == 7:  # Define Attribute Name
             attribute, name = r.id(), r.string()
             self.define(self.attributes, attribute, name)
-        elif operation == 8:  # Set Bool
-            node_id, attribute, value = r.id(), r.id(), r.bytes(1)
-            self.node(node_id).attributes[attribute] = ("bool", "false" if value == b"\0" else "true")
-        elif operation == 9:  # Set String
-            node_id, attribute, value = r.id(), r.id(), r.string()
-            self.node(node_id).attributes[attribute] = ("string", quote(value))
+        elif operation in (8, 9, UUID, 80, 81, 82, 85, 86, 87) or operation in INTEGERS or operation in FLOATS:
+            node_id, attribute = r.id(), r.id()
+            value = self.read_value(operation, r)
+            self.node(node_id).attributes[attribute] = value
         elif operation == 10:  # Remove Attribute (SP2)
             node_id, attribute = r.id(), r.id()
             self.node(node_id).attributes.pop(attribute, None)
@@ -374,48 +490,53 @@ class Document:
             if any((i == source) != (d == document) for i, (d, _, _) in self.sources.items()):
                 raise Invalid("a source is always the same document, and no other one is")
             self.sources[source] = (document, name, address)
-        elif operation == UUID:  # Set UUID (SP9)
-            node_id, attribute, value = r.id(), r.id(), r.bytes(16)
-            self.node(node_id).attributes[attribute] = ("uuid", str(uuid.UUID(bytes=value)))
-        elif operation in INTEGERS:  # Set an integer (SP9)
-            kind, size, signed = INTEGERS[operation]
-            node_id, attribute, value = r.id(), r.id(), r.bytes(size)
-            number = int.from_bytes(value, "big", signed=signed)
-            self.node(node_id).attributes[attribute] = (kind, str(number))
-        elif operation in FLOATS:  # Set a float (SP9)
-            kind, size = FLOATS[operation]
-            node_id, attribute, value = r.id(), r.id(), r.bytes(size)
-            self.node(node_id).attributes[attribute] = (kind, value.hex())
-        elif operation == 80:  # Set Binary (SP10)
-            node_id, attribute, value = r.id(), r.id(), r.bytes(r.varint())
-            self.node(node_id).attributes[attribute] = ("binary", describe(value))
-        elif operation == 81:  # Set Image (SP10)
-            node_id, attribute, format, value = r.id(), r.id(), r.varint(), r.bytes(r.varint())
-            self.node(node_id).attributes[attribute] = ("image", f"{format} {describe(value)}")
-        elif operation == 82:  # Set Array (SP10)
-            node_id, attribute, value = r.id(), r.id(), Array.read(r)
-            self.node(node_id).attributes[attribute] = ("array", value)
         elif operation in (83, 84):  # Update Array and Splice Array (SP10)
             node_id, attribute = r.id(), r.id()
             _, array = self.node(node_id).attributes.get(attribute, (None, None))
             if not isinstance(array, Array):
                 raise Invalid("the attribute is not an array")
             array.update(r) if operation == 83 else array.splice(r)
-        elif operation == 85:  # Set Time (SP16)
-            node_id, attribute, kind = r.id(), r.id(), r.varint()
-            value, zone = int.from_bytes(r.bytes(8), "big", signed=True), r.string()
-            if kind in TIMES and value not in TIMES[kind]:
-                raise Invalid("the time is out of range")
-            if zone and kind in (1, 3, 4, 5, 6):
-                raise Invalid("only a time on the clock has a zone")
-            text = f"{kind} {value} {quote(zone)}" if zone else f"{kind} {value}"
-            self.node(node_id).attributes[attribute] = ("time", text)
-        elif operation == 86:  # Set Reference (SP17)
-            node_id, attribute, source, target, name = r.id(), r.id(), r.id(), r.id(), r.string()
-            if source and source not in self.sources:
-                raise Invalid("the source doesn't exist")
-            text = f"{source} {target} {quote(name)}" if name else f"{source} {target}"
-            self.node(node_id).attributes[attribute] = ("reference", text)
+        elif operation == 88:  # Splice Text (SP19)
+            node_id, field, inherit = r.id(), r.varint(), r.varint()
+            start, remove, insert = r.varint(), r.varint(), r.bytes(r.varint())
+            insert.decode("utf-8")
+            if inherit > 2:
+                raise Invalid("unknown way to inherit formats")
+            text = self.text(node_id, field)
+            text.splice(start, remove, insert, inherit)
+            self.set_text(node_id, field, text)
+        elif operation == 89:  # Format Text (SP19)
+            node_id, field, start, length = r.id(), r.varint(), r.varint(), r.varint()
+            name, kind = r.id(), r.varint()
+            value = self.read_format(kind, r) if kind else None
+            text = self.text(node_id, field)
+            if not text.has_formats:
+                raise Invalid("a string has no formats")
+            text.check(start, length)
+            for i in range(start, start + length):
+                formats = {k: v for k, v in text.formats[i].items() if k != name}
+                text.formats[i] = formats | {name: value} if value else formats
+        elif operation == 90:  # Move Text (SP19)
+            source = r.id(), r.varint()
+            start, length = r.varint(), r.varint()
+            target = r.id(), r.varint()
+            at = r.varint()
+            if source == target:
+                raise Invalid("a text can't be moved into itself")
+            text = self.text(*source)
+            text.check(start, length)
+            part = Text(text.data[start : start + length], text.formats[start : start + length], text.has_formats)
+            node_id, field = target
+            if field and field - 1 not in self.node(node_id).attributes:
+                self.set_text(node_id, field, Text(b"", [], text.has_formats))
+            other = self.text(*target)
+            other.check(at, 0)
+            if other.has_formats != text.has_formats:
+                raise Invalid("one is a text, and the other one a string")
+            text.replace(start, length, Text(b"", [], text.has_formats))
+            other.replace(at, 0, part)
+            self.set_text(*source, text)
+            self.set_text(*target, other)
         elif operation == 163:  # Add Comment (SP14)
             comment = Comment(r, self.nodes, self.comments)
             self.comments[comment.id] = comment
@@ -542,7 +663,7 @@ class File:
             name = f" name {quote(node.name)}" if node.name else ""
             yield f"{indent}node {node_id}{type_id}{name}"
             for attribute, (kind, value) in sorted(node.attributes.items()):
-                yield f"{indent} set {attribute} {kind} {value}"
+                yield f"{indent} set {attribute} {kind} {show(kind, value)}"
             for tag in sorted(node.tags):
                 yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]
@@ -555,6 +676,10 @@ def describe(data):
     if len(data) > 64:
         return f"{len(data)} sha256 {hashlib.sha256(data).hexdigest()}"
     return f"{len(data)} {data.hex()}" if data else "0"
+
+
+def show(kind, value):
+    return quote(value) if kind == "string" else str(value)
 
 
 def quote(text):

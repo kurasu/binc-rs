@@ -15,7 +15,7 @@ use binc::operation::{Operation, TransactionInfo};
 use binc::repair::repair;
 use binc::source::{Reference, Source};
 use binc::summary::Summary;
-use binc::text::{Formats, Inherit, Text};
+use binc::text::{Field, Formats, Inherit, Text, TextId};
 use binc::time::{Time, TimeKind};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -100,11 +100,11 @@ fn text_edit() -> impl Strategy<Value = Operation> {
     let node = || (0..4usize).prop_map(NodeId::new);
     let value = format_value(0..3usize, node());
     let inherit = prop::sample::select(vec![Inherit::None, Inherit::Before, Inherit::After]);
-    let place = || (node(), 0..2usize, 0..5usize, 0..3usize);
+    let field = (0..3u64).prop_map(Field::from_number).boxed();
+    let place = || (node(), field.clone(), 0..5usize, 0..3usize);
     let splice = (place(), "[abé\n]{0,3}", inherit).prop_map(
-        |((node, attribute, start, remove), insert, inherit)| Operation::SpliceText {
-            node,
-            attribute,
+        |((node, field, start, remove), insert, inherit)| Operation::SpliceText {
+            text: TextId { node, field },
             start,
             remove,
             insert,
@@ -112,16 +112,28 @@ fn text_edit() -> impl Strategy<Value = Operation> {
         },
     );
     let format = (place(), 0..4usize, prop::option::of(value)).prop_map(
-        |((node, attribute, start, length), format, value)| Operation::FormatText {
-            node,
-            attribute,
+        |((node, field, start, length), format, value)| Operation::FormatText {
+            text: TextId { node, field },
             start,
             length,
             format,
             value,
         },
     );
-    prop_oneof![splice, format]
+    let moves = (place(), place()).prop_map(|((node, field, start, length), other)| {
+        let (other, other_field, at, _) = other;
+        Operation::MoveText {
+            from: TextId { node, field },
+            start,
+            length,
+            to: TextId {
+                node: other,
+                field: other_field,
+            },
+            at,
+        }
+    });
+    prop_oneof![2 => splice, 1 => format, 1 => moves]
 }
 
 /// Source 0 means that it is in the same document
@@ -403,7 +415,21 @@ fn summary_edit() -> impl Strategy<Value = Operation> {
     let text = text.prop_map(AttributeValue::String);
     let value = prop_oneof![5 => text, 1 => attribute_value()];
     let node = (0..2usize).prop_map(NodeId::new);
-    prop_oneof![
+    // Also of its name, and of numbers, where it isn't possible
+    let splice =
+        (0..5u64, 0..4usize, 0..3usize, "[abé]{0,2}").prop_map(|(field, start, remove, insert)| {
+            Operation::SpliceText {
+                text: TextId {
+                    node: NodeId::ROOT_NODE,
+                    field: Field::from_number(field),
+                },
+                start,
+                remove,
+                insert,
+                inherit: Inherit::None,
+            }
+        });
+    prop_oneof![2 => splice,
         2 => (id(), name).prop_map(|(id, name)| {
             Operation::DefineAttributeName { id, name: name.to_string() }
         }),

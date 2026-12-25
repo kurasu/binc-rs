@@ -314,6 +314,8 @@ impl Document {
             }
             new_aliases.assign(&mut operation, &self.nodes)?;
             let place = has_place(&operation).then(|| places.next()).flatten();
+            let rest = &journal.operations()[index..transaction.end];
+            let place = place.map(|p| moved.place(p, rest, &new_aliases));
             let place = place.map(|p| new_aliases.resolve_place(p));
             set_index(&mut operation, place, &self.nodes);
             if !moved.check(&operation, 0) {
@@ -323,7 +325,7 @@ impl Document {
                 header = Some((operation, index));
                 return Ok(());
             }
-            let operations = moved.correct(operation);
+            let operations = moved.correct(operation)?;
             let last = operations.len();
             for (i, operation) in operations.into_iter().enumerate() {
                 bytes.extend(encode_as(&operation, journal, index)?);

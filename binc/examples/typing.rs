@@ -7,7 +7,7 @@ use binc::error::Error;
 use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::replica::Replica;
-use binc::text::{Formats, Inherit, Selection, Text};
+use binc::text::{Formats, Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -101,6 +101,35 @@ fn main() -> Result<(), Error> {
     drop(nodes);
     print("One text", &document, size);
 
+    let mut paragraphs = Document::default();
+    paragraphs.transact(|tx| {
+        let bold = tx.attribute_id("strong")?;
+        let mut text = Text::new();
+        for (i, word) in words.iter().enumerate() {
+            let mut formats = Formats::default();
+            if i % 10 == 0 {
+                formats.set(bold, Some(AttributeValue::Bool(true)));
+            }
+            text.push(word.trim_end_matches('\n'), formats);
+            if word.ends_with('\n') || i + 1 == words.len() {
+                let node = tx.add_node("paragraph", ROOT)?;
+                tx.set_attribute(node, "text", std::mem::take(&mut text))?;
+            }
+        }
+        Ok(())
+    })?;
+    let before = used();
+    let Document { nodes, journal, .. } = Document::read(&mut &file(&paragraphs)[..])?;
+    drop(journal);
+    let size = used() - before;
+    drop(nodes);
+    let count = paragraphs.node_count() - 1;
+    print(
+        &format!("A node for each of {count} paragraphs"),
+        &paragraphs,
+        size,
+    );
+
     let mut runs = Document::default();
     runs.transact(|tx| {
         for (i, word) in words.iter().enumerate() {
@@ -155,26 +184,18 @@ fn main() -> Result<(), Error> {
     client.receive(&bytes)?;
     client.update_view();
     let attribute = client.nodes().attribute_names.get_index("text").unwrap();
-    client.set_selection(Some(Selection {
-        node: ROOT,
-        attribute,
-        anchor: SIZE / 2,
-        head: SIZE / 2,
-    }));
+    let text = TextId::attribute(ROOT, attribute);
+    let cursor = |at: usize| Selection::cursor(TextPosition { text, at });
+    client.set_selection(Some(cursor(SIZE / 2)));
     let type_letter = |tx: &mut Transaction| {
-        let head = tx.selection().unwrap().head;
+        let head = tx.selection().unwrap().head.at;
         tx.splice_text(ROOT, "text", head, 0, "x", Inherit::Before)
     };
     // Keys at the same place that were not sent become one operation, so go somewhere else each time
     let start = Instant::now();
     for i in 0..1000 {
         let head = i * 7919 % SIZE;
-        client.set_selection(Some(Selection {
-            node: ROOT,
-            attribute,
-            anchor: head,
-            head,
-        }));
+        client.set_selection(Some(cursor(head)));
         client.transact(type_letter)?;
     }
     println!(
@@ -197,6 +218,43 @@ fn main() -> Result<(), Error> {
         start.elapsed().as_secs_f64() * 1e6
     );
     drop(nodes);
+
+    // The same with paragraphs that are nodes
+    let mut client = Replica::new(Uuid::from_u128(2));
+    let mut bytes = vec![];
+    let journal = &paragraphs.journal;
+    journal.write_operations(0..journal.len(), &mut bytes)?;
+    client.receive(&bytes)?;
+    client.update_view();
+    let nodes = client.nodes().root().children.clone();
+    let start = Instant::now();
+    for i in 0..1000 {
+        let node = nodes[i * 7919 % nodes.len()];
+        client.transact(|tx| tx.splice_text(node, "text", 0, 0, "x", Inherit::After))?;
+    }
+    println!(
+        "  {:.1} µs for a key in a paragraph, with up to 1000 that wait",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    let start = Instant::now();
+    for i in 0..500 {
+        let index = i * 2 * 7919 % nodes.len();
+        client.transact(|tx| {
+            let new = tx.insert_node("paragraph", ROOT, index + 1)?;
+            tx.move_text(nodes[index], "text", 2, 1, new, 0)
+        })?;
+    }
+    println!(
+        "  {:.1} µs to split a paragraph",
+        start.elapsed().as_secs_f64() * 2e3
+    );
+    let start = Instant::now();
+    client.update_view();
+    println!(
+        "  {:.2} ms to put {} waiting changes on top again",
+        start.elapsed().as_secs_f64() * 1e3,
+        client.drafts().count()
+    );
     Ok(())
 }
 

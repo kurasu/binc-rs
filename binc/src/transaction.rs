@@ -12,8 +12,8 @@ use crate::reverse::{
     is_still_set, reverse,
 };
 use crate::source::Source;
-use crate::text::{Formats, Inherit, Selection, Text};
-use std::collections::BTreeMap;
+use crate::text::{Formats, Inherit, Selection, TextId};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -27,6 +27,8 @@ pub struct Transaction<'a> {
     pub(crate) operations: Vec<Operation>,
     /// The places of nodes that are added or moved. Only recorded in a `Replica`.
     places: Vec<Place>,
+    /// Which of the places is that of a new node
+    new_places: BTreeMap<NodeId, usize>,
     recording: Option<Recording>,
     selection: Option<Selection>,
 }
@@ -64,6 +66,7 @@ impl<'a> Transaction<'a> {
             nodes,
             operations: vec![],
             places: vec![],
+            new_places: BTreeMap::new(),
             recording: record.then(|| Recording {
                 steps: Some(vec![]),
                 added: BTreeMap::new(),
@@ -125,19 +128,70 @@ impl<'a> Transaction<'a> {
     /// Make the steps of undoing or redoing a transaction
     pub(crate) fn apply_steps(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<()> {
         let mut left_out: Vec<ArrayStep> = vec![];
+        // Nodes whose text stays there
+        let mut kept = BTreeSet::new();
+        let steps: Vec<_> = steps.into_iter().collect();
+        // The text of a paragraph that comes back is in another one now, and it goes behind that. Others may have split what was
+        // in front of it. Without its text, it doesn't come back.
+        let mut sources = BTreeMap::new();
+        let mut missing = BTreeSet::new();
+        for step in &steps {
+            match step {
+                Step::MoveText { from, to, .. } => {
+                    sources
+                        .entry(self.nodes.resolve(to.node))
+                        .or_insert(from.node);
+                }
+                Step::Keep { to, .. } => _ = missing.insert(self.nodes.resolve(*to)),
+                _ => {}
+            }
+        }
         for mut step in steps {
+            if let Step::Add {
+                operations,
+                position,
+            } = &mut step
+                && let Some(Operation::AddNode { id, .. }) = operations.first()
+            {
+                let id = self.nodes.resolve(*id);
+                if missing.contains(&id) {
+                    continue;
+                }
+                if let Some(source) = sources.get(&id)
+                    && let Some(now) = Position::of(self.nodes, *source)
+                    && now.parent == self.nodes.resolve(position.parent)
+                {
+                    position.previous = Some(*source);
+                }
+            }
             if let Step::Array(step) = &mut step
                 && left_out.iter().any(|other| step.relies_on(other))
             {
                 step.give_up();
             }
+            let kept_node = match &step {
+                Step::Remove { node, .. } => Some(node.id),
+                Step::SetAttribute { node, to: None, .. } => Some(*node),
+                _ => None,
+            };
+            if kept_node.is_some_and(|id| kept.contains(&self.nodes.resolve(id))) {
+                continue;
+            }
+            let source = match &step {
+                Step::MoveText { from, .. } => Some(from.node),
+                Step::Keep { from, .. } => Some(*from),
+                _ => None,
+            };
             let count = self.operations.len();
             let array = match &step {
                 Step::Array(step) => Some(step.clone()),
                 _ => None,
             };
             self.apply_step(step)?;
-            left_out.extend(array.filter(|_| self.operations.len() == count));
+            if self.operations.len() == count {
+                left_out.extend(array);
+                kept.extend(source.map(|id| self.nodes.resolve(id)));
+            }
         }
         Ok(())
     }
@@ -192,13 +246,26 @@ impl<'a> Transaction<'a> {
                     None => Operation::RemoveAttribute { node, attribute },
                 })
             }
+            Step::Keep { .. } => Ok(()),
             Step::Array(step) => match step.operation(self.nodes) {
                 Some(operation) => self.apply_edit(operation),
                 None => Ok(()),
             },
+            Step::MoveText {
+                from,
+                start,
+                length,
+                to,
+                at,
+            } => self.apply_edit(Operation::MoveText {
+                from,
+                start,
+                length,
+                to,
+                at,
+            }),
             Step::SpliceText {
-                node,
-                attribute,
+                text,
                 start,
                 remove,
                 insert,
@@ -207,8 +274,7 @@ impl<'a> Transaction<'a> {
                     return Ok(());
                 }
                 self.apply_edit(Operation::SpliceText {
-                    node,
-                    attribute,
+                    text,
                     start,
                     remove,
                     insert: insert.to_string(),
@@ -217,8 +283,7 @@ impl<'a> Transaction<'a> {
                 for (range, formats) in insert.runs() {
                     for (format, value) in formats.iter() {
                         self.apply_edit(Operation::FormatText {
-                            node,
-                            attribute,
+                            text,
                             start: start + range.start,
                             length: range.len(),
                             format,
@@ -229,24 +294,21 @@ impl<'a> Transaction<'a> {
                 Ok(())
             }
             Step::FormatText {
-                node,
-                attribute,
+                mut text,
                 start,
                 length,
                 format,
                 to,
                 from,
             } => {
-                let node = self.nodes.resolve(node);
-                let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
+                text.for_each_id(|kind, id| *id = self.nodes.resolve_id(kind, *id));
                 let format = self.nodes.resolve_id(IdKind::Attribute, format);
-                let from = from.map(|value| self.resolve_value(node, attribute, value));
-                let part = self.text(node, attribute)?.slice(start, length)?;
+                let from = from.map(|value| self.resolve_value(text.node, format, value));
+                let part = self.nodes.text_part(text, start, length)?;
                 for (range, formats) in part.runs() {
                     if is_same_value(formats.get(format), from.as_ref()) {
                         self.apply_edit(Operation::FormatText {
-                            node,
-                            attribute,
+                            text,
                             start: start + range.start,
                             length: range.len(),
                             format,
@@ -415,6 +477,14 @@ impl<'a> Transaction<'a> {
                 recording.finish_node(id, self.nodes);
             }
         }
+        if let (Operation::MoveText { from, to, .. }, Some(recording)) =
+            (&operation, &mut self.recording)
+        {
+            // Undo moves it back, so from now on, it needs everything that is done in a new node
+            for id in [from.node, to.node] {
+                recording.finish_node(id, self.nodes);
+            }
+        }
         self.apply_checked(operation.clone())?;
         if let Some(before) = before {
             let steps = reverse(&operation, &before, self.nodes);
@@ -433,7 +503,20 @@ impl<'a> Transaction<'a> {
         let is_replica = self.nodes.aliases.is_some();
         let place = is_replica.then(|| place_of(&operation, self.nodes));
         operation.apply(self.nodes)?;
-        self.places.extend(place.flatten());
+        if let Some(place) = place.flatten() {
+            if let Operation::AddNode { id, .. } = operation {
+                self.new_places.insert(id, self.places.len());
+            }
+            self.places.push(place);
+        }
+        if let Operation::MoveText { from, to, .. } = operation
+            && let Some(index) = self.new_places.get(&to.node)
+            && let Some(now) = Position::of(self.nodes, to.node)
+            && now.previous == Some(from.node)
+        {
+            // A paragraph was split. The new one belongs behind it, also if it is the last one now.
+            self.places[*index] = Place::After(from.node);
+        }
         self.operations.push(operation.into_stored());
         Ok(())
     }
@@ -517,17 +600,14 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    fn text(&self, node: NodeId, attribute: usize) -> Result<&Text> {
-        let content = self.nodes.get(node);
-        let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
-        match content.get_attribute(attribute) {
-            Some(AttributeValue::Text(text)) => Ok(text),
-            _ => Err(InvalidOperation::NotAText.into()),
-        }
+    /// The text or the string in an attribute
+    fn text_id(&self, node: NodeId, attribute: &str) -> TextId {
+        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
+        TextId::attribute(self.nodes.resolve(node), attribute)
     }
 
-    /// Remove characters of a text, and insert others there. Positions are in bytes. Set the attribute to a
-    /// [`Text`] first.
+    /// Remove characters of a [`Text`] or a string, and insert others there. Positions are in bytes. The attribute must
+    /// have been set before.
     pub fn splice_text(
         &mut self,
         node: NodeId,
@@ -537,19 +617,85 @@ impl<'a> Transaction<'a> {
         insert: &str,
         inherit: Inherit,
     ) -> Result<()> {
-        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
-        let node = self.nodes.resolve(node);
-        self.text(node, attribute)?;
+        let text = self.text_id(node, attribute);
+        self.splice(text, start, remove, insert, inherit)
+    }
+
+    /// Remove characters of the name of a node, and insert others there. Unlike with `set_name`, several people can do that
+    /// at the same time.
+    pub fn splice_name(
+        &mut self,
+        node: NodeId,
+        start: usize,
+        remove: usize,
+        insert: &str,
+    ) -> Result<()> {
+        let text = TextId::name(self.nodes.resolve(node));
+        self.splice(text, start, remove, insert, Inherit::None)
+    }
+
+    fn splice(
+        &mut self,
+        text: TextId,
+        start: usize,
+        remove: usize,
+        insert: &str,
+        inherit: Inherit,
+    ) -> Result<()> {
+        self.nodes.text_part(text, start, remove)?;
         if remove == 0 && insert.is_empty() {
             return Ok(());
         }
         self.apply(Operation::SpliceText {
-            node,
-            attribute,
+            text,
             start,
             remove,
             insert: insert.to_string(),
             inherit,
+        })
+    }
+
+    /// Move characters to the same attribute of another node, which gets an empty text first if it has none. What
+    /// others type in that range at the same time goes along.
+    ///
+    /// This is how to split and join paragraphs that are nodes. To split one, add a node after it, and move everything from the
+    /// cursor on. To join it with the one before, move everything to the end of that, and then remove the node.
+    pub fn move_text(
+        &mut self,
+        from: NodeId,
+        attribute: &str,
+        start: usize,
+        length: usize,
+        to: NodeId,
+        at: usize,
+    ) -> Result<()> {
+        let (from, to) = (self.text_id(from, attribute), self.text_id(to, attribute));
+        self.nodes.text_part(from, start, length)?;
+        self.apply(Operation::MoveText {
+            from,
+            start,
+            length,
+            to,
+            at,
+        })
+    }
+
+    /// Like `move_text`, for the names of nodes
+    pub fn move_name(
+        &mut self,
+        from: NodeId,
+        start: usize,
+        length: usize,
+        to: NodeId,
+        at: usize,
+    ) -> Result<()> {
+        let [from, to] = [from, to].map(|node| TextId::name(self.nodes.resolve(node)));
+        self.apply(Operation::MoveText {
+            from,
+            start,
+            length,
+            to,
+            at,
         })
     }
 
@@ -563,9 +709,8 @@ impl<'a> Transaction<'a> {
         format: &str,
         value: Option<AttributeValue>,
     ) -> Result<()> {
-        let (attribute, _) = self.find_or_next(IdKind::Attribute, attribute);
-        let node = self.nodes.resolve(node);
-        let part = self.text(node, attribute)?.slice(start, length)?;
+        let text = self.text_id(node, attribute);
+        let part = self.nodes.text_part(text, start, length)?;
         let (id, exists) = self.find_or_next(IdKind::Attribute, format);
         let is_set = |formats: &Formats| exists && formats.get(id).is_some();
         let is_done = part.runs().iter().all(|(_, formats)| match &value {
@@ -577,8 +722,7 @@ impl<'a> Transaction<'a> {
         }
         let format = self.attribute_id(format)?;
         self.apply(Operation::FormatText {
-            node,
-            attribute,
+            text,
             start,
             length,
             format,

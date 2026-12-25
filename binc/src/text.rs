@@ -4,7 +4,7 @@
 //! is a character as well, a line feed, which has the formats of the paragraph. So splitting and joining paragraphs
 //! is only inserting and removing a character. Positions count the bytes of UTF-8.
 
-use crate::alias::IdKind;
+use crate::alias::{AliasMap, IdKind};
 use crate::attributes::AttributeValue;
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
@@ -499,6 +499,162 @@ impl Text {
     }
 }
 
+/// The part of a string that starts there, if these are the ends of characters
+fn check_string(
+    string: &str,
+    start: usize,
+    length: usize,
+) -> Result<Range<usize>, InvalidOperation> {
+    let range = start..start.saturating_add(length);
+    match string.get(range.clone()) {
+        Some(_) => Ok(range),
+        None => Err(InvalidOperation::TextPosition { start, length }),
+    }
+}
+
+/// The value of a field that has characters
+enum Characters<'a> {
+    Text(&'a mut Text),
+    String(&'a mut String),
+}
+
+impl NodeStore {
+    fn characters_mut(&mut self, text: TextId) -> Result<Characters<'_>, InvalidOperation> {
+        if let Field::Attribute(id) = text.field {
+            self.check_id(id)?;
+        }
+        let node = self.node_mut(text.node)?;
+        let value = match text.field {
+            Field::Name => return Ok(Characters::String(node.name.get_or_insert_default())),
+            Field::Attribute(id) => node.attributes.get_mut(id),
+        };
+        match value {
+            Some(AttributeValue::Text(text)) => Ok(Characters::Text(text)),
+            Some(AttributeValue::String(string)) => Ok(Characters::String(string)),
+            _ => Err(InvalidOperation::NotAText),
+        }
+    }
+
+    /// For formats, which strings don't have
+    pub(crate) fn text_mut(&mut self, text: TextId) -> Result<&mut Text, InvalidOperation> {
+        if text.field == Field::Name {
+            return Err(InvalidOperation::NotAText);
+        }
+        match self.characters_mut(text)? {
+            Characters::Text(text) => Ok(text),
+            Characters::String(_) => Err(InvalidOperation::NotAText),
+        }
+    }
+
+    /// A part of a text, or of a string, which has no formats
+    pub(crate) fn text_part(
+        &self,
+        text: TextId,
+        start: usize,
+        length: usize,
+    ) -> Result<Text, InvalidOperation> {
+        let string = |s: &str| Ok(Text::from(&s[check_string(s, start, length)?]));
+        if self.get(text.node).is_none() {
+            return Err(InvalidOperation::NodeNotFound(text.node));
+        }
+        let part = text.with(self, string, |text| text.slice(start, length));
+        part.unwrap_or(Err(InvalidOperation::NotAText))
+    }
+
+    /// An empty name is the same as none
+    fn finish_name(&mut self, text: TextId) {
+        if text.field == Field::Name
+            && let Ok(node) = self.node_mut(text.node)
+        {
+            node.name.take_if(|name| name.is_empty());
+        }
+    }
+
+    pub(crate) fn splice_text(
+        &mut self,
+        text: TextId,
+        start: usize,
+        remove: usize,
+        insert: &str,
+        inherit: Inherit,
+    ) -> Result<(), InvalidOperation> {
+        let limit = self.max_array_size;
+        let fits = |length: usize| match length.saturating_add(insert.len()) > limit {
+            true => Err(InvalidOperation::TooLarge),
+            false => Ok(()),
+        };
+        let result = match self.characters_mut(text)? {
+            Characters::Text(text) => {
+                fits(text.len()).and_then(|()| text.splice(start, remove, insert, inherit))
+            }
+            Characters::String(string) => fits(string.len())
+                .and_then(|()| check_string(string, start, remove))
+                .map(|range| string.replace_range(range, insert)),
+        };
+        self.finish_name(text);
+        result
+    }
+
+    /// Nothing changes if this fails
+    pub(crate) fn move_text(
+        &mut self,
+        from: TextId,
+        start: usize,
+        length: usize,
+        to: TextId,
+        at: usize,
+    ) -> Result<(), InvalidOperation> {
+        if from == to {
+            return Err(InvalidOperation::SameText);
+        }
+        let part = self.text_part(from, start, length)?;
+        let is_text = |nodes: &NodeStore, id: TextId| id.with(nodes, |_| false, |_| true);
+        let has_formats = is_text(self, from) == Some(true);
+        let node = self.get(to.node);
+        let node = node.ok_or(InvalidOperation::NodeNotFound(to.node))?;
+        let is_missing = match to.field {
+            Field::Attribute(id) => node.get_attribute(id).is_none(),
+            Field::Name => false,
+        };
+        if is_missing && at == 0 {
+            if let Field::Attribute(id) = to.field {
+                self.check_id(id)?;
+                let empty = match has_formats {
+                    true => AttributeValue::Text(Text::new()),
+                    false => AttributeValue::String(String::new()),
+                };
+                self.node_mut(to.node)?.attributes.set(id, empty);
+            }
+        } else {
+            // The text and the place have to be there
+            self.text_part(to, at, 0)?;
+            if is_text(self, to) != Some(has_formats) {
+                return Err(InvalidOperation::NotAText);
+            }
+            let old = to.len_in(self).unwrap_or(0);
+            if old.saturating_add(length) > self.max_array_size {
+                return Err(InvalidOperation::TooLarge);
+            }
+        }
+        match self.characters_mut(from)? {
+            Characters::Text(text) => text.splice(start, length, "", Inherit::None)?,
+            Characters::String(string) => _ = string.drain(start..start + length),
+        }
+        match self.characters_mut(to)? {
+            Characters::Text(text) => {
+                let string = part.to_string();
+                for (range, formats) in part.runs() {
+                    text.insert(at + range.start, &string[range], formats);
+                }
+            }
+            Characters::String(string) => string.insert_str(at, &part.to_string()),
+        }
+        self.finish_name(from);
+        self.finish_name(to);
+        Ok(())
+    }
+}
+
 impl From<&str> for Text {
     fn from(text: &str) -> Text {
         let mut result = Text::new();
@@ -537,70 +693,159 @@ impl PartialEq for Text {
     }
 }
 
-/// What somebody has selected in a text, or where the cursor is
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Selection {
+/// A text or a string of a node: its name, or one of its attributes. Positions in it can be shifted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextId {
     pub node: NodeId,
-    /// The id of the attribute with the text
-    pub attribute: usize,
-    /// Where the selection started. The same as `head` if nothing is selected.
-    pub anchor: usize,
-    /// Where the cursor is
-    pub head: usize,
+    pub field: Field,
 }
 
-impl Selection {
-    pub fn text<'a>(&self, nodes: &'a NodeStore) -> Option<&'a Text> {
-        let mut attributes = nodes.get(self.node)?.attributes.iter();
-        match &attributes.find(|a| a.key == self.attribute)?.value {
-            AttributeValue::Text(text) => Some(text),
-            _ => None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Field {
+    Name,
+    /// With the id of its name
+    Attribute(usize),
+}
+
+impl Field {
+    /// As it is in a file: 0 for the name, and otherwise the id of the attribute + 1
+    pub fn number(self) -> u64 {
+        match self {
+            Field::Name => 0,
+            Field::Attribute(id) => id as u64 + 1,
         }
     }
 
+    pub fn from_number(number: u64) -> Field {
+        match number.checked_sub(1) {
+            Some(id) => Field::Attribute(usize::try_from(id).unwrap_or(usize::MAX)),
+            None => Field::Name,
+        }
+    }
+}
+
+impl TextId {
+    pub fn name(node: NodeId) -> TextId {
+        let field = Field::Name;
+        TextId { node, field }
+    }
+
+    pub fn attribute(node: NodeId, id: usize) -> TextId {
+        let field = Field::Attribute(id);
+        TextId { node, field }
+    }
+
+    pub(crate) fn for_each_id(&mut self, mut f: impl FnMut(IdKind, &mut usize)) {
+        f(IdKind::Node, &mut self.node.id);
+        if let Field::Attribute(id) = &mut self.field {
+            f(IdKind::Attribute, id);
+        }
+    }
+
+    pub(crate) fn resolve(mut self, aliases: &AliasMap) -> TextId {
+        self.for_each_id(|kind, id| *id = aliases.resolve(kind, *id));
+        self
+    }
+
+    /// Its characters, without formats. `None` if there is no text and no string.
+    pub fn string_in(&self, nodes: &NodeStore) -> Option<String> {
+        self.with(nodes, str::to_string, Text::to_string)
+    }
+
+    /// The length of the text or the string. `None` if there is none.
+    pub fn len_in(&self, nodes: &NodeStore) -> Option<usize> {
+        self.with(nodes, str::len, Text::len)
+    }
+
+    fn with<R>(
+        &self,
+        nodes: &NodeStore,
+        string: impl FnOnce(&str) -> R,
+        text: impl FnOnce(&Text) -> R,
+    ) -> Option<R> {
+        let node = nodes.get(self.node)?;
+        match self.field {
+            Field::Name => Some(string(node.name.as_deref().unwrap_or_default())),
+            Field::Attribute(id) => match node.get_attribute(id)? {
+                AttributeValue::Text(value) => Some(text(value)),
+                AttributeValue::String(value) => Some(string(value)),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl Display for TextId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self.field {
+            Field::Name => write!(f, "{}, name", self.node),
+            Field::Attribute(id) => write!(f, "{}, {id}", self.node),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextPosition {
+    pub text: TextId,
+    /// In bytes of UTF-8
+    pub at: usize,
+}
+
+impl TextPosition {
     /// Correct it if somebody has replaced the text. `None` if there is no text any more.
+    fn within(self, nodes: &NodeStore) -> Option<TextPosition> {
+        let TextPosition { text, at } = self;
+        let at = text.with(
+            nodes,
+            |string| string.floor_char_boundary(at),
+            |text| {
+                let mut at = at.min(text.len());
+                while !text.is_boundary(at) {
+                    at -= 1;
+                }
+                at
+            },
+        )?;
+        Some(TextPosition { text, at })
+    }
+}
+
+/// What somebody has selected in texts, or where the cursor is. Both ends can be in different texts, such as paragraphs that
+/// are nodes. Then everything between them is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Selection {
+    /// Where the selection started. The same as `head` if nothing is selected.
+    pub anchor: TextPosition,
+    /// Where the cursor is
+    pub head: TextPosition,
+}
+
+impl Selection {
+    pub fn cursor(at: TextPosition) -> Selection {
+        Selection {
+            anchor: at,
+            head: at,
+        }
+    }
+
+    pub(crate) fn for_each_id(&mut self, mut f: impl FnMut(IdKind, &mut usize)) {
+        self.anchor.text.for_each_id(&mut f);
+        self.head.text.for_each_id(&mut f);
+    }
+
+    /// Correct it if somebody has replaced a text. `None` if one is gone.
     pub fn within(self, nodes: &NodeStore) -> Option<Selection> {
-        let text = self.text(nodes)?;
-        let valid = |position: usize| {
-            let mut position = position.min(text.len());
-            while !text.is_boundary(position) {
-                position -= 1;
-            }
-            position
-        };
         Some(Selection {
-            anchor: valid(self.anchor),
-            head: valid(self.head),
-            ..self
+            anchor: self.anchor.within(nodes)?,
+            head: self.head.within(nodes)?,
         })
     }
 
     /// Where it is after some operations. With `follows`, a cursor is behind what is inserted at its place, as it is
     /// for whoever has typed that. If the text is replaced, it goes to the start.
-    pub fn after(mut self, operations: &[Operation], follows: bool) -> Selection {
-        for operation in operations {
-            if self.is_replaced_by(operation) {
-                (self.anchor, self.head) = (0, 0);
-            } else if let Some(shift) = Shift::of(operation) {
-                self = shift.selection(self, follows);
-            }
-        }
-        self
-    }
-
-    pub(crate) fn is_replaced_by(&self, operation: &Operation) -> bool {
-        match operation {
-            Operation::SetAttribute {
-                node, attribute, ..
-            }
-            | Operation::SetArray {
-                node, attribute, ..
-            }
-            | Operation::RemoveAttribute { node, attribute } => {
-                (*node, *attribute) == (self.node, self.attribute)
-            }
-            _ => false,
-        }
+    pub fn after(self, operations: &[Operation], follows: bool) -> Selection {
+        let shifts = operations.iter().filter_map(Shift::of);
+        shifts.fold(self, |selection, shift| shift.selection(selection, follows))
     }
 }
 

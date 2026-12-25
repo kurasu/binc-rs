@@ -13,7 +13,7 @@ use binc::journal::{Hash, Journal};
 use binc::moved::Moved;
 use binc::operation::Operation;
 use binc::place::Place;
-use binc::text::Selection;
+use binc::text::{Selection, TextPosition};
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
@@ -145,7 +145,7 @@ struct Follower {
 /// Where a selection is that a client had at a revision. `None` if it never was a possible one.
 fn selection_now(document: &Document, selection: Selection, revision: u64) -> Option<Selection> {
     let operations = document.journal.operations();
-    let is_possible = |position: usize| position < usize::MAX / 4;
+    let is_possible = |position: TextPosition| position.at < usize::MAX / 4;
     if !is_possible(selection.anchor) || !is_possible(selection.head) {
         return None;
     }

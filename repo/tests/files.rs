@@ -2,7 +2,7 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::source::Reference;
-use binc::text::{Inherit, Selection, Text};
+use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc_repo::{DocHandle, Error, Event, Keep, Location, Notice, Repo, SourceHandle};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -627,16 +627,12 @@ fn the_cursor_in_a_text() {
         .attribute_names
         .get_index("text")
         .unwrap();
-    let at = |head: usize| Selection {
-        node: NodeId::ROOT_NODE,
-        attribute,
-        anchor: head,
-        head,
-    };
+    let text = TextId::attribute(NodeId::ROOT_NODE, attribute);
+    let at = |at: usize| Selection::cursor(TextPosition { text, at });
     assert_eq!(doc.selection(), None);
     doc.set_selection(Some(at(1)));
     doc.transact(|tx| {
-        let head = tx.selection().unwrap().head;
+        let head = tx.selection().unwrap().head.at;
         tx.splice_text(NodeId::ROOT_NODE, "text", head, 0, "ä", Inherit::Before)
     })
     .unwrap();

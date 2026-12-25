@@ -9,7 +9,7 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
 use binc::replica::{Replica, Unconfirmed};
-use binc::text::{Inherit, Selection, Text};
+use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -1050,10 +1050,8 @@ fn encoding() {
         name: "ann".to_string(),
         nodes: vec![],
         selection: Some(Selection {
-            node: ROOT,
-            attribute: 3,
-            anchor: 4,
-            head: 9,
+            anchor: at(3, 4),
+            head: at(3, 9),
         }),
     };
     let present = ClientMessage::Present {
@@ -1061,17 +1059,23 @@ fn encoding() {
         presence: presence.clone(),
         revision: 7,
     };
-    assert_eq!(hex(&present.encode(4)), "07040103616e6e00010003040907");
+    assert_eq!(hex(&present.encode(4)), "07040103616e6e000100040400040907");
     let person = ServerMessage::Person {
         channel: 1,
         person: 2,
         presence: Some(presence),
     };
-    assert_eq!(hex(&person.encode(0)), "480001020103616e6e000100030409");
+    assert_eq!(hex(&person.encode(0)), "480001020103616e6e0001000404000409");
     let (_, decoded) = ClientMessage::decode(&present.encode(4)).unwrap();
     assert_eq!(decoded, Some(present));
     let (_, decoded) = ServerMessage::decode(&person.encode(0)).unwrap();
     assert_eq!(decoded, Some(person));
+}
+
+/// A place in an attribute of the root
+fn at(attribute: usize, at: usize) -> TextPosition {
+    let text = TextId::attribute(ROOT, attribute);
+    TextPosition { text, at }
 }
 
 #[test]
@@ -1083,10 +1087,8 @@ fn messages_can_be_read_again() {
         nodes: vec![ROOT, NodeId::new(300)],
         // The last part, so that only what comes after it is ignored
         selection: Some(Selection {
-            node: ROOT,
-            attribute: 300,
-            anchor: 0,
-            head: 1,
+            anchor: at(300, 0),
+            head: at(300, 1),
         }),
     };
     let client = [
@@ -1310,12 +1312,7 @@ fn cursors_in_a_text() {
     setup.deliver_all();
     let nodes = setup.clients[0].0.replica(documents[0]).unwrap().nodes();
     let attribute = nodes.attribute_names.get_index("text").unwrap();
-    let at = |head: usize| Selection {
-        node: ROOT,
-        attribute,
-        anchor: head,
-        head,
-    };
+    let cursor = |place: usize| Selection::cursor(at(attribute, place));
     for (i, head) in [(0, 3), (1, 7)] {
         let presence = Presence {
             name: format!("person {i}"),
@@ -1324,19 +1321,19 @@ fn cursors_in_a_text() {
         setup.clients[i].0.set_presence(documents[i], presence);
         setup.clients[i]
             .0
-            .set_selection(documents[i], Some(at(head)));
+            .set_selection(documents[i], Some(cursor(head)));
     }
     setup.deliver_all();
     let seen = |setup: &Setup, i: usize| {
         let people = setup.clients[i].0.people(documents[i]).unwrap();
         let person = people.values().next().unwrap();
-        person.selection.unwrap().head
+        person.selection.unwrap().head.at
     };
     assert_eq!((seen(&setup, 0), seen(&setup, 1)), (7, 3));
 
     let kind = |message: &[u8]| message[0];
     let type_at = |tx: &mut Transaction, letter: &str| {
-        let head = tx.selection().unwrap().head;
+        let head = tx.selection().unwrap().head.at;
         tx.splice_text(ROOT, "text", head, 0, letter, Inherit::Before)
     };
     // What isn't confirmed moves the others here as well
@@ -1355,13 +1352,15 @@ fn cursors_in_a_text() {
     assert_eq!(kind(&messages[0]), 5);
 
     // Both at the same time, at the same place
-    setup.clients[1].0.set_selection(documents[1], Some(at(4)));
+    setup.clients[1]
+        .0
+        .set_selection(documents[1], Some(cursor(4)));
     setup.edit(0, documents[0], |tx| type_at(tx, "a"));
     setup.edit(1, documents[1], |tx| type_at(tx, "b"));
     setup.deliver_all();
     let text = |setup: &Setup, i: usize| {
         let nodes = setup.clients[i].0.replica(documents[i]).unwrap().nodes();
-        at(0).text(nodes).unwrap().to_string()
+        at(attribute, 0).text.string_in(nodes).unwrap()
     };
     assert_eq!(text(&setup, 0), text(&setup, 1));
     for i in 0..2 {
@@ -1422,10 +1421,8 @@ fn damaged_messages() {
         name: "ann".to_string(),
         nodes: vec![ROOT, NodeId::new(300)],
         selection: Some(Selection {
-            node: ROOT,
-            attribute: 1,
-            anchor: 2,
-            head: 300,
+            anchor: at(1, 2),
+            head: at(1, 300),
         }),
     };
     let client = ClientMessage::Present {

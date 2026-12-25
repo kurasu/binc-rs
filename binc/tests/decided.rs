@@ -12,6 +12,7 @@ use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::source::{Reference, Source};
+use binc::text::{Formats, Inherit, Text, TextId};
 use binc::time::Time;
 
 /// Ids that are read from old files, but are not part of the format
@@ -20,6 +21,13 @@ const ONLY_READ: [u64; 1] = [69];
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
     let name = || "a".to_string();
+    let words = TextId::attribute(node, 2);
+    let mut text = Text::new();
+    let mut strong = Formats::default();
+    strong.set(3, Some(true.into()));
+    text.push("We ", Formats::default());
+    text.push("go", strong);
+    text.push(" home\n", Formats::default());
     let set = |value: AttributeValue| Operation::SetAttribute {
         node,
         attribute: 2,
@@ -216,6 +224,67 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             set(Time::day(2027, 3, 20).unwrap().into()),
             "aa 0c 01 02 03 00 00 00 00 00 00 51 a1 00",
         ),
+        // The examples in SP19
+        (
+            87,
+            set(text.into()),
+            "a8 16 01 02 0b 57 65 20 67 6f 20 68 6f 6d 65 0a 02 03 00 02 01 03 08 01",
+        ),
+        (
+            88,
+            Operation::SpliceText {
+                text: words,
+                start: 5,
+                remove: 0,
+                insert: "es".to_string(),
+                inherit: Inherit::Before,
+            },
+            "a7 08 01 03 01 05 00 02 65 73",
+        ),
+        (
+            88,
+            Operation::SpliceText {
+                text: TextId::name(node),
+                start: 0,
+                remove: 1,
+                insert: "L".to_string(),
+                inherit: Inherit::None,
+            },
+            "a7 07 01 00 00 00 01 01 4c",
+        ),
+        (
+            89,
+            Operation::FormatText {
+                text: words,
+                start: 3,
+                length: 4,
+                format: 3,
+                value: None,
+            },
+            "a6 06 01 03 03 04 03 00",
+        ),
+        (
+            89,
+            Operation::FormatText {
+                text: words,
+                start: 0,
+                length: 2,
+                format: 3,
+                value: Some(true.into()),
+            },
+            "a6 07 01 03 00 02 03 08 01",
+        ),
+        (
+            90,
+            Operation::MoveText {
+                from: words,
+                start: 6,
+                length: 5,
+                to: TextId::attribute(NodeId::new(7), 2),
+                at: 0,
+            },
+            "a5 07 01 03 06 05 07 03 00",
+        ),
         // The examples in SP17
         (
             33,
@@ -300,14 +369,10 @@ fn decided_operations_keep_their_bytes() {
 fn every_operation_is_decided_or_only_read() {
     let mut expected: Vec<u64> = decided().iter().map(|(id, ..)| *id).collect();
     expected.extend(ONLY_READ);
-    expected.extend(PROPOSED);
     expected.sort();
     expected.dedup();
     assert_eq!(Operation::known_ids().collect::<Vec<_>>(), expected);
 }
-
-/// Texts (SP19), with ids that are only for trying things out
-const PROPOSED: [u64; 3] = [192, 193, 194];
 
 /// A node with an unsigned 24-bit integer, as binc-rs wrote it before
 const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ba 06 01 01 03 00 00 07";

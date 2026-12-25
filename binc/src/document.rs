@@ -6,7 +6,7 @@ use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
 use crate::reverse::{Difference, Step, forget_positions, merge, shift_steps};
-use crate::shift::{Shift, after_own, inverse_shifts};
+use crate::shift::{Shift, Shifts, after_own, inverse_shifts};
 use crate::text::Selection;
 use crate::transaction::Transaction;
 use std::collections::BTreeMap;
@@ -403,9 +403,10 @@ impl Document {
                 moved.note(operation, index + 1);
             }
             let new = &self.journal.operations()[from..];
-            let shifts: Vec<_> = new.iter().filter_map(Shift::of).collect();
-            shift_steps(shared.undo.iter_mut().rev(), &shifts, &AliasMap::default());
-            shift_steps(shared.redo.iter_mut().rev(), &shifts, &AliasMap::default());
+            let shifts: Shifts = new.iter().filter_map(Shift::of).collect();
+            let aliases = AliasMap::default();
+            shift_steps(shared.undo.iter_mut().rev(), &mut shifts.clone(), &aliases);
+            shift_steps(shared.redo.iter_mut().rev(), &mut shifts.clone(), &aliases);
             let undo = shared.undo.iter_mut().flatten();
             let steps = undo.chain(&mut shared.redo).flatten();
             forget_positions(steps, &moved, |_, id| id);
@@ -582,10 +583,8 @@ impl Document {
         let end = self.journal.len();
         if range.start >= self.journal.fixed_end() {
             let operations = self.journal.part(range.start..end);
-            self.select_undone(inverse_shifts(
-                operations.operations(),
-                &AliasMap::default(),
-            ));
+            let shifts = inverse_shifts(operations.operations(), &AliasMap::default());
+            self.select_undone(shifts.iter().copied());
             self.remove_from(range.start);
             self.undone.push(Undone {
                 operations,
@@ -630,7 +629,8 @@ impl Document {
             // Nothing else has happened since, so it is enough to remove the edits that have undone it
             Some(revision) if revision >= self.journal.fixed_end() => {
                 let operations = &self.journal.operations()[revision..];
-                self.select_undone(inverse_shifts(operations, &AliasMap::default()));
+                let shifts = inverse_shifts(operations, &AliasMap::default());
+                self.select_undone(shifts.iter().copied());
                 self.remove_from(revision);
             }
             reversed_at => {

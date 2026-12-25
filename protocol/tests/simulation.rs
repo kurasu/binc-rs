@@ -17,7 +17,7 @@ use binc::node_store::{FIRST_ALIAS, Node, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::replica::Replica;
 use binc::source::Reference;
-use binc::text::{Inherit, Selection, Text};
+use binc::text::{Field, Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
 use binc_protocol::message::{
@@ -43,6 +43,8 @@ const END: u64 = 20_000;
 const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
 const ARRAY: &str = "rows";
 const TEXT: &str = "text";
+/// The type of the nodes below the root that are the paragraphs of a text
+const PARAGRAPH: &str = "paragraph";
 /// Much less than usual, so that there are many
 const CHECKPOINT_DISTANCE: usize = 500;
 /// When the simulation starts. 0 would mean that the time is unknown.
@@ -469,17 +471,33 @@ fn show_text(nodes: &NodeStore, text: &Text) -> String {
     out
 }
 
-fn root_text(nodes: &NodeStore) -> Option<&Text> {
-    let key = nodes.attribute_names.get_index(TEXT)?;
-    match nodes.root().get_attribute(key)? {
-        AttributeValue::Text(text) => Some(text),
-        _ => None,
-    }
+fn is_paragraph(nodes: &NodeStore, node: &Node) -> bool {
+    let paragraph = nodes.type_names.get_index(PARAGRAPH);
+    paragraph.is_some() && node.type_id == paragraph
 }
 
-/// The letters of the text in the root. Each is typed only once, so it tells who typed it.
+/// All paragraphs, in order
+fn paragraphs(nodes: &NodeStore) -> Vec<(NodeId, &Text)> {
+    let Some(key) = nodes.attribute_names.get_index(TEXT) else {
+        return vec![];
+    };
+    let children = nodes.root().children.iter().filter_map(|id| nodes.get(*id));
+    let paragraphs = children.filter(|node| is_paragraph(nodes, node));
+    let texts = paragraphs.filter_map(|node| match node.get_attribute(key)? {
+        AttributeValue::Text(text) => Some((node.id, text)),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The letters of all paragraphs. Each is typed only once, so it tells who typed it.
 fn letters(nodes: &NodeStore) -> Vec<char> {
-    root_text(nodes).map_or(vec![], |text| text.to_string().chars().collect())
+    let texts = paragraphs(nodes)
+        .into_iter()
+        .map(|(_, text)| text.to_string());
+    texts
+        .flat_map(|text| text.chars().collect::<Vec<_>>())
+        .collect()
 }
 
 fn letter(client: usize, count: u32) -> char {
@@ -493,10 +511,12 @@ fn typed_by(letter: char) -> usize {
 /// The letters that have the format of a client
 fn formatted(nodes: &NodeStore, client: usize) -> BTreeSet<char> {
     let key = nodes.attribute_names.get_index(&format!("format {client}"));
-    let Some((text, key)) = root_text(nodes).zip(key) else {
+    let Some(key) = key else {
         return BTreeSet::new();
     };
-    let chunks = text.chunks().filter(|(_, f)| f.get(key).is_some());
+    let paragraphs = paragraphs(nodes);
+    let chunks = paragraphs.iter().flat_map(|(_, text)| text.chunks());
+    let chunks = chunks.filter(|(_, f)| f.get(key).is_some());
     chunks.flat_map(|(part, _)| part.chars()).collect()
 }
 
@@ -547,6 +567,99 @@ impl TextChange {
     }
 }
 
+/// Type in a paragraph, split it, or join it with others, as an editor does
+fn edit_paragraphs(
+    tx: &mut Transaction,
+    random: &mut Random,
+    client: usize,
+    other: NodeId,
+) -> Result<(), Error> {
+    let all: Vec<_> = paragraphs(tx.nodes())
+        .into_iter()
+        .map(|(id, text)| (id, text.to_string()))
+        .collect();
+    if all.is_empty() {
+        // Nothing has been received yet
+        return Ok(());
+    }
+    // Mostly where this client has typed last
+    let is_last = |c: char| typed_by(c) == client && random.1 == c as u32 & 0x7fff;
+    let last = all.iter().position(|(_, text)| text.chars().any(is_last));
+    let index = match last {
+        Some(index) if random.chance(70) => index,
+        _ => random.below(all.len()),
+    };
+    let (id, text) = &all[index];
+    match random.below(16) {
+        // Enter
+        0..=2 => {
+            let positions: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+            let start = positions.get(random.below(positions.len() + 1));
+            let start = start.copied().unwrap_or(text.len());
+            let siblings = &tx.nodes().root().children;
+            let place = siblings.iter().position(|c| c == id).unwrap() + 1;
+            let new = tx.insert_node(PARAGRAPH, ROOT, place)?;
+            tx.move_text(*id, TEXT, start, text.len() - start, new, 0)?;
+            match random.chance(30) {
+                true => {
+                    random.1 += 1;
+                    let letter = letter(client, random.1).to_string();
+                    tx.splice_text(new, TEXT, 0, 0, &letter, Inherit::None)
+                }
+                false => Ok(()),
+            }
+        }
+        // Backspace at the start, or the removal of something that is in several of them. Everything goes into the first one
+        // before it is removed there, so that what others type in between survives.
+        3..=5 if index > 0 => {
+            let count = if random.chance(60) {
+                1
+            } else {
+                1 + random.below(index)
+            };
+            let (first, before) = &all[index - count];
+            let mut length = before.len();
+            for (id, text) in &all[index - count + 1..=index] {
+                tx.move_text(*id, TEXT, 0, text.len(), *first, length)?;
+                tx.remove_node(*id)?;
+                length += text.len();
+            }
+            if random.chance(40) {
+                let last_length = text.chars().next().map_or(0, char::len_utf8);
+                let start = before.char_indices().next_back().map_or(0, |(i, _)| i);
+                let end = length - text.len() + last_length;
+                tx.splice_text(*first, TEXT, start, end - start, "", Inherit::None)?;
+            }
+            Ok(())
+        }
+        6 => {
+            let name = tx
+                .nodes()
+                .get(*id)
+                .unwrap()
+                .name
+                .clone()
+                .unwrap_or_default();
+            let start = random.below(name.len() + 1);
+            let remove = random.below(name.len() - start + 1).min(2);
+            tx.splice_name(*id, start, remove, random.pick(&["n", "", "mm"]))
+        }
+        7 if index > 0 => {
+            // The names go other ways
+            let name = tx
+                .nodes()
+                .get(*id)
+                .unwrap()
+                .name
+                .clone()
+                .unwrap_or_default();
+            let start = random.below(name.len() + 1);
+            tx.move_name(*id, start, name.len() - start, all[index - 1].0, 0)
+        }
+        _ => edit_text(tx, random, client, *id, other),
+    }
+}
+
 fn edit_text(
     tx: &mut Transaction,
     random: &mut Random,
@@ -557,13 +670,10 @@ fn edit_text(
     let key = tx.nodes().attribute_names.get_index(TEXT);
     let value = key.and_then(|k| tx.nodes().get(node)?.get_attribute(k));
     let Some(AttributeValue::Text(text)) = value.cloned() else {
-        // The one in the root is always there, once it has been received
-        return match node == ROOT {
-            true => Ok(()),
-            false => tx.set_attribute(node, TEXT, Text::from("a new text")),
-        };
+        return tx.set_attribute(node, TEXT, Text::from("a new text"));
     };
-    if node != ROOT && random.chance(20) {
+    let is_paragraph = is_paragraph(tx.nodes(), tx.nodes().get(node).unwrap());
+    if !is_paragraph && random.chance(20) {
         return match random.chance(50) {
             true => tx.remove_attribute(node, TEXT),
             false => tx.set_attribute(node, TEXT, Text::from("another text")),
@@ -808,17 +918,19 @@ fn edit_comment(
 }
 
 fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), Error> {
-    let nodes: Vec<NodeId> = tx.nodes().nodes().map(|n| n.id).collect();
+    // Paragraphs keep their order, and are only changed as an editor does it
+    let nodes = tx.nodes().nodes();
+    let nodes = nodes.filter(|n| !is_paragraph(tx.nodes(), n));
+    let nodes: Vec<NodeId> = nodes.map(|n| n.id).collect();
     let node = random.pick(&nodes);
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
     match random.below(42) {
-        32.. => {
-            // Mostly in the same one
-            let node = if random.chance(80) { ROOT } else { node };
-            edit_text(tx, random, client, node, other)
-        }
+        32.. => match random.chance(85) {
+            true => edit_paragraphs(tx, random, client, other),
+            false => edit_text(tx, random, client, node, other),
+        },
         28..=31 => edit_reference(tx, random, client, node, other),
         24..=27 => {
             // Mostly on the same one, so that several people answer
@@ -893,15 +1005,20 @@ fn start_server(disk: Disk, max_size: usize, has_login: bool, keep: Option<u64>)
 
 /// The letter in front of the cursor, if there is one, and all of them
 fn cursor(replica: &Replica) -> (Option<char>, Vec<char>) {
-    let letters = letters(replica.nodes());
-    let selection = replica.selection().filter(|s| s.node == ROOT);
-    let before = selection.map(|selection| {
-        let mut end = 0;
-        let mut before = letters.iter().take_while(|c| {
-            end += c.len_utf8();
-            end <= selection.head
-        });
-        before.by_ref().last().copied()
+    let nodes = replica.nodes();
+    let letters = letters(nodes);
+    let before = replica.selection().map(|selection| {
+        let TextPosition { text, at } = selection.head;
+        // What somebody inserts at the start of a selection goes in front of it
+        if text.field == Field::Name || selection.anchor != selection.head {
+            return None;
+        }
+        let paragraphs = paragraphs(nodes);
+        let found = paragraphs
+            .iter()
+            .find(|(id, _)| *id == nodes.resolve(text.node));
+        let text = found?.1.to_string();
+        text[..at.min(text.len())].chars().next_back()
     });
     (before.flatten(), letters)
 }
@@ -935,7 +1052,8 @@ fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
             // It can be in the other document
             assert!(
                 is_there == is_expected || !is_stored,
-                "{peer} typed {letter:?}, {is_there}"
+                "{peer} typed {}, {is_there}",
+                *letter as u32 & 0x7fff
             );
         }
         let format = formatted(nodes, *peer);
@@ -958,9 +1076,11 @@ fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
     for (a, b) in accepted.iter().flat_map(|(_, _, c)| &c.order) {
         if !unsure.contains(a)
             && !unsure.contains(b)
-            && let (Some(a), Some(b)) = (places.get(a), places.get(b))
+            && let (Some(first), Some(second)) = (places.get(a), places.get(b))
         {
-            assert!(a < b, "the order has changed");
+            let show = |c: char| format!("{}.{}", typed_by(c), c as u32 & 0x7fff);
+            let (a, b) = (show(*a), show(*b));
+            assert!(first < second, "the order of {a} and {b} has changed");
         }
     }
 }
@@ -992,7 +1112,10 @@ impl Simulation {
         for path in paths {
             let path = path.to_string();
             let mut document = Document::default();
-            let text = |tx: &mut Transaction| tx.set_attribute(ROOT, TEXT, Text::new());
+            let text = |tx: &mut Transaction| {
+                let first = tx.add_node(PARAGRAPH, ROOT)?;
+                tx.set_attribute(first, TEXT, Text::new())
+            };
             document.transact(text).unwrap();
             ids.push(document.get_or_assign_id().unwrap());
             let mut operations = vec![];
@@ -1700,16 +1823,24 @@ impl Simulation {
         }
         if random.chance(20) {
             let nodes = client.replica(document).unwrap().nodes();
-            let letters = letters(nodes);
-            let count = random.below(letters.len() + 1);
-            let head = letters[..count].iter().map(|c| c.len_utf8()).sum();
             let attribute = nodes.attribute_names.get_index(TEXT);
-            let selection = attribute.map(|attribute| Selection {
-                node: ROOT,
-                attribute,
-                anchor: head,
-                head,
-            });
+            let paragraphs = paragraphs(nodes);
+            let mut place = || {
+                let (id, text) = paragraphs.get(random.below(paragraphs.len().max(1)))?;
+                let letters: Vec<_> = text.to_string().chars().collect();
+                let count = random.below(letters.len() + 1);
+                Some(TextPosition {
+                    text: TextId::attribute(*id, attribute?),
+                    at: letters[..count].iter().map(|c| c.len_utf8()).sum(),
+                })
+            };
+            let (anchor, head) = (place(), place());
+            let selection = match random.chance(50) {
+                true => head.map(Selection::cursor),
+                false => anchor
+                    .zip(head)
+                    .map(|(anchor, head)| Selection { anchor, head }),
+            };
             client.set_selection(document, selection);
         }
         let before = client.replica(document).unwrap().snapshot();
@@ -1813,8 +1944,13 @@ impl Simulation {
                 }
             }
             let sorted = |mut people: Vec<Presence>| {
-                let key =
-                    |p: &Presence| (p.name.clone(), p.nodes.clone(), p.selection.map(|s| s.head));
+                let key = |p: &Presence| {
+                    (
+                        p.name.clone(),
+                        p.nodes.clone(),
+                        p.selection.map(|s| format!("{s:?}")),
+                    )
+                };
                 people.sort_by_key(key);
                 people
             };

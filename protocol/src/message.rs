@@ -4,7 +4,7 @@ use binc::journal::Hash;
 use binc::node_id::NodeId;
 use binc::place::Place;
 use binc::readwrite::{ReadExt, WriteExt};
-use binc::text::Selection;
+use binc::text::{Field, Selection, TextId, TextPosition};
 use std::fmt::{Display, Formatter};
 use std::io;
 use uuid::Uuid;
@@ -243,10 +243,12 @@ impl Presence {
             return Ok(());
         };
         w.write_bool(true)?;
-        w.write_varint(selection.node.index() as u64)?;
-        w.write_varint(selection.attribute as u64)?;
-        w.write_varint(selection.anchor as u64)?;
-        w.write_varint(selection.head as u64)
+        for TextPosition { text, at } in [selection.anchor, selection.head] {
+            w.write_varint(text.node.index() as u64)?;
+            w.write_varint(text.field.number())?;
+            w.write_varint(at as u64)?;
+        }
+        Ok(())
     }
 
     fn read(r: &mut &[u8]) -> io::Result<Presence> {
@@ -259,16 +261,18 @@ impl Presence {
             selection: None,
         };
         if !r.is_empty() && r.read_bool()? {
-            let mut number = || Ok::<_, io::Error>(usize::try_from(r.read_varint()?));
-            let selection = (number()?, number()?, number()?, number()?);
-            if let (Ok(node), Ok(attribute), Ok(anchor), Ok(head)) = selection {
-                presence.selection = Some(Selection {
-                    node: NodeId::new(node),
-                    attribute,
-                    anchor,
-                    head,
-                });
-            }
+            let mut position = || {
+                let (node, field, at) = (r.read_varint()?, r.read_varint()?, r.read_varint()?);
+                let number = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+                let text = TextId {
+                    node: NodeId::new(number(node)),
+                    field: Field::from_number(field),
+                };
+                let at = number(at);
+                Ok::<_, io::Error>(TextPosition { text, at })
+            };
+            let (anchor, head) = (position()?, position()?);
+            presence.selection = Some(Selection { anchor, head });
         }
         Ok(presence)
     }

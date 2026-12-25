@@ -57,6 +57,8 @@ pub enum InvalidOperation {
     /// The attribute is not an array (SP10)
     NotAnArray,
     NotAText,
+    /// A range of a text is moved to the same text
+    SameText,
     /// A position in a text that is not between two characters, or after the end (SP19)
     TextPosition {
         start: usize,
@@ -105,6 +107,7 @@ impl Display for InvalidOperation {
             OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),
             NotAText => write!(f, "the attribute is not a text"),
+            SameText => write!(f, "a part of a text can't be moved within it"),
             TextPosition { start, length } => {
                 write!(
                     f,

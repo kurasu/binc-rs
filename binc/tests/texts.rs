@@ -9,9 +9,8 @@ use binc::moved::Moved;
 use binc::node_id::NodeId;
 use binc::node_store::NodeStore;
 use binc::replica::{Replica, Unconfirmed};
-use binc::text::{Inherit, Selection, Text};
+use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
-use std::iter::empty;
 use uuid::Uuid;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
@@ -56,7 +55,7 @@ impl Server {
         for draft in client.drafts() {
             let sent = Journal::parse_operations(&draft.encode())?;
             let (all, origin) = (0..sent.len(), Origin::default());
-            let places = &mut empty();
+            let places = &mut draft.places.iter().copied();
             self.0
                 .accept(&sent, all, origin, &mut aliases, places, &mut moved)?;
         }
@@ -91,12 +90,10 @@ fn splice(
 
 fn cursor(client: &Replica, head: usize) -> Selection {
     let attribute = client.nodes().attribute_names.get_index("text").unwrap();
-    Selection {
-        node: ROOT,
-        attribute,
-        anchor: head,
-        head,
-    }
+    Selection::cursor(TextPosition {
+        text: TextId::attribute(ROOT, attribute),
+        at: head,
+    })
 }
 
 #[test]
@@ -187,13 +184,13 @@ fn the_cursor_stays_behind_its_letter() {
     server.accept(&b).unwrap();
     server.update(&mut a);
     assert_eq!(show(&a), ">> ein Xtwo");
-    assert_eq!(a.selection().unwrap().head, 7);
+    assert_eq!(a.selection().unwrap().head.at, 7);
 
     // What is typed here is in front of the cursor
     a.transact(splice(7, 0, "ab")).unwrap();
-    assert_eq!(a.selection().unwrap().head, 9);
+    assert_eq!(a.selection().unwrap().head.at, 9);
     // The others don't know that yet
-    assert_eq!(a.confirmed_selection().unwrap().head, 7);
+    assert_eq!(a.confirmed_selection().unwrap().head.at, 7);
 }
 
 #[test]
@@ -297,22 +294,22 @@ fn typing_in_a_file() {
 fn the_selection_of_a_document() {
     let mut document = Server::new("one two").0;
     let attribute = document.nodes.attribute_names.get_index("text").unwrap();
+    let text_id = TextId::attribute(ROOT, attribute);
+    let position = |at: usize| TextPosition { text: text_id, at };
     let at = |anchor: usize, head: usize| Selection {
-        node: ROOT,
-        attribute,
-        anchor,
-        head,
+        anchor: position(anchor),
+        head: position(head),
     };
     let place = |document: &Document| {
         let selection = document.selection().unwrap();
-        (selection.anchor, selection.head)
+        (selection.anchor.at, selection.head.at)
     };
     document.set_selection(Some(at(3, 3)));
     // Typing finds the cursor in the transaction, and leaves it behind the letter
     for letter in ["x", "y"] {
         document
             .transact(|tx| {
-                let head = tx.selection().unwrap().head;
+                let head = tx.selection().unwrap().head.at;
                 tx.splice_text(ROOT, "text", head, 0, letter, Inherit::Before)
             })
             .unwrap();
@@ -337,4 +334,221 @@ fn the_selection_of_a_document() {
     document.set_selection(Some(at(0, 9)));
     document.transact(splice(0, 9, "")).unwrap();
     assert_eq!(place(&document), (0, 0));
+}
+
+/// The texts of all paragraphs, which are nodes below the root
+fn paragraphs(nodes: &NodeStore) -> Vec<String> {
+    let id = nodes.attribute_names.get_index("text").unwrap();
+    let text = |node: &NodeId| TextId::attribute(*node, id).string_in(nodes);
+    nodes.root().children.iter().filter_map(text).collect()
+}
+
+fn paragraph(client: &Replica, index: usize) -> NodeId {
+    client.nodes().root().children[index]
+}
+
+/// The enter key in a paragraph
+fn split(client: &mut Replica, index: usize, at: usize) {
+    let old = paragraph(client, index);
+    let length = paragraphs(client.nodes())[index].len();
+    client
+        .transact(|tx| {
+            let new = tx.insert_node("paragraph", ROOT, index + 1)?;
+            tx.move_text(old, "text", at, length - at, new, 0)
+        })
+        .unwrap();
+}
+
+/// Backspace at the start of a paragraph
+fn join(client: &mut Replica, index: usize) {
+    let (first, second) = (paragraph(client, index - 1), paragraph(client, index));
+    let texts = paragraphs(client.nodes());
+    client
+        .transact(|tx| {
+            let (from, to) = (&texts[index], &texts[index - 1]);
+            tx.move_text(second, "text", 0, from.len(), first, to.len())?;
+            tx.remove_node(second)
+        })
+        .unwrap();
+}
+
+fn type_in(client: &mut Replica, index: usize, at: usize, letters: &str) {
+    let node = paragraph(client, index);
+    let splice =
+        |tx: &mut Transaction| tx.splice_text(node, "text", at, 0, letters, Inherit::Before);
+    client.transact(splice).unwrap();
+}
+
+/// A server with some paragraphs, and two clients
+fn with_paragraphs(texts: &[&str]) -> (Server, Replica, Replica) {
+    let mut server = Server::new("");
+    for text in texts {
+        server.change(|tx| {
+            let node = tx.add_node("paragraph", ROOT)?;
+            tx.set_attribute(node, "text", Text::from(*text))
+        });
+    }
+    let clients = (server.client(1), server.client(2));
+    (server, clients.0, clients.1)
+}
+
+/// Everything of the first one arrives before that of the second one
+fn exchange(server: &mut Server, first: &mut Replica, second: &mut Replica) -> Vec<String> {
+    for client in [&mut *first, &mut *second] {
+        server.accept(client).unwrap();
+    }
+    server.update(first);
+    let expected = {
+        // What the second one shows doesn't change when the server confirms it
+        server.update(second);
+        paragraphs(second.nodes())
+    };
+    assert_eq!(paragraphs(first.nodes()), expected);
+    assert_eq!(paragraphs(&server.0.nodes)[1..], expected[1..]);
+    expected
+}
+
+#[test]
+fn enter_while_somebody_types() {
+    for order in [false, true] {
+        let (mut server, mut a, mut b) = with_paragraphs(&["one two", "end"]);
+        split(&mut a, 0, 4);
+        type_in(&mut b, 0, 7, " three");
+        type_in(&mut b, 0, 3, "!");
+        let (first, second) = if order {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        let result = exchange(&mut server, first, second);
+        assert_eq!(result, ["one! ", "two three", "end"]);
+    }
+}
+
+#[test]
+fn backspace_while_somebody_types() {
+    for order in [false, true] {
+        let (mut server, mut a, mut b) = with_paragraphs(&["one", "two"]);
+        join(&mut a, 1);
+        type_in(&mut b, 1, 3, "3");
+        type_in(&mut b, 1, 0, "2");
+        type_in(&mut b, 0, 3, "1");
+        let (first, second) = if order {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        assert_eq!(exchange(&mut server, first, second), ["one12two3"]);
+    }
+}
+
+/// Both press enter in the same paragraph. The parts are in the right order, whoever is first.
+#[test]
+fn two_splits() {
+    for (one, other, expected) in [
+        (2, 4, ["ab", "cd", "ef"]),
+        (4, 2, ["ab", "cd", "ef"]),
+        (3, 3, ["abc", "", "def"]),
+        (6, 2, ["ab", "cdef", ""]),
+        (0, 2, ["", "ab", "cdef"]),
+    ] {
+        let (mut server, mut a, mut b) = with_paragraphs(&["abcdef"]);
+        split(&mut a, 0, one);
+        split(&mut b, 0, other);
+        assert_eq!(
+            exchange(&mut server, &mut a, &mut b),
+            expected,
+            "{one} {other}"
+        );
+    }
+}
+
+/// One splits a paragraph that the other one joins with the one before
+#[test]
+fn a_split_and_a_join() {
+    for order in [false, true] {
+        let (mut server, mut a, mut b) = with_paragraphs(&["ab", "cdef", "g"]);
+        split(&mut a, 1, 2);
+        join(&mut b, 1);
+        let (first, second) = if order {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        assert_eq!(exchange(&mut server, first, second), ["abcd", "ef", "g"]);
+    }
+}
+
+#[test]
+fn undo_of_a_split_and_a_join() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd", "ef"]);
+    split(&mut a, 0, 2);
+    exchange(&mut server, &mut a, &mut b);
+    type_in(&mut b, 1, 2, "x");
+    exchange(&mut server, &mut b, &mut a);
+    assert_eq!(paragraphs(a.nodes()), ["ab", "cdx", "ef"]);
+    // What somebody has typed there stays
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcdx", "ef"]);
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cdx", "ef"]);
+
+    join(&mut b, 2);
+    exchange(&mut server, &mut b, &mut a);
+    split(&mut a, 1, 1);
+    type_in(&mut a, 2, 0, "y");
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "c", "ydxef"]);
+    // The paragraph comes back behind the one with its text now
+    b.undo();
+    assert_eq!(
+        exchange(&mut server, &mut b, &mut a),
+        ["ab", "c", "ydx", "ef"]
+    );
+}
+
+/// Nothing disappears because somebody removes a paragraph that has got the text of another one in the meantime
+#[test]
+fn removing_a_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["ab", "", "cd"]);
+    join(&mut a, 2);
+    let empty = paragraph(&b, 1);
+    b.transact(|tx| tx.remove_node(empty)).unwrap();
+    server.accept(&a).unwrap();
+    assert!(server.accept(&b).is_err());
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["ab", "cd"]);
+}
+
+/// The names of nodes can be edited in the same way
+#[test]
+fn names() {
+    let (mut server, mut a, mut b) = with_paragraphs(&[""]);
+    let node = paragraph(&a, 0);
+    server.change(|tx| tx.set_name(node, "Buy milk"));
+    server.update(&mut a);
+    server.update(&mut b);
+    a.transact(|tx| tx.splice_name(node, 4, 0, "oat ")).unwrap();
+    b.transact(|tx| tx.splice_name(node, 8, 0, " and bread"))
+        .unwrap();
+    server.accept(&a).unwrap();
+    server.accept(&b).unwrap();
+    server.update(&mut a);
+    server.update(&mut b);
+    let name = |client: &Replica| client.nodes().get(node).unwrap().name.clone();
+    assert_eq!(name(&a).unwrap(), "Buy oat milk and bread");
+    assert_eq!(name(&b), name(&a));
+    // An empty name is the same as none
+    let mut document = Document::default();
+    document
+        .transact(|tx| tx.splice_name(ROOT, 0, 0, "ab"))
+        .unwrap();
+    document
+        .transact(|tx| tx.splice_name(ROOT, 0, 2, ""))
+        .unwrap();
+    assert_eq!(document.nodes.root().name, None);
+    assert!(
+        document
+            .transact(|tx| tx.splice_name(ROOT, 1, 0, "a"))
+            .is_err()
+    );
 }

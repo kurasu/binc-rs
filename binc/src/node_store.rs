@@ -189,11 +189,16 @@ impl NodeStore {
             | Operation::SetArray { node, .. }
             | Operation::UpdateArray { node, .. }
             | Operation::SpliceArray { node, .. }
-            | Operation::SpliceText { node, .. }
-            | Operation::FormatText { node, .. }
             | Operation::RemoveAttribute { node, .. }
             | Operation::SetTag { node, .. }
             | Operation::RemoveTag { node, .. } => keep(*node),
+            Operation::SpliceText { text, .. } | Operation::FormatText { text, .. } => {
+                keep(text.node);
+            }
+            Operation::MoveText { from, to, .. } => {
+                keep(from.node);
+                keep(to.node);
+            }
             Operation::AddComment { id, .. }
             | Operation::SetCommentText { id, .. }
             | Operation::ResolveComment { id, .. }

@@ -7,7 +7,7 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::source::Reference;
-use binc::text::{Inherit, Selection, Text};
+use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
 use binc_repo::{
     Details, DocHandle, DocumentUrl, Entry, Error, Event, Kind, Location, Notice, Repo,
@@ -254,29 +254,20 @@ fn typing_together() {
         let view = doc.view();
         let nodes = view.nodes();
         let attribute = nodes.attribute_names.get_index("text")?;
-        let all = Selection {
-            node: ROOT,
-            attribute,
-            anchor: 0,
-            head: 0,
-        };
-        Some((all, all.text(nodes)?.to_string()))
+        let text = TextId::attribute(ROOT, attribute);
+        Some((text, text.string_in(nodes)?))
     };
     first.wait(LIMIT).unwrap();
     wait_until("the text", || find(&second).is_some());
     for (doc, name, head) in [(&first, "ann", 3), (&second, "bob", 7)] {
         doc.set_presence(name, &[]);
-        let (start, _) = find(doc).unwrap();
-        doc.set_selection(Some(Selection {
-            anchor: head,
-            head,
-            ..start
-        }));
+        let (text, _) = find(doc).unwrap();
+        doc.set_selection(Some(Selection::cursor(TextPosition { text, at: head })));
     }
     let type_word = |doc: &DocHandle, word: &str| {
         for letter in word.split_inclusive(|_: char| true) {
             doc.transact(|tx| {
-                let head = tx.selection().unwrap().head;
+                let head = tx.selection().unwrap().head.at;
                 tx.splice_text(ROOT, "text", head, 0, letter, Inherit::Before)
             })
             .unwrap();
@@ -295,11 +286,11 @@ fn typing_together() {
             (shown.selection, shown.people),
             (doc.selection(), doc.people())
         );
-        assert_eq!(doc.selection().unwrap().head, own);
+        assert_eq!(doc.selection().unwrap().head.at, own);
         wait_until("the cursor of the other one", || {
             let people = doc.people();
             let selection = people.first().and_then(|p| p.selection);
-            selection.is_some_and(|s| s.head == other)
+            selection.is_some_and(|s| s.head.at == other)
         });
     }
 
@@ -311,7 +302,7 @@ fn typing_together() {
     let expected = "one and a half! two or three?";
     for (doc, own) in [(&first, 15), (&second, 29)] {
         wait_until("both have the same", || find(doc).unwrap().1 == expected);
-        assert_eq!(doc.selection().unwrap().head, own);
+        assert_eq!(doc.selection().unwrap().head.at, own);
     }
 }
 

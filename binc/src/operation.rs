@@ -9,7 +9,7 @@ use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use crate::source::{Reference, Source};
-use crate::text::{Formats, Inherit, Text, can_be_format};
+use crate::text::{Field, Formats, Inherit, Text, TextId, can_be_format};
 use crate::time::{Time, TimeKind};
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
@@ -70,6 +70,12 @@ impl OperationIds {
     // SP17
     pub const SET_REFERENCE: u64 = 86;
 
+    // SP19
+    pub const SET_TEXT: u64 = 87;
+    pub const SPLICE_TEXT: u64 = 88;
+    pub const FORMAT_TEXT: u64 = 89;
+    pub const MOVE_TEXT: u64 = 90;
+
     pub const SET_BOOL_ARRAY: u64 = 0x60;
     pub const SET_STRING_ARRAY: u64 = 0x61;
     pub const SET_UUID_ARRAY: u64 = 0x62;
@@ -91,10 +97,6 @@ impl OperationIds {
     pub const TRANSACTION: u64 = 160;
     pub const CHECKPOINT: u64 = 161;
     pub const SNAPSHOT: u64 = 162;
-    // SP19, a proposal, so these are experimental
-    pub const SET_TEXT: u64 = 192;
-    pub const SPLICE_TEXT: u64 = 193;
-    pub const FORMAT_TEXT: u64 = 194;
 
     // SP14
     pub const ADD_COMMENT: u64 = 163;
@@ -278,10 +280,9 @@ pub enum Operation {
         splice: Splice,
     },
 
-    /// Remove characters of a text, and insert others there (SP19)
+    /// Remove characters of a text or a string, and insert others there (SP19)
     SpliceText {
-        node: NodeId,
-        attribute: usize,
+        text: TextId,
         /// In bytes of UTF-8, like all positions in texts
         start: usize,
         remove: usize,
@@ -292,13 +293,23 @@ pub enum Operation {
 
     /// Set a format of characters of a text, or remove it (SP19)
     FormatText {
-        node: NodeId,
-        attribute: usize,
+        text: TextId,
         start: usize,
         length: usize,
         /// The id of an attribute name
         format: usize,
         value: Option<AttributeValue>,
+    },
+
+    /// Move characters with their formats to another text (SP19), which is made if the node has none. What others type there
+    /// goes along, so this splits and joins paragraphs.
+    MoveText {
+        from: TextId,
+        start: usize,
+        length: usize,
+        to: TextId,
+        /// The position in the other text
+        at: usize,
     },
 
     /// Unknown change type. Since the size is known, the data can be read and written without knowing the type
@@ -566,16 +577,17 @@ fn write_text<T: Write>(w: &mut T, text: &Text) -> io::Result<()> {
     Ok(())
 }
 
-fn text_mut(
-    nodes: &mut NodeStore,
-    node: NodeId,
-    attribute: usize,
-) -> Result<&mut Text, InvalidOperation> {
-    nodes.check_id(attribute)?;
-    match nodes.node_mut(node)?.attributes.get_mut(attribute) {
-        Some(AttributeValue::Text(text)) => Ok(text),
-        _ => Err(InvalidOperation::NotAText),
-    }
+/// The node, and 0 for its name, or else the id of the attribute + 1
+fn read_text_id<R: Read>(r: &mut R) -> io::Result<TextId> {
+    Ok(TextId {
+        node: r.read_id()?,
+        field: Field::from_number(r.read_varint()?),
+    })
+}
+
+fn write_text_id<T: Write>(w: &mut T, text: &TextId) -> io::Result<()> {
+    w.write_id(&text.node)?;
+    w.write_varint(text.field.number())
 }
 
 impl Operation {
@@ -680,23 +692,21 @@ impl Operation {
                 array_mut(nodes, *node, *attribute)?.splice(*element, splice, limit)?
             }
             Operation::SpliceText {
-                node,
-                attribute,
+                text,
                 start,
                 remove,
                 insert,
                 inherit,
-            } => {
-                let limit = nodes.max_array_size;
-                let text = text_mut(nodes, *node, *attribute)?;
-                if text.len().saturating_add(insert.len()) > limit {
-                    return Err(InvalidOperation::TooLarge);
-                }
-                text.splice(*start, *remove, insert, *inherit)?;
-            }
+            } => nodes.splice_text(*text, *start, *remove, insert, *inherit)?,
+            Operation::MoveText {
+                from,
+                start,
+                length,
+                to,
+                at,
+            } => nodes.move_text(*from, *start, *length, *to, *at)?,
             Operation::FormatText {
-                node,
-                attribute,
+                text,
                 start,
                 length,
                 format,
@@ -706,7 +716,7 @@ impl Operation {
                 if let Some(value) = value {
                     nodes.check_format(value)?;
                 }
-                let text = text_mut(nodes, *node, *attribute)?;
+                let text = nodes.text_mut(*text)?;
                 text.format(*start, *length, *format, value.as_ref())?;
             }
             Operation::AddComment {
@@ -804,15 +814,18 @@ impl Operation {
                 f(IdKind::Attribute, false, attribute);
                 text.for_each_id(|kind, id| f(kind, false, id));
             }
+            Operation::SpliceText { text, .. } => text.for_each_id(|kind, id| f(kind, false, id)),
+            Operation::MoveText { from, to, .. } => {
+                from.for_each_id(|kind, id| f(kind, false, id));
+                to.for_each_id(|kind, id| f(kind, false, id));
+            }
             Operation::FormatText {
-                node,
-                attribute,
+                text,
                 format,
                 value,
                 ..
             } => {
-                f(IdKind::Node, false, &mut node.id);
-                f(IdKind::Attribute, false, attribute);
+                text.for_each_id(|kind, id| f(kind, false, id));
                 f(IdKind::Attribute, false, format);
                 if let Some(AttributeValue::Reference(reference)) = value {
                     reference.for_each_id(|kind, id| f(kind, false, id));
@@ -828,9 +841,6 @@ impl Operation {
                 node, attribute, ..
             }
             | Operation::SpliceArray {
-                node, attribute, ..
-            }
-            | Operation::SpliceText {
                 node, attribute, ..
             } => {
                 f(IdKind::Node, false, &mut node.id);
@@ -1200,12 +1210,10 @@ impl Operation {
                 Ok(Operation::RemoveTag { node, tag })
             }
             OperationIds::SPLICE_TEXT => {
-                let node = r.read_id()?;
-                let attribute = r.read_length()?;
+                let text = read_text_id(r)?;
                 let inherit = Inherit::from_number(r.read_varint()?);
                 Ok(Operation::SpliceText {
-                    node,
-                    attribute,
+                    text,
                     inherit: inherit
                         .ok_or_else(|| invalid_data("unknown way to inherit formats"))?,
                     start: r.read_length()?,
@@ -1213,9 +1221,15 @@ impl Operation {
                     insert: r.read_string()?,
                 })
             }
+            OperationIds::MOVE_TEXT => Ok(Operation::MoveText {
+                from: read_text_id(r)?,
+                start: r.read_length()?,
+                length: r.read_length()?,
+                to: read_text_id(r)?,
+                at: r.read_length()?,
+            }),
             OperationIds::FORMAT_TEXT => Ok(Operation::FormatText {
-                node: r.read_id()?,
-                attribute: r.read_length()?,
+                text: read_text_id(r)?,
                 start: r.read_length()?,
                 length: r.read_length()?,
                 format: r.read_length()?,
@@ -1367,31 +1381,40 @@ impl Operation {
                 w.write_length(*attribute)?;
                 write_value(w, value)
             }
+            Operation::MoveText {
+                from,
+                start,
+                length,
+                to,
+                at,
+            } => {
+                write_text_id(w, from)?;
+                w.write_length(*start)?;
+                w.write_length(*length)?;
+                write_text_id(w, to)?;
+                w.write_length(*at)
+            }
             Operation::SpliceText {
-                node,
-                attribute,
+                text,
                 start,
                 remove,
                 insert,
                 inherit,
             } => {
-                w.write_id(node)?;
-                w.write_length(*attribute)?;
+                write_text_id(w, text)?;
                 w.write_varint(inherit.number())?;
                 w.write_length(*start)?;
                 w.write_length(*remove)?;
                 w.write_string(insert)
             }
             Operation::FormatText {
-                node,
-                attribute,
+                text,
                 start,
                 length,
                 format,
                 value,
             } => {
-                w.write_id(node)?;
-                w.write_length(*attribute)?;
+                write_text_id(w, text)?;
                 w.write_length(*start)?;
                 w.write_length(*length)?;
                 w.write_length(*format)?;
@@ -1476,6 +1499,7 @@ impl Operation {
             Operation::SpliceArray { .. } => OperationIds::SPLICE_ARRAY,
             Operation::SpliceText { .. } => OperationIds::SPLICE_TEXT,
             Operation::FormatText { .. } => OperationIds::FORMAT_TEXT,
+            Operation::MoveText { .. } => OperationIds::MOVE_TEXT,
             Operation::AddComment { .. } => OperationIds::ADD_COMMENT,
             Operation::SetCommentText { .. } => OperationIds::SET_COMMENT_TEXT,
             Operation::ResolveComment { .. } => OperationIds::RESOLVE_COMMENT,
@@ -1489,16 +1513,14 @@ impl Operation {
     pub(crate) fn joined(&self, previous: &Operation) -> Option<Operation> {
         let (
             Operation::SpliceText {
-                node,
-                attribute,
+                text,
                 start,
                 remove,
                 insert,
                 inherit,
             },
             Operation::SpliceText {
-                node: node1,
-                attribute: attribute1,
+                text: text1,
                 start: start1,
                 remove: remove1,
                 insert: insert1,
@@ -1508,14 +1530,13 @@ impl Operation {
         else {
             return None;
         };
-        if (node, attribute) != (node1, attribute1) {
+        if text != text1 {
             return None;
         }
         let end1 = start1 + insert1.len();
         let splice = |start: usize, remove: usize, insert: &str| {
             Some(Operation::SpliceText {
-                node: *node,
-                attribute: *attribute,
+                text: *text,
                 start,
                 remove,
                 insert: insert.to_string(),
@@ -1727,29 +1748,31 @@ impl Display for Operation {
                 "SpliceArray({node}, {attribute}, axis {}, remove {} and insert {} at {})",
                 splice.axis, splice.remove, splice.insert, splice.start
             ),
+            Operation::MoveText {
+                from,
+                start,
+                length,
+                to,
+                at,
+            } => write!(f, "MoveText({from}, {length} at {start}, to {to} at {at})"),
             Operation::SpliceText {
-                node,
-                attribute,
+                text,
                 start,
                 remove,
                 insert,
                 ..
             } => write!(
                 f,
-                "SpliceText({node}, {attribute}, remove {remove} and insert '{insert}' at {start})"
+                "SpliceText({text}, remove {remove} and insert '{insert}' at {start})"
             ),
             Operation::FormatText {
-                node,
-                attribute,
+                text,
                 start,
                 length,
                 format,
                 value,
             } => {
-                write!(
-                    f,
-                    "FormatText({node}, {attribute}, {length} at {start}, {format} = "
-                )?;
+                write!(f, "FormatText({text}, {length} at {start}, {format} = ")?;
                 match value {
                     Some(value) => write!(f, "{value})"),
                     None => write!(f, "none)"),

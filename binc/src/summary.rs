@@ -5,6 +5,7 @@ use crate::journal::Journal;
 use crate::operation::OperationIds;
 use crate::parallel::in_parallel;
 use crate::readwrite::ReadExt;
+use crate::text::Field;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
@@ -30,6 +31,8 @@ enum Change {
     Name(usize, Option<String>),
     /// An attribute of the root. `None` if it is no text, or too long.
     Value(usize, Option<String>),
+    /// The start, how many bytes to remove, and what to insert there
+    Splice(usize, usize, usize, String),
 }
 
 impl Summary {
@@ -114,6 +117,13 @@ impl Finder {
             }
             Change::Value(key, Some(text)) => _ = self.values.insert(key, text),
             Change::Value(key, None) => _ = self.values.remove(&key),
+            Change::Splice(key, start, remove, insert) => {
+                if let Some(value) = self.values.get_mut(&key)
+                    && value.get(start..start.saturating_add(remove)).is_some()
+                {
+                    value.replace_range(start..start + remove, &insert);
+                }
+            }
         }
     }
 
@@ -126,7 +136,46 @@ impl Finder {
     }
 }
 
+/// An edit of a range. Text from another node isn't known here, and nobody makes the type of a document like that, so then there
+/// is none.
+fn read_text_change<R: Read>(r: &mut R, operation: u64, size: u64) -> io::Result<Option<Change>> {
+    let mut start = r.take(size.min(LARGEST));
+    let key = |r: &mut io::Take<&mut R>| -> io::Result<Option<usize>> {
+        let is_root = r.read_id()?.is_root();
+        Ok(match Field::from_number(r.read_varint()?) {
+            Field::Attribute(id) if is_root => Some(id),
+            _ => None,
+        })
+    };
+    let first = key(&mut start)?;
+    if operation == OperationIds::MOVE_TEXT {
+        let (from, length) = (start.read_length()?, start.read_length()?);
+        let to = key(&mut start)?;
+        return Ok(match (first, to) {
+            (_, Some(to)) => Some(Change::Value(to, None)),
+            (Some(key), None) => Some(Change::Splice(key, from, length, String::new())),
+            (None, None) => None,
+        });
+    }
+    let Some(key) = first else {
+        return Ok(None);
+    };
+    start.read_varint()?;
+    let (from, remove) = (start.read_length()?, start.read_length()?);
+    // One that is too long for a list is not known any more
+    Ok(Some(match size <= LARGEST {
+        true => Change::Splice(key, from, remove, start.read_string()?),
+        false => Change::Value(key, None),
+    }))
+}
+
 fn read_change<R: Read>(r: &mut R, operation: u64, size: u64) -> io::Result<Option<Change>> {
+    if matches!(
+        operation,
+        OperationIds::SPLICE_TEXT | OperationIds::MOVE_TEXT
+    ) {
+        return read_text_change(r, operation, size);
+    }
     let is_value = matches!(
         operation,
         OperationIds::SET_BOOL

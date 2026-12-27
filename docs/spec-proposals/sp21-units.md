@@ -1,6 +1,6 @@
 # SP21: Units
 
-Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. The [details](#questions) below are still to be confirmed, also in which version it comes. Suggested is [v1.2](binc-v1.2.md). Format change: one new operation. Not implemented.
+Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Two [details](#questions) are still to be confirmed. Format change: one new operation. Not implemented.
 
 An attribute with a number can say what it is measured in: 82.5 kg, 21.5 °C, 12.50 EUR, or an array of temperatures.
 
@@ -74,10 +74,9 @@ A unit doesn't make a number exact. A `float 64` shows 12.50 as 12.5, and 0.1 + 
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | In v1.2? | **Yes.** v1.1 is nearly done, and programs that only know v1.1 may ignore the operation. |
-| 2 | Units of UCUM, and currencies of ISO 4217? | **Yes,** by referring to them. The [license](https://ucum.org/license) of UCUM allows using it, but not changed copies of its tables. |
-| 3 | The id 167? | **Yes.** It is the next one after comments, in the range that may be ignored. |
+| 1 | Units of UCUM, and currencies of ISO 4217? | **Yes,** by referring to them. The [license](https://ucum.org/license) of UCUM allows using it, but not changed copies of its tables. |
+| 2 | The id 167? | **Yes.** It is the next one after comments, in the range that may be ignored. |
 
 ## Changes
 
-- 2026-12-27: The first draft had `Set Amount`. The spec owner asked for the unit as an operation, and chose it on the same day.
+- 2026-12-27: The first draft had `Set Amount`. The spec owner asked for the unit as an operation, chose it on the same day, and put it into v1.2.

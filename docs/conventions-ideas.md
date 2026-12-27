@@ -182,7 +182,7 @@ Each draft has its own. These are about the whole:
 | 2 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
 | 3 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
 | 4 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
-| 5 | Which [details of Set Unit](spec-proposals/sp21-units.md#questions), and in which version? | **v1.2,** with the codes of UCUM and ISO 4217 |
+| 5 | Which [codes for units](spec-proposals/sp21-units.md#questions) in Set Unit, which is in v1.2? | **UCUM, and ISO 4217 for money** |
 | 6 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |
 
 ## What this is based on

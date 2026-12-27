@@ -89,7 +89,7 @@ any other one, a program opens the document read-only. binc-rs already did both.
 
 ## Round 14
 
-**Accepted by the spec owner on 2026-12-27:** [SP21](sp21-units.md), the unit of an attribute with a number or an array, as an operation of its own, with the id 167. Not implemented. Its [details](sp21-units.md#questions) are still to be confirmed, also in which version it comes.
+**Accepted by the spec owner on 2026-12-27:** [SP21](sp21-units.md), the unit of an attribute with a number or an array, as an operation of its own, with the id 167. It is in the [draft of binc v1.2](binc-v1.2.md). Not implemented, and two [details](sp21-units.md#questions) are still to be confirmed.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

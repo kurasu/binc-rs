@@ -1,9 +1,10 @@
 # SP19: Texts that several people edit
 
-Status: **accepted** by the spec owner on 2026-12-26, with paragraphs as nodes instead of one large text, and with edits of ranges for strings as well. Part of the [draft of v2](binc-v2.md). Format change: four new operations.
+Status: **draft for v3.** Part of the [draft of v3](binc-v3.md), and not of v2: the spec owner moved it there on 2026-12-27, because it takes longer to decide, and v2 should not wait for it. The [answers](#decided) are where it stands,
+and all of them can still change. The current form, with paragraphs as nodes and with edits of ranges for strings, is from 2026-12-26. Format change: four new operations.
 Implemented in binc-rs, and the format also in the Python reader.
 
-**What it adds to the [live sync protocol](live-sync-protocol.md) is for version 3 of that:** the rules for positions and places, and cursors in the presence. binc-rs has these already, but still announces version 2.
+**What it adds to the [live sync protocol](live-sync-protocol.md) is for version 3 of that:** the rules for positions and places, and cursors in the presence. binc-rs has these already, but still announces version 2, and treats all of this as part of the v2 draft.
 
 Some details were chosen while it was built, after that decision. The spec owner confirmed them on 2026-12-27. They are marked with **†**.
 
@@ -114,7 +115,7 @@ More are in [`conformance/vectors/texts`](../../conformance/README.md).
 
 ## The live sync protocol, version 3
 
-Everything in this section is for version 3 of the protocol. In version 2, there are no rules for texts. The operations above belong to the format, which has its own version.
+Everything in this section is for version 3 of the protocol. In version 2, there are no rules for texts. The operations above are for v3 of the format.
 
 ### Positions
 
@@ -248,4 +249,4 @@ On 2026-12-26:
 | 10 | Can ordinary strings be edited by ranges too? | Yes |
 
 **†** Details that were confirmed afterwards, on 2026-12-27: the field that can be the name of a node, the layout of `Move Text`, the rules for the ends of moved ranges and for places, and a node for each end of a selection. On the same day, the spec owner
-put what concerns the protocol into version 3 of it.
+moved all of SP19 to v3.

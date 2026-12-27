@@ -3,7 +3,7 @@
 Test files that every implementation of binc should read in the same way, with the expected results as
 text. Nothing here depends on Rust, except for an optional program that runs the tests.
 
-Everything outside of `v1` follows the [draft of binc v2](../docs/spec-proposals/binc-v2.md), which is not published yet.
+Everything outside of `v1` follows the [draft of binc v2](../docs/spec-proposals/binc-v2.md), which is not published yet. Only `texts` is from the [draft of v3](../docs/spec-proposals/binc-v3.md), so an implementation of v2 doesn't need it.
 
 ## Test files
 
@@ -24,7 +24,7 @@ Each case in `vectors/` has up to four files:
 | `extensions` | Fields and operations from later versions, checkpoints, snapshots, the document id, removing attributes, tags, numbers and UUIDs as attributes, comments, and a file after compaction | SP2, SP3, SP4, SP8, SP9, SP11, SP12, SP13, SP14 |
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 | `times` | Times as attributes, and what is invalid there | SP16 |
-| `texts` | Texts with formats, edits of ranges in texts, strings and names, and what is invalid there | SP19 |
+| `texts` | Texts with formats, edits of ranges in texts, strings and names, and what is invalid there | SP19, for v3 |
 | `sources` | Other documents that a document uses, references to nodes, and what is invalid there | SP17 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does

@@ -79,8 +79,8 @@ attribute type for references, with the id 86. Implemented.
 
 ## Round 12
 
-**Accepted by the spec owner on 2026-12-26:** [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with the ids 87 to 90. Paragraphs are nodes. Implemented. Several details were chosen while it was
-built, and confirmed on 2026-12-27. The rules for positions and the cursors in the presence are for version 3 of the live sync protocol.
+[SP19](sp19-texts.md), texts with formats that several people edit at the same time, with the ids 87 to 90. Paragraphs are nodes. The spec owner answered the questions on 2026-12-26 and 2026-12-27, and then moved it to the
+[draft of binc v3](binc-v3.md), because it takes longer to decide than v2 should wait. Implemented in binc-rs, where it still counts as a part of the v2 draft.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

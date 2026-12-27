@@ -11,6 +11,7 @@ use binc::node_store::{Node, NodeStore};
 use binc_repo::{DocHandle, Entry, Timeline, View};
 use binc_view::changes::{self, describe_difference, describe_edits, format_time};
 use binc_view::references::{describe_value, reference_target};
+use binc_view::units::with_unit;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -165,7 +166,11 @@ impl Context {
             let name = self.out.dim(&format!("{name}="));
             parts.push(format!(
                 "{name}{}",
-                safe(&short(view.nodes(), &attribute.value))
+                safe(&with_unit(
+                    short(view.nodes(), &attribute.value),
+                    node,
+                    attribute.key
+                ))
             ));
         }
         parts.push(self.out.dim(&format!("#{}", node.id)));
@@ -211,9 +216,14 @@ impl Context {
         let node = view.get(id).expect("it was just found");
         if let Some(name) = attribute {
             let key = view.nodes().attribute_names.get_index(name);
-            let value = key.and_then(|key| node.get_attribute(key));
+            let value = key.and_then(|key| Some((key, node.get_attribute(key)?)));
             let missing = || Failure::new(Kind::NotFound, format!("there is no {name}"));
-            return self.print_value(view.nodes(), value.ok_or_else(missing)?);
+            let (key, value) = value.ok_or_else(missing)?;
+            if self.out.is_json {
+                let json = json::attribute(view.nodes(), node, key, Contents::All)?;
+                return self.out.json(json);
+            }
+            return self.print_value(view.nodes(), value);
         }
         if self.out.is_json {
             let mut json = json::node(&view, node, Contents::Sizes)?;
@@ -241,7 +251,8 @@ impl Context {
         let fields = lines.len();
         for attribute in node.attributes.iter() {
             let name = view.attribute_name(attribute.key);
-            lines.push((name, describe_value(view.nodes(), &attribute.value)));
+            let value = describe_value(view.nodes(), &attribute.value);
+            lines.push((name, with_unit(value, node, attribute.key)));
         }
         let width = lines
             .iter()
@@ -272,10 +283,8 @@ impl Context {
     }
 
     /// A value as it is, for other programs
+    /// Only the value, so that scripts can read it. The unit is in the JSON.
     fn print_value(&self, nodes: &NodeStore, value: &AttributeValue) -> Result<()> {
-        if self.out.is_json {
-            return self.out.json(json::value(nodes, value, Contents::All)?);
-        }
         let data = match value {
             AttributeValue::Binary(data) => data,
             AttributeValue::Image(image) => &image.data,

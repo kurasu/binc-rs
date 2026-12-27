@@ -297,6 +297,7 @@ class Node:
         self.type_id = type_id
         self.name = ""
         self.attributes = {}  # the type, and the value as text or an Array
+        self.units = {}  # by the attribute (SP21)
         self.tags = set()
         self.children = []
 
@@ -482,6 +483,7 @@ class Document:
         elif operation == 10:  # Remove Attribute (SP2)
             node_id, attribute = r.id(), r.id()
             self.node(node_id).attributes.pop(attribute, None)
+            self.node(node_id).units.pop(attribute, None)
         elif operation == 20:  # Define Tag Name (SP9)
             tag, name = r.id(), r.string()
             self.define(self.tags, tag, name)
@@ -558,6 +560,11 @@ class Document:
         elif operation == 166:  # Remove Comment (SP14)
             comment_id, removed = r.id(), r.flag()
             self.comment(comment_id).removed = removed
+        elif operation == 167:  # Set Unit (SP21)
+            node_id, attribute, unit = r.id(), r.id(), r.string()
+            node = self.node(node_id)
+            if attribute in node.attributes:
+                node.units[attribute] = unit
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 
@@ -672,6 +679,8 @@ class File:
             yield f"{indent}node {node_id}{type_id}{name}"
             for attribute, (kind, value) in sorted(node.attributes.items()):
                 yield f"{indent} set {attribute} {kind} {show(kind, value)}"
+                if node.units.get(attribute):
+                    yield f"{indent} unit {attribute} {quote(node.units[attribute])}"
             for tag in sorted(node.tags):
                 yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]

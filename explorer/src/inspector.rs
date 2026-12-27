@@ -18,6 +18,7 @@ use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
 use binc_view::search::Query;
+use binc_view::units::{describe_unit, unit_of};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ScrollHandle, SharedString, Subscription,
     Window, div, img, prelude::*, px,
@@ -344,7 +345,14 @@ impl Inspector {
                 self.field(id, slot, "", is_long, window, cx)
             }
         };
-        let kind = attribute_type(value).to_lowercase();
+        let mut kind = attribute_type(value).to_lowercase();
+        let unit = {
+            let node = self.store(cx).shown().get(id);
+            node.and_then(|node| unit_of(node, key).map(|unit| describe_unit(unit).to_string()))
+        };
+        if let Some(unit) = unit {
+            kind = format!("{kind} in {unit}");
+        }
         let remove = {
             let (store, name) = (self.parts.store.clone(), name.clone());
             let element_id = SharedString::from(format!("remove value {name}"));

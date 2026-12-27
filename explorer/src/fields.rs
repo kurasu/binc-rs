@@ -12,6 +12,7 @@ use binc::node_store::NodeStore;
 use binc::time::Time;
 use binc_conventions::edit::Moved;
 use binc_view::input::parse_like;
+use binc_view::units::set_value;
 use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, prelude::*};
 use std::collections::HashMap;
 
@@ -95,7 +96,7 @@ impl Slot {
             Slot::Value(name) => {
                 let old = attribute(store.shown().nodes(), id, name);
                 let value = parse_like(text, old.ok_or("The value is not there any more")?)?;
-                store.edit_values(cx, |tx| tx.set_attribute(id, name, value))
+                store.edit_values(cx, |tx| set_value(tx, id, name, value))
             }
             Slot::Text(name) => store.edit_values(cx, |tx| match text {
                 "" => tx.remove_attribute(id, name),

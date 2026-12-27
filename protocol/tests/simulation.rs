@@ -43,6 +43,11 @@ const END: u64 = 20_000;
 const PATHS: [&str; 2] = ["a.binc", "folder/b.binc"];
 const ARRAY: &str = "rows";
 const TEXT: &str = "text";
+const AMOUNT: &str = "amount";
+
+/// Each number of an amount tells which of these it has (SP21). All have one: if somebody removes a number without a unit,
+/// and undoes that while another person adds one with a unit, it gets that unit.
+const UNITS: [&str; 3] = ["kg", "EUR", "Cel"];
 /// The type of the nodes below the root that are the paragraphs of a text
 const PARAGRAPH: &str = "paragraph";
 /// Much less than usual, so that there are many
@@ -429,7 +434,12 @@ fn view(nodes: &NodeStore) -> String {
                     AttributeValue::Text(text) => show_text(nodes, text),
                     value => format!("{value:?}"),
                 };
-                (nodes.attribute_names.get(a.key), value)
+                let name = nodes.attribute_names.get(a.key);
+                let unit = node.get_unit(a.key).unwrap_or_default();
+                if name == Some(AMOUNT) {
+                    check_unit(&a.value, unit);
+                }
+                (name, value, unit)
             })
             .collect();
         let comments = nodes.discussions(node.id).into_iter();
@@ -785,6 +795,28 @@ fn check_rows(array: &Array) -> String {
     format!("{rows:?}")
 }
 
+/// A number must never end up with a unit that was set with another one
+fn check_unit(amount: &AttributeValue, unit: &str) {
+    let AttributeValue::I32(number) = amount else {
+        panic!("not an amount: {amount}");
+    };
+    assert_eq!(UNITS[*number as usize % 10], unit, "{number}");
+}
+
+fn edit_amount(
+    tx: &mut Transaction,
+    random: &mut Random,
+    client: usize,
+    node: NodeId,
+) -> Result<(), Error> {
+    if random.chance(10) {
+        return tx.remove_attribute(node, AMOUNT);
+    }
+    let unit = random.below(UNITS.len());
+    let number = random.below(100) * 100 + client * 10 + unit;
+    tx.set_attribute_with_unit(node, AMOUNT, number as i32, UNITS[unit])
+}
+
 fn edit_array(tx: &mut Transaction, random: &mut Random, node: NodeId) -> Result<(), Error> {
     let key = tx.nodes().attribute_names.get_index(ARRAY);
     let value = key.and_then(|k| tx.nodes().get(node)?.get_attribute(k));
@@ -815,6 +847,7 @@ fn edit_array(tx: &mut Transaction, random: &mut Random, node: NodeId) -> Result
             };
             tx.splice_array(node, ARRAY, 0, start, remove, &rows)
         }
+        _ if random.chance(50) => tx.set_unit(node, ARRAY, random.pick(&["K", "Cel", ""])),
         _ => tx.remove_attribute(node, ARRAY),
     }
 }
@@ -878,6 +911,12 @@ fn check_undo(before: &NodeStore, after: &NodeStore, client: usize, now: u64) {
             let new = new.and_then(|n| n.get_attribute(a.key));
             if new.is_none_or(|v| v.to_string() != value) {
                 assert!(is_own(&value), "client {client} at {now} undoes {value}");
+                if let (Some(AMOUNT), AttributeValue::I32(number)) =
+                    (before.attribute_names.get(a.key), &a.value)
+                {
+                    let author = *number as usize / 10 % 10;
+                    assert_eq!(author, client, "client {client} at {now} undoes {number}");
+                }
             }
         }
         for tag in &node.tags {
@@ -926,7 +965,12 @@ fn edit(tx: &mut Transaction, random: &mut Random, client: usize) -> Result<(), 
     let other = random.pick(&nodes);
     let name = random.pick(&NAMES);
     let index = random.below(tx.nodes().get(other).unwrap().children.len() + 1);
-    match random.below(42) {
+    match random.below(46) {
+        42.. => {
+            // Mostly the same one, so that several people change it
+            let node = if random.chance(80) { nodes[0] } else { node };
+            edit_amount(tx, random, client, node)
+        }
         32.. => match random.chance(85) {
             true => edit_paragraphs(tx, random, client, other),
             false => edit_text(tx, random, client, node, other),

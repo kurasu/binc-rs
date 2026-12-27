@@ -369,11 +369,11 @@ fn values() {
         tx.set_string(id, "title", "A text")?;
         tx.set_bool(id, "is done", false)?;
         tx.set_attribute(id, "count", 7u8)?;
-        tx.set_attribute(id, "ratio", 0.5f64)?;
+        tx.set_attribute_with_unit(id, "ratio", 0.5f64, "Cel")?;
         tx.set_attribute(id, "due", "2027-01-11".parse::<binc::time::Time>().unwrap())?;
         tx.set_attribute(id, "raw", (0..40u8).collect::<Vec<_>>())?;
         let table = binc::array::Array::new(&[3, 2], &[1f32, 2., 3., 4., 5., 6.]).unwrap();
-        tx.set_attribute(id, "table", table)?;
+        tx.set_attribute_with_unit(id, "table", table, "m/s")?;
         tx.set_attribute(id, "other", binc::source::Reference::here(ROOT))?;
         let mut png = std::io::Cursor::new(vec![]);
         let image = image::RgbaImage::from_fn(60, 40, |x, y| {
@@ -407,6 +407,9 @@ fn values() {
     // Going to another node stores it as well
     test.click("node 0");
     assert_eq!(test.typed(id, "ratio"), "F64 0.25");
+    let view = test.view();
+    assert_eq!(view.nodes().node(id).unwrap().unit("ratio"), Some("Cel"));
+    drop(view);
     test.click(&format!("node {id}"));
     test.click("field is done");
     assert_eq!(test.typed(id, "is done"), "Bool true");

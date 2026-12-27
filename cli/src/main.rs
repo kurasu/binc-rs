@@ -115,6 +115,10 @@ struct Fields {
     /// attribute has elsewhere in the document, or the one that the value looks like.
     #[arg(value_name = "ATTRIBUTE=VALUE")]
     attributes: Vec<String>,
+    /// What a number is measured in, such as weight=kg, price=EUR or outside=Cel for °C: a code of UCUM (ucum.org), or of
+    /// a currency. It stays when the number changes. Nothing after = removes it. Can be used several times.
+    #[arg(long = "unit", value_name = "ATTRIBUTE=UNIT")]
+    units: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -575,6 +579,7 @@ fn run(context: &Context, command: Commands) -> Result<()> {
                 tags: fields.tags,
                 attributes: Map::new(),
                 typed: fields.attributes,
+                units: fields.units,
             };
             edit(&document, message, add)
         }
@@ -591,6 +596,7 @@ fn run(context: &Context, command: Commands) -> Result<()> {
                 tags: fields.tags,
                 attributes: Map::new(),
                 typed: fields.attributes,
+                units: fields.units,
             };
             edit(&document, message, set)
         }

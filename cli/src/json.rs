@@ -14,6 +14,7 @@ use binc_repo::{LogEntry, View};
 use binc_view::changes::{describe_difference, describe_edits, describe_operation};
 use binc_view::input::{Typed, parse_as};
 use binc_view::references::reference_target;
+use binc_view::units::unit_of;
 use serde_json::{Map, Number, Value, json};
 
 /// Whether images, binaries and arrays have their contents, or only their size
@@ -122,6 +123,21 @@ pub fn value(
         }
     };
     Ok(json!({"type": type_name, "value": value}))
+}
+
+/// The value of an attribute, with its unit (SP21), if it has one
+pub fn attribute(
+    nodes: &NodeStore,
+    node: &Node,
+    attribute: usize,
+    contents: Contents,
+) -> Result<Value, String> {
+    let value = node.get_attribute(attribute).ok_or("it is not there")?;
+    let mut object = self::value(nodes, value, contents)?;
+    if let Some(unit) = unit_of(node, attribute) {
+        object["unit"] = unit.into();
+    }
+    Ok(object)
 }
 
 /// A document that another one refers to
@@ -270,7 +286,7 @@ pub fn node(view: &View, node: &Node, contents: Contents) -> Result<Map<String, 
     let mut attributes = Map::new();
     for attribute in node.attributes.iter() {
         let name = view.attribute_name(attribute.key);
-        let json = value(view.nodes(), &attribute.value, contents);
+        let json = self::attribute(view.nodes(), node, attribute.key, contents);
         let json = json.map_err(|e| format!("{name} of node {}: {e}", node.id))?;
         attributes.insert(name, json);
     }
@@ -319,6 +335,7 @@ fn changed_node(view: &View, operation: &Operation) -> Option<NodeId> {
         | Operation::UpdateArray { node, .. }
         | Operation::SpliceArray { node, .. }
         | Operation::RemoveAttribute { node, .. }
+        | Operation::SetUnit { node, .. }
         | Operation::SetTag { node, .. }
         | Operation::RemoveTag { node, .. }
         | Operation::AddComment { node, .. } => Some(*node),
@@ -393,6 +410,18 @@ pub fn difference(
                 ("new", of(new, after)),
             ];
             ("attribute", fields)
+        }
+        Difference::Unit {
+            id,
+            old: before,
+            new: after,
+        } => {
+            let fields = vec![
+                ("attribute", new.attribute_name(*id).into()),
+                ("old", before.clone().into()),
+                ("new", after.clone().into()),
+            ];
+            ("unit", fields)
         }
         Difference::Tag { id, is_set } => {
             let key = if *is_set { "new" } else { "old" };

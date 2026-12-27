@@ -123,6 +123,9 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
             let value = show_value(&attribute.value);
             let kind = attribute_type(&attribute.value).to_lowercase();
             let _ = writeln!(out, "{indent} set {} {kind} {value}", attribute.key);
+            if let Some(unit) = node.get_unit(attribute.key) {
+                let _ = writeln!(out, "{indent} unit {} {}", attribute.key, quote(unit));
+            }
         }
         let mut tags = node.tags.clone();
         tags.sort();

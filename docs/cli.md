@@ -344,6 +344,8 @@ Known limits:
 
 - Integers with 64 bits are strings, and so are NaN and infinity. Binary data, images and arrays are Base64. `tree` and `cat` print only their sizes, and `export` and
   `cat DOCUMENT ATTRIBUTE` everything.
+- **Units** ([SP21](spec-proposals/sp21-units.md)) are next to the value, if it has one: `{"type": "f64", "value": 82.5, "unit": "kg"}`. They are written the same way, or as `binc set a.binc#1 weight=82.5 --unit weight=kg`. Without that, the unit stays, and an empty one removes it. `cat a.binc#1 weight` prints only
+  the number. In `diff`, a unit that is different is a change of its own. The full-screen program and the explorer show units, but can't change them yet.
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
 - `rename` and `restore` print `{"address": …, "corrected_sources": 1}`, and `delete` `{"address": …, "forever": false}` for each address. `trash` prints one object for each thing in it: `address` in the trash, `old_address`,
   `deleted` in milliseconds since 1970 or null, `directory` and `type`.

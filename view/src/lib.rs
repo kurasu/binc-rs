@@ -10,5 +10,6 @@ pub mod past;
 pub mod references;
 pub mod search;
 pub mod tree;
+pub mod units;
 pub mod values;
 pub mod xml;

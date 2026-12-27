@@ -57,6 +57,12 @@ impl<'a> NodeRef<'a> {
         T::from_value(self.node.get_attribute(id)?)
     }
 
+    /// What the number or the array in an attribute is measured in (SP21), if it has a unit. See [`Node::get_unit`].
+    pub fn unit(self, attribute: &str) -> Option<&'a str> {
+        let id = self.nodes.attribute_names.get_index(attribute)?;
+        self.node.get_unit(id)
+    }
+
     /// The characters of a text in pieces with the same formats, or a string as one piece without any. It is empty if
     /// there is neither. [`Transaction::set_spans`](crate::transaction::Transaction::set_spans) is the opposite.
     pub fn spans(self, attribute: &str) -> Vec<Span> {

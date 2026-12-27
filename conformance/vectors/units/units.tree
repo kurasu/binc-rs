@@ -1,0 +1,12 @@
+attribute 1 "weight"
+node 0
+ set 1 array u8 3 3 010203
+ unit 1 "°\"C\x0a"
+ set 2 string "x"
+ unit 2 "kg"
+ node 1
+  set 1 f64 4054e00000000000
+  unit 1 "kg"
+  set 2 u32 100
+  unit 2 "EUR"
+  set 3 u32 1

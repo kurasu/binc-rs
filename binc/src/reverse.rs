@@ -13,6 +13,7 @@ use crate::shift::{Lost, Movable, Shift, Shifts, cross};
 use crate::source::Source;
 use crate::text::{Field, Text, TextId};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// A step of undoing or redoing a transaction. It can be made much later than it was planned, when the document
 /// has also been changed by others. So each step knows what the transaction did, and is only made as long as
@@ -24,12 +25,25 @@ pub(crate) enum Step {
         operation: Operation,
         undoes: Operation,
     },
-    /// Set or remove an attribute, unless its value is not `from` any more
+    /// Set or remove an attribute, unless its value or its unit is not `from` any more. The unit is only different if the
+    /// attribute was removed.
     SetAttribute {
         node: NodeId,
         attribute: usize,
         to: Option<AttributeValue>,
         from: Option<AttributeValue>,
+        to_unit: Option<Arc<str>>,
+        from_unit: Option<Arc<str>>,
+    },
+    /// Set the unit of an attribute (SP21), unless it is not `from` any more, or somebody has changed the number since:
+    /// that was meant in the unit that it has now
+    SetUnit {
+        node: NodeId,
+        attribute: usize,
+        to: Option<Arc<str>>,
+        from: Option<Arc<str>>,
+        /// `None` if it has a value for which units mean nothing
+        value: Option<AttributeValue>,
     },
     Array(ArrayStep),
     /// Replace characters of a text. Others may have changed it since, and then the position is moved past that, so this only
@@ -249,6 +263,8 @@ pub(crate) struct ArrayStep {
     from: Array,
     /// The size of the whole array after the edit
     size: Vec<usize>,
+    /// The unit after the edit
+    unit: Option<Arc<str>>,
     /// Whether somebody else has moved elements of the array since, so the position is not known any more
     is_lost: bool,
 }
@@ -399,10 +415,12 @@ impl ArrayStep {
     pub fn operation(&self, nodes: &NodeStore) -> Option<Operation> {
         let node = nodes.resolve(self.node);
         let attribute = nodes.resolve_id(IdKind::Attribute, self.attribute);
-        let Some(AttributeValue::Array(now)) = nodes.get(node)?.get_attribute(attribute) else {
+        let content = nodes.get(node)?;
+        let Some(AttributeValue::Array(now)) = content.get_attribute(attribute) else {
             return None;
         };
         let is_same = !self.is_lost
+            && content.attributes.unit(attribute) == self.unit.as_ref()
             && now.size() == self.size
             && now.element() == self.from.element()
             && now.range(&self.start, self.from.size()).ok()? == self.from;
@@ -441,6 +459,10 @@ fn array_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<&Array>
         Some(AttributeValue::Array(array)) => Some(array),
         _ => None,
     }
+}
+
+fn unit_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<Arc<str>> {
+    nodes.get(node)?.attributes.unit(attribute).cloned()
 }
 
 /// Where a node is. An index alone is not enough, since others can add and remove siblings.
@@ -567,6 +589,7 @@ impl Step {
         match (self, later) {
             (Step::Set { undoes, .. }, Step::Set { undoes: new, .. }) => *undoes = new,
             (Step::SetAttribute { from, .. }, Step::SetAttribute { from: new, .. }) => *from = new,
+            (Step::SetUnit { from, .. }, Step::SetUnit { from: new, .. }) => *from = new,
             (Step::Move { from, .. }, Step::Move { from: new, .. }) => *from = new,
             (Step::SetCommentText { from, .. }, Step::SetCommentText { from: new, .. }) => {
                 *from = new;
@@ -618,24 +641,45 @@ pub(crate) fn reverse(
                 attribute,
                 value,
             },
-            Before::Attribute(old),
+            Before::Attribute(old, unit),
         ) => Step::SetAttribute {
             node: *node,
             attribute: *attribute,
             to: old.clone(),
             from: Some(value.clone()),
+            to_unit: unit.clone(),
+            from_unit: unit.clone(),
         },
         (
             Operation::SetArray {
                 node, attribute, ..
             },
-            Before::Attribute(old),
+            Before::Attribute(old, unit),
         ) => Step::SetAttribute {
             node: *node,
             attribute: *attribute,
             to: old.clone(),
             from: after.get(*node)?.get_attribute(*attribute).cloned(),
+            to_unit: unit.clone(),
+            from_unit: unit.clone(),
         },
+        (
+            Operation::SetUnit {
+                node, attribute, ..
+            },
+            Before::Unit(old),
+        ) => {
+            let now = after.get(*node)?;
+            let unit = now.attributes.unit(*attribute);
+            let value = now.get_attribute(*attribute);
+            Step::SetUnit {
+                node: *node,
+                attribute: *attribute,
+                to: old.clone(),
+                from: unit.cloned(),
+                value: value.filter(|v| v.can_have_unit()).cloned(),
+            }
+        }
         (
             Operation::UpdateArray {
                 node,
@@ -655,6 +699,7 @@ pub(crate) fn reverse(
                 to: old.clone(),
                 from: now.range(start, size).ok()?,
                 size: now.size().to_vec(),
+                unit: unit_of(after, *node, *attribute),
                 is_lost: false,
             })
         }
@@ -678,6 +723,7 @@ pub(crate) fn reverse(
                 to: old.clone(),
                 from: now.slice(splice.axis, splice.start, splice.insert).ok()?,
                 size: now.size().to_vec(),
+                unit: unit_of(after, *node, *attribute),
                 is_lost: false,
             })
         }
@@ -729,6 +775,8 @@ pub(crate) fn reverse(
                         true => AttributeValue::Text(Text::new()),
                         false => AttributeValue::from(""),
                     }),
+                    to_unit: None,
+                    from_unit: None,
                 }
             });
             return Some(std::iter::once(back).chain(remove).collect());
@@ -756,7 +804,7 @@ pub(crate) fn reverse(
             });
             return Some(steps.collect());
         }
-        (Operation::RemoveAttribute { node, attribute }, Before::Attribute(old)) => {
+        (Operation::RemoveAttribute { node, attribute }, Before::Attribute(old, unit)) => {
             if old.is_none() {
                 return Some(vec![]);
             }
@@ -765,6 +813,8 @@ pub(crate) fn reverse(
                 attribute: *attribute,
                 to: old.clone(),
                 from: None,
+                to_unit: unit.clone(),
+                from_unit: None,
             }
         }
         (
@@ -849,7 +899,9 @@ pub(crate) enum Before {
     Position(Position),
     Type(Option<usize>),
     Name(Option<String>),
-    Attribute(Option<AttributeValue>),
+    /// The value and the unit
+    Attribute(Option<AttributeValue>, Option<Arc<str>>),
+    Unit(Option<Arc<str>>),
     /// The part of an array
     Elements(Array),
     /// The part of a text
@@ -887,8 +939,12 @@ impl Before {
                 node, attribute, ..
             }
             | Operation::RemoveAttribute { node, attribute } => {
-                Before::Attribute(nodes.get(*node)?.get_attribute(*attribute).cloned())
+                let value = nodes.get(*node)?.get_attribute(*attribute).cloned();
+                Before::Attribute(value, unit_of(nodes, *node, *attribute))
             }
+            Operation::SetUnit {
+                node, attribute, ..
+            } => Before::Unit(unit_of(nodes, *node, *attribute)),
             Operation::UpdateArray {
                 node,
                 attribute,
@@ -1037,6 +1093,7 @@ pub(crate) fn changed_node(operation: &Operation) -> Option<NodeId> {
         | Operation::UpdateArray { node, .. }
         | Operation::SpliceArray { node, .. }
         | Operation::RemoveAttribute { node, .. }
+        | Operation::SetUnit { node, .. }
         | Operation::SetTag { node, .. }
         | Operation::RemoveTag { node, .. } => Some(*node),
         Operation::SpliceText { text, .. } | Operation::FormatText { text, .. } => Some(text.node),
@@ -1092,10 +1149,18 @@ fn content(node: &Node) -> impl Iterator<Item = Operation> {
             attribute: a.key,
             value: a.value.clone(),
         });
+    // Only possible once the attribute has a value
+    let units = node.attributes.iter().filter_map(move |a| {
+        Some(Operation::SetUnit {
+            node: id,
+            attribute: a.key,
+            unit: node.get_unit(a.key)?.to_string(),
+        })
+    });
     let tags = node.tags.iter();
     let tags = tags.map(move |tag| Operation::SetTag {
         node: id,
         tag: *tag,
     });
-    name.chain(attributes).chain(tags)
+    name.chain(attributes).chain(units).chain(tags)
 }

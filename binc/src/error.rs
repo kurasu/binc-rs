@@ -54,6 +54,8 @@ pub enum InvalidOperation {
     NotAnEdit,
     /// The attribute is not an array (SP10)
     NotAnArray,
+    /// An edit needs an attribute that the node doesn't have. In a file, that isn't an error.
+    AttributeNotFound(usize),
     NotAText,
     /// A range of a text is moved to the same text
     SameText,
@@ -103,6 +105,7 @@ impl Display for InvalidOperation {
             SnapshotInTransaction => write!(f, "a transaction can't contain a snapshot"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
             NotAnArray => write!(f, "the attribute is not an array"),
+            AttributeNotFound(id) => write!(f, "the node doesn't have attribute {id}"),
             NotAText => write!(f, "the attribute is not a text"),
             SameText => write!(f, "a part of a text can't be moved within it"),
             TextPosition { start, length } => {

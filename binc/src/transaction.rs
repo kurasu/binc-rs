@@ -230,6 +230,8 @@ impl<'a> Transaction<'a> {
                 attribute,
                 to,
                 from,
+                to_unit,
+                from_unit,
             } => {
                 let node = self.nodes.resolve(node);
                 let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
@@ -237,7 +239,8 @@ impl<'a> Transaction<'a> {
                 let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
                 // The ids in a reference may have been confirmed since
                 let from = from.map(|value| self.resolve_value(node, attribute, value));
-                if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
+                let is_same = is_same_value(content.get_attribute(attribute), from.as_ref());
+                if !is_same || content.attributes.unit(attribute) != from_unit.as_ref() {
                     return Ok(());
                 }
                 self.apply(match to {
@@ -247,6 +250,40 @@ impl<'a> Transaction<'a> {
                         value,
                     },
                     None => Operation::RemoveAttribute { node, attribute },
+                })?;
+                // Also if it still has it, because others can remove the attribute, or set both, before they get this
+                match to_unit {
+                    Some(unit) => self.apply(Operation::SetUnit {
+                        node,
+                        attribute,
+                        unit: unit.to_string(),
+                    }),
+                    None => Ok(()),
+                }
+            }
+            Step::SetUnit {
+                node,
+                attribute,
+                to,
+                from,
+                value,
+            } => {
+                let node = self.nodes.resolve(node);
+                let attribute = self.nodes.resolve_id(IdKind::Attribute, attribute);
+                let content = self.nodes.get(node);
+                let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+                let now = content.get_attribute(attribute);
+                let is_same = is_same_value(now.filter(|v| v.can_have_unit()), value.as_ref())
+                    && content.attributes.unit(attribute) == from.as_ref();
+                if !is_same {
+                    return Ok(());
+                }
+                // Also if it is the same as before. The edit has set it together with the number, so undo does that as well,
+                // or somebody who changes both at the same time would get only one of them.
+                self.apply(Operation::SetUnit {
+                    node,
+                    attribute,
+                    unit: to.as_deref().unwrap_or_default().to_string(),
                 })
             }
             Step::Keep { .. } => Ok(()),
@@ -572,6 +609,9 @@ impl<'a> Transaction<'a> {
         for (attribute, value) in node.attributes {
             self.set_attribute(id, &attribute, value)?;
         }
+        for (attribute, unit) in node.units {
+            self.set_unit(id, &attribute, &unit)?;
+        }
         node.tags.iter().try_for_each(|tag| self.set_tag(id, tag))
     }
 
@@ -882,6 +922,38 @@ impl<'a> Transaction<'a> {
             return Ok(());
         }
         self.apply(Operation::RemoveAttribute { node, attribute })
+    }
+
+    /// Set a number together with what it is measured in (SP21). **Use this for every change of a number that has a unit,** also
+    /// if that stays the same: if two people change it at once, the later one wins with both. Otherwise, one's number could
+    /// end up with the other's unit.
+    pub fn set_attribute_with_unit(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        value: impl Into<AttributeValue>,
+        unit: &str,
+    ) -> Result<()> {
+        self.set_attribute(node, attribute, value)?;
+        self.set_unit(node, attribute, unit)
+    }
+
+    /// Say what a number or an array is measured in (SP21): a code of [UCUM](https://ucum.org/ucum) such as `kg`, `Cel` or
+    /// `m/s`, or of ISO 4217 for money, such as `EUR`. An empty one is none. The attribute must have been set before, and the
+    /// unit stays when it is set again. The number isn't converted.
+    pub fn set_unit(&mut self, node: NodeId, attribute: &str, unit: &str) -> Result<()> {
+        let (attribute, exists) = self.find_or_next(IdKind::Attribute, attribute);
+        let node = self.nodes.resolve(node);
+        let content = self.nodes.get(node);
+        let content = content.ok_or(InvalidOperation::NodeNotFound(node))?;
+        if !exists || content.get_attribute(attribute).is_none() {
+            return Err(InvalidOperation::AttributeNotFound(attribute).into());
+        }
+        self.apply(Operation::SetUnit {
+            node,
+            attribute,
+            unit: unit.to_string(),
+        })
     }
 
     pub fn set_tag(&mut self, node: NodeId, tag: &str) -> Result<()> {

@@ -10,6 +10,7 @@ pub struct NewNode {
     pub(crate) name: String,
     pub(crate) index: Option<usize>,
     pub(crate) attributes: Vec<(String, AttributeValue)>,
+    pub(crate) units: Vec<(String, String)>,
     pub(crate) tags: Vec<String>,
 }
 
@@ -41,6 +42,18 @@ impl NewNode {
     ) -> NewNode {
         self.attributes.push((attribute.into(), value.into()));
         self
+    }
+
+    /// Give it a number or an array with what that is measured in (SP21), such as `kg` or `EUR`
+    pub fn set_with_unit(
+        mut self,
+        attribute: impl Into<String>,
+        value: impl Into<AttributeValue>,
+        unit: impl Into<String>,
+    ) -> NewNode {
+        let attribute = attribute.into();
+        self.units.push((attribute.clone(), unit.into()));
+        self.set(attribute, value)
     }
 
     pub fn tag(mut self, tag: impl Into<String>) -> NewNode {

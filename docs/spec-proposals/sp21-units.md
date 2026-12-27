@@ -1,6 +1,6 @@
 # SP21: Units
 
-Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Two [details](#questions) are still to be confirmed. Format change: one new operation. Not implemented.
+Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Format change: one new operation. Implemented, with [two rules changed](#changed-while-it-was-built).
 
 An attribute with a number can say what it is measured in: 82.5 kg, 21.5 °C, 12.50 EUR, or an array of temperatures.
 
@@ -25,7 +25,7 @@ weight is in kg       Set Unit       58 05 00 00 02 6b 67
 
 - **The unit belongs to the attribute, and not to one value.** Setting another value keeps it. `Remove Attribute` removes it, and so does an empty unit.
 - **It counts for numbers and arrays,** of every type. If the attribute has another value, such as a text, the unit stays, but means nothing.
-- **It is invalid** if the node or the attribute doesn't exist. So the value comes first.
+- **If the node doesn't have the attribute, nothing happens,** as for `Remove Attribute`. So the value comes first. It is invalid if the node doesn't exist, or if the unit isn't UTF-8.
 - **Any text is a valid unit.** Lists of units grow, and nobody should have to check them to open a file. One that a program doesn't know is shown as it is.
 
 ### Which units
@@ -36,7 +36,8 @@ weight is in kg       Set Unit       58 05 00 00 02 6b 67
 
 ### Changing it
 
-- **A program that changes the unit also writes the number,** in the same transaction. Two people can edit at once, and then the later one wins with both. Otherwise, somebody's 100 JPY and somebody else's EUR become 100 EUR.
+- **Whoever writes a number that has a unit also writes the unit,** after it and in the same transaction, even if only one of them is different. Two people can edit at once, and then the later one wins with both. Otherwise, somebody's 100 JPY and somebody else's EUR become 100 EUR.
+- **Changes of single elements of an array don't need that.** The unit is set once, with the array.
 - **Nothing is converted by the format.** Setting `g` in place of `kg` changes what the number means, and not the number.
 
 ### In older programs
@@ -51,6 +52,7 @@ The id is one that a program may ignore if it doesn't know it ([SP8](sp8-operati
 
 - Keep a unit next to a value, only where there is one, so that others need no memory for it.
 - **Undo:** `Set Unit` is reversed by the old unit, or an empty one. Undoing `Remove Attribute` brings the unit back as well.
+- **Undo in a shared document** only changes a number or a unit while both are still as the edit left them. If somebody has changed the number since, they meant it in the unit that it has now.
 - **Removing old history** writes it after the value. Comparing two states and copying nodes include it.
 - Aliases are replaced for both ids, as in every operation with a node and an attribute.
 
@@ -70,9 +72,21 @@ A unit doesn't make a number exact. A `float 64` shows 12.50 as 12.5, and 0.1 + 
 - **The unit in the operation that sets the number,** as a field at the end ([SP3](sp3-operation-size.md)). That touches every operation for numbers, also those of v1, and has to be written each time.
 - **CLDR for the names,** such as `kilogram`. Easier to read, but longer, and it is made for showing units and not for storing them.
 
+## Changed while it was built
+
+| Detail | Before | Now | Why |
+|---|---|---|---|
+| Who writes both | Only who changes the unit | Everybody who writes a number with a unit | If one changes both, and another one only the number, that number got the wrong unit |
+| No such attribute | Invalid | Nothing happens | If somebody else removes the attribute at the same time, the whole transaction would be lost. And a program for v1.1, which ignores the operation, would accept a file that others don't. |
+
+The simulation in `protocol/tests` checks that no number ever has the unit of another one, with eight people who change, remove and undo both at the same time. One case is left out: somebody removes a number **without** a unit and undoes that, while somebody else adds one with a unit. Then the old number gets that unit.
+To prevent it, undo would have to write that there is no unit, also in documents that have none.
+
 ## Questions
 
-| # | Question | Recommendation |
+The spec owner had the recommendations when deciding to build it on 2026-12-27:
+
+| # | Question | Built as recommended |
 |---|---|---|
 | 1 | Units of UCUM, and currencies of ISO 4217? | **Yes,** by referring to them. The [license](https://ucum.org/license) of UCUM allows using it, but not changed copies of its tables. |
 | 2 | The id 167? | **Yes.** It is the next one after comments, in the range that may be ignored. |

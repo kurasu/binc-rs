@@ -190,6 +190,7 @@ impl NodeStore {
             | Operation::UpdateArray { node, .. }
             | Operation::SpliceArray { node, .. }
             | Operation::RemoveAttribute { node, .. }
+            | Operation::SetUnit { node, .. }
             | Operation::SetTag { node, .. }
             | Operation::RemoveTag { node, .. } => keep(*node),
             Operation::SpliceText { text, .. } | Operation::FormatText { text, .. } => {
@@ -471,6 +472,12 @@ impl Node {
 
     pub fn get_attribute(&self, key: usize) -> Option<&AttributeValue> {
         self.attributes.get(key)
+    }
+
+    /// What a number or the elements of an array are measured in (SP21): a code of UCUM such as `kg`, or of ISO 4217 for
+    /// money. It is as it was stored, and means nothing if the attribute has [another value](AttributeValue::can_have_unit).
+    pub fn get_unit(&self, key: usize) -> Option<&str> {
+        self.attributes.unit(key).map(|unit| &**unit)
     }
 
     pub fn get_string_attribute(&self, key: usize) -> Option<&str> {

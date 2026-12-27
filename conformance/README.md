@@ -3,7 +3,7 @@
 Test files that every implementation of binc should read in the same way, with the expected results as
 text. Nothing here depends on Rust, except for an optional program that runs the tests.
 
-Everything outside of `v1` follows the [draft of binc v1.1](../docs/spec-proposals/binc-v1.1.md), which is not published yet. Only `texts` is from the [draft of v1.2](../docs/spec-proposals/binc-v1.2.md), so an implementation of v1.1 doesn't need it.
+Everything outside of `v1` follows the [draft of binc v1.1](../docs/spec-proposals/binc-v1.1.md), which is not published yet. Only `texts` and `units` are from the [draft of v1.2](../docs/spec-proposals/binc-v1.2.md), so an implementation of v1.1 doesn't need them.
 
 ## Test files
 
@@ -25,6 +25,7 @@ Each case in `vectors/` has up to four files:
 | `arrays` | Binary data, images and arrays, and what is invalid there | SP10 |
 | `times` | Times as attributes, and what is invalid there | SP16 |
 | `texts` | Texts with formats, edits of ranges in texts, strings and names, and what is invalid there | SP19, for v1.2 |
+| `units` | Units of numbers and arrays, and what is invalid there | SP21, for v1.2 |
 | `sources` | Other documents that a document uses, references to nodes, and what is invalid there | SP17 |
 
 An implementation of the current specification should give the right `.tree` for all of `v1`. It also does
@@ -66,6 +67,8 @@ node 0
 
 - A time has the number of its kind, its value, and its zone in quotes, if it has one: `time 2 1799690400000 "Europe/Berlin"`.
 - A reference has the id of the source, or 0, the id of the node, and its name in quotes, if it has one: `reference 1 2 "Walter Sobchak"`.
+
+- The unit of an attribute (SP21) is on its own line after that attribute, also if the value is not a number: ` unit 1 "kg"`.
 
 After the nodes, there is a line for each comment (SP14), ordered by id. Those that are removed, or whose node is gone, are in it as well:
 
@@ -162,7 +165,7 @@ out `info` and `copy`. Without a command, it tests binc-rs, which `cargo test` d
 
 ## The reference reader
 
-`reference/binc.py` is a complete reader in about 720 lines of Python, without dependencies. It needs Python 3.14, which has Zstandard. `reference/blake3.py` is a slow, but short BLAKE3. It was written
+`reference/binc.py` is a complete reader in about 730 lines of Python, without dependencies. It needs Python 3.14, which has Zstandard. `reference/blake3.py` is a slow, but short BLAKE3. It was written
 from the specification and the proposals, independently of binc-rs. As long as both give the same results,
 the expected results don't just repeat a mistake in one of them.
 

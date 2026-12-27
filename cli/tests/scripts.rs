@@ -907,3 +907,78 @@ fn find_files(folder: &std::path::Path, name: &str) -> Vec<PathBuf> {
     }
     found
 }
+
+#[test]
+fn units() {
+    let s = Script::new("units");
+    let run = |arguments: &[&str]| s.run(arguments);
+    run(&["new", "a.binc"]).text();
+    let add = [
+        "add",
+        "a.binc",
+        "--name=Room",
+        "outside=21.5",
+        "count=2",
+        "--unit=outside=Cel",
+    ];
+    assert_eq!(run(&add).text(), "#1\n");
+    let node = "a.binc#1";
+    assert!(run(&["cat", node]).text().contains("outside  21.5 °C\n"));
+    assert!(
+        run(&["tree", "a.binc"])
+            .text()
+            .contains("outside=21.5 °C  count=2")
+    );
+    // Only the number, so that a script can read it
+    assert_eq!(run(&["cat", node, "outside"]).text(), "21.5\n");
+    let value = json!({"version": 1, "type": "f64", "value": 21.5, "unit": "Cel"});
+    assert_eq!(run(&["cat", node, "outside", "--json"]).json(), [value]);
+
+    // It stays when the number changes, and nothing happens if it is the same
+    run(&["set", node, "outside=22.5"]).text();
+    assert_eq!(
+        run(&["cat", node, "outside", "--json"]).json()[0]["unit"],
+        "Cel"
+    );
+    let count = run(&["log", "a.binc"]).text().lines().count();
+    run(&["set", node, "outside=22.5", "--unit=outside=Cel"]).text();
+    assert_eq!(run(&["log", "a.binc"]).text().lines().count(), count);
+    run(&["set", node, "--unit=count=kg"]).text();
+    let edits = r#"{"op": "set", "node": 1, "attributes": {"price": {"type": "f64", "value": 12.5, "unit": "EUR"}}}"#;
+    run_edit(&s, "a.binc", edits).text();
+
+    // An export has them, and an import brings them back
+    let exported = run(&["export", "a.binc"]).text().to_string();
+    run(&["new", "b.binc"]).text();
+    s.run_with(&["import", "-", "b.binc"], &exported).text();
+    let attributes = |ran: Ran| ran.json()[0]["attributes"].clone();
+    let copied = attributes(run(&["cat", "b.binc#1", "--json"]));
+    assert_eq!(copied, attributes(run(&["cat", node, "--json"])));
+    assert_eq!(copied["price"]["unit"], "EUR");
+    assert_eq!(copied["count"]["unit"], "kg");
+
+    run(&["snapshot", "a.binc", "Before"]).text();
+    run(&["set", node, "--unit=count="]).text();
+    assert!(
+        attributes(run(&["cat", node, "--json"]))["count"]
+            .get("unit")
+            .is_none()
+    );
+    let changes = run(&["diff", "a.binc"]).text().to_string();
+    assert!(changes.contains("unit of count: kg ➡ nothing"), "{changes}");
+    let log = run(&["log", "a.binc"]).text().to_string();
+    assert!(log.contains("Set"), "{log}");
+
+    for (arguments, expected) in [
+        (["set", node, "--unit=weight=kg"], (3, "not_found")),
+        (["set", node, "--unit=weight"], (2, "usage")),
+        (["set", node, "--unit="], (2, "usage")),
+    ] {
+        let mut arguments = arguments.to_vec();
+        arguments.push("--json");
+        let (code, kind) = run(&arguments).failed();
+        assert_eq!((code, kind.as_str()), expected, "{arguments:?}");
+    }
+    let text = ["set", node, "note=warm", "--unit=note=kg", "--json"];
+    assert_eq!(run(&text).failed(), (2, "usage".to_string()));
+}

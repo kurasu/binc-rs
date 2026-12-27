@@ -14,6 +14,7 @@ use binc::transaction::Transaction;
 use binc_repo::{DocHandle, Location, LoginInfo, Notice, ServerStatus, View};
 use binc_view::input::{Typed, parse_attribute, parse_like};
 use binc_view::references::reference_target;
+use binc_view::units::set_value;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -650,7 +651,7 @@ impl Tree {
                     return self.set_reference(id, &name, &text);
                 }
                 let new = parse_like(&text, &old)?;
-                self.edit(|tx| tx.set_attribute(id, &name, new))
+                self.edit(|tx| set_value(tx, id, &name, new))
             }
             Target::Comment { node, parent } => {
                 if trimmed.is_empty() {
@@ -694,7 +695,7 @@ impl Tree {
         };
         let field = Field::Attribute(name.clone());
         if let Typed::Value(value) = typed {
-            self.edit(|tx| tx.set_attribute(id, &name, value))?;
+            self.edit(|tx| set_value(tx, id, &name, value))?;
         } else if let Typed::Reference(text) = typed {
             self.set_reference(id, &name, &text)?;
         } else {

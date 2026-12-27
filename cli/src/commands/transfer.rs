@@ -1,7 +1,7 @@
 //! Documents as JSON, with one node on each line, and from there and from XML
 
 use super::Context;
-use super::edit::Editing;
+use super::edit::{Editing, unit_in};
 use crate::address::Address;
 use crate::json::{self, Contents, parse_value};
 use crate::output::{Failure, Result};
@@ -150,7 +150,8 @@ impl Import<'_, '_, '_> {
             }
             let value = parse_value(value, None);
             let value = value.map_err(|e| Failure::usage(format!("{name}: {e}")))?;
-            self.editing.set_value(id, name, value)?;
+            let unit = unit_in(&line.attributes, name)?;
+            self.editing.set_value(id, name, value, unit)?;
         }
         for comment in &line.comments {
             self.add_comment(id, comment)?;
@@ -198,7 +199,7 @@ impl Import<'_, '_, '_> {
                 line => line,
             };
             let value = self.editing.reference(line)?;
-            self.editing.set_value(id, &name, value)?;
+            self.editing.set_value(id, &name, value, None)?;
         }
         Ok(lost)
     }

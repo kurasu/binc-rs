@@ -309,6 +309,11 @@ fn operation() -> impl Strategy<Value = Operation> {
         set_source(number(), any::<u128>()),
         (node_id(), number())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
+        (node_id(), number(), text()).prop_map(|(node, attribute, unit)| Operation::SetUnit {
+            node,
+            attribute,
+            unit
+        }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         info().prop_map(|info| Operation::Snapshot { info }),
@@ -358,6 +363,8 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         }),
         1 => (node(), id())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
+        3 => (node(), 0..2usize, name())
+            .prop_map(|(node, attribute, unit)| Operation::SetUnit { node, attribute, unit }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         5 => comment_edit(0..5usize, node()),
@@ -399,6 +406,7 @@ fn fit(mut operation: Operation, doc: &Document) -> Operation {
         Operation::SetName { node, .. }
         | Operation::SetType { node, .. }
         | Operation::SetAttribute { node, .. }
+        | Operation::SetUnit { node, .. }
         | Operation::SetTag { node, .. } => pick(node),
         _ => {}
     }

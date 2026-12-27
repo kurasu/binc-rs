@@ -10,7 +10,7 @@ Started 2026-12-27. This is for what takes longer to decide than [binc v1.1](bin
 |---|---|---|
 | Texts with formats, and edits of ranges in texts, strings and names, which several people can make at the same time | [SP19](sp19-texts.md) | 87–90 |
 | The rules for these edits, and cursors in the presence, for version 3 of the [live sync protocol](live-sync-protocol.md) | [SP19](sp19-texts.md#the-live-sync-protocol-version-3) | |
-| The unit of an attribute with a number or an array, which programs that only know v1.1 may ignore. Not implemented. | [SP21](sp21-units.md) | 167 |
+| The unit of an attribute with a number or an array, which programs that only know v1.1 may ignore | [SP21](sp21-units.md) | 167 |
 
 The answers in SP19 are where it stands. All of them can still change, until v1.2 is published.
 

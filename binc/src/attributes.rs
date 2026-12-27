@@ -258,6 +258,33 @@ impl AttributeValue {
         crate::reverse::is_same_value(Some(self), Some(other))
     }
 
+    /// Whether a unit says something about this (SP21): it is a number or an array
+    pub fn can_have_unit(&self) -> bool {
+        match self {
+            AttributeValue::U8(_)
+            | AttributeValue::U16(_)
+            | AttributeValue::U24(_)
+            | AttributeValue::U32(_)
+            | AttributeValue::U64(_)
+            | AttributeValue::I8(_)
+            | AttributeValue::I16(_)
+            | AttributeValue::I24(_)
+            | AttributeValue::I32(_)
+            | AttributeValue::I64(_)
+            | AttributeValue::F32(_)
+            | AttributeValue::F64(_)
+            | AttributeValue::Array(_) => true,
+            AttributeValue::String(_)
+            | AttributeValue::Bool(_)
+            | AttributeValue::Uuid(_)
+            | AttributeValue::Binary(_)
+            | AttributeValue::Image(_)
+            | AttributeValue::Time(_)
+            | AttributeValue::Reference(_)
+            | AttributeValue::Text(_) => false,
+        }
+    }
+
     pub(crate) fn too_long_for_display(&self) -> bool {
         match self {
             AttributeValue::String(s) => s.len() > 100,
@@ -324,7 +351,13 @@ pub fn attribute_type(value: &AttributeValue) -> &str {
 #[derive(Debug, Clone, Default)]
 pub struct AttributeStore {
     attributes: Vec<AttributeEntry>,
+    /// `None` as long as there are none, since most nodes have none
+    units: Option<Box<Units>>,
 }
+
+/// The units of attributes (SP21), by the id of the attribute
+#[derive(Debug, Clone, Default)]
+struct Units(Vec<(usize, Arc<str>)>);
 
 #[derive(Debug, Clone)]
 pub struct AttributeEntry {
@@ -333,6 +366,7 @@ pub struct AttributeEntry {
 }
 
 impl AttributeStore {
+    /// The unit stays as it was
     pub fn set(&mut self, key: usize, value: AttributeValue) {
         for a in &mut self.attributes {
             if a.key == key {
@@ -346,6 +380,26 @@ impl AttributeStore {
 
     pub fn remove(&mut self, key: usize) {
         self.attributes.retain(|a| a.key != key);
+        self.set_unit(key, "");
+    }
+
+    /// An empty one is none
+    pub(crate) fn set_unit(&mut self, key: usize, unit: &str) {
+        if unit.is_empty() && self.units.is_none() {
+            return;
+        }
+        let units = &mut self.units.get_or_insert_default().0;
+        units.retain(|(k, _)| *k != key);
+        if !unit.is_empty() {
+            units.push((key, unit.into()));
+        } else if units.is_empty() {
+            self.units = None;
+        }
+    }
+
+    pub fn unit(&self, key: usize) -> Option<&Arc<str>> {
+        let units = &self.units.as_ref()?.0;
+        units.iter().find(|(k, _)| *k == key).map(|(_, unit)| unit)
     }
 
     pub fn get(&self, key: usize) -> Option<&AttributeValue> {

@@ -51,6 +51,9 @@ pub enum Edit {
         /// Those that are written as `minutes=40`
         #[serde(skip)]
         typed: Vec<String>,
+        /// Those that are written as `weight=kg`
+        #[serde(skip)]
+        units: Vec<String>,
     },
     Set {
         node: NodeRef,
@@ -63,6 +66,8 @@ pub enum Edit {
         attributes: Map<String, Value>,
         #[serde(skip)]
         typed: Vec<String>,
+        #[serde(skip)]
+        units: Vec<String>,
     },
     Unset {
         node: NodeRef,
@@ -131,6 +136,15 @@ fn known_value(nodes: &NodeStore, name: &str) -> Option<AttributeValue> {
     let key = nodes.attribute_names.get_index(name)?;
     let mut nodes = nodes.nodes();
     nodes.find_map(|node| node.get_attribute(key).cloned())
+}
+
+/// The unit in the JSON of a value (SP21), if it says anything about that
+pub fn unit_in<'a>(attributes: &'a Map<String, Value>, name: &str) -> Result<Option<&'a str>> {
+    match attributes.get(name).and_then(|value| value.get("unit")) {
+        None => Ok(None),
+        Some(Value::String(unit)) => Ok(Some(unit)),
+        Some(_) => Err(Failure::usage("the unit has to be a text").at(name)),
+    }
 }
 
 impl Editing<'_, '_> {
@@ -216,13 +230,35 @@ impl Editing<'_, '_> {
             .any(|t| nodes.tag_name(*t) == tag))
     }
 
-    pub fn set_value(&mut self, id: NodeId, name: &str, value: AttributeValue) -> Result<()> {
+    /// Without a unit, the attribute keeps the one that it has. An empty one is none.
+    pub fn set_value(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: AttributeValue,
+        unit: Option<&str>,
+    ) -> Result<()> {
         if name.is_empty() {
             return Err(Failure::usage("the name of an attribute can't be empty"));
         }
         let kind = type_of(&value);
-        if !self.value(id, name).is_some_and(|old| old.is_same(&value)) {
+        let is_same = self.value(id, name).is_some_and(|old| old.is_same(&value));
+        let now = self.tx.nodes().node(id).and_then(|n| n.unit(name));
+        let now = now.unwrap_or_default().to_string();
+        let new = unit.unwrap_or(&now);
+        if unit.is_some_and(|unit| !unit.is_empty()) && !value.can_have_unit() {
+            let text = format!("{name} is not a number or an array, so it can't have a unit");
+            return Err(Failure::usage(text));
+        }
+        if is_same && new == now {
+            // Nothing is different
+        } else if is_same && matches!(value, AttributeValue::Array(_)) {
+            // It can be large
+            self.tx.set_unit(id, name, new)?;
+        } else if new.is_empty() && now.is_empty() {
             self.tx.set_attribute(id, name, value)?;
+        } else {
+            self.tx.set_attribute_with_unit(id, name, value, new)?;
         }
         // The next one with this name gets the same type
         let known = self.known.entry(name.to_string()).or_default();
@@ -233,12 +269,13 @@ impl Editing<'_, '_> {
     pub fn set_attributes(&mut self, id: NodeId, attributes: &Map<String, Value>) -> Result<()> {
         for (name, value) in attributes {
             let known = self.known_type(name);
+            let unit = unit_in(attributes, name)?;
             let value = match reference_line(value, known) {
                 Some(line) => line.and_then(|line| self.reference(line)),
                 None => parse_value(value, known).map_err(Failure::usage),
             };
             let value = value.map_err(|e| e.at(name))?;
-            self.set_value(id, name, value)?;
+            self.set_value(id, name, value, unit)?;
         }
         Ok(())
     }
@@ -250,6 +287,7 @@ impl Editing<'_, '_> {
         tags: &[String],
         attributes: &Map<String, Value>,
         typed: &[String],
+        units: &[String],
     ) -> Result<()> {
         if let Some(name) = name
             && self.node(id)?.get_name().unwrap_or_default() != name
@@ -265,6 +303,13 @@ impl Editing<'_, '_> {
             }
         }
         self.set_attributes(id, attributes)?;
+        let mut unit_of = HashMap::new();
+        for text in units {
+            let (name, unit) = text
+                .rsplit_once('=')
+                .ok_or_else(|| Failure::usage(format!("write “{text}” as weight=kg")))?;
+            unit_of.insert(name, unit);
+        }
         for text in typed {
             let nodes = self.tx.nodes();
             let parsed = parse_attribute(text, |name| known_value(nodes, name));
@@ -273,7 +318,14 @@ impl Editing<'_, '_> {
                 Typed::Reference(text) => self.find_reference(&text).map_err(|e| e.at(&name))?,
                 typed => read_value(typed).map_err(Failure::usage)?,
             };
-            self.set_value(id, &name, value)?;
+            let unit = unit_of.remove(name.as_str());
+            self.set_value(id, &name, value, unit)?;
+        }
+        // Those of attributes that are there already
+        for (name, unit) in unit_of {
+            let missing = || Failure::new(Kind::NotFound, format!("there is no {name}"));
+            let value = self.value(id, name).cloned().ok_or_else(missing)?;
+            self.set_value(id, name, value, Some(unit))?;
         }
         Ok(())
     }
@@ -291,6 +343,7 @@ impl Editing<'_, '_> {
                 tags,
                 attributes,
                 typed,
+                units,
             } => {
                 let position = Position {
                     parent,
@@ -301,7 +354,7 @@ impl Editing<'_, '_> {
                 let (parent, index) = self.place(position, None)?;
                 let kind = kind.as_deref().unwrap_or_default();
                 let id = self.tx.insert_node(kind, parent, index)?;
-                self.set_all(id, name, tags, attributes, typed)?;
+                self.set_all(id, name, tags, attributes, typed, units)?;
                 if let Some(label) = label {
                     self.labels.insert(label.clone(), id);
                 }
@@ -314,6 +367,7 @@ impl Editing<'_, '_> {
                 tags,
                 attributes,
                 typed,
+                units,
             } => {
                 let id = self.find(node)?;
                 if let Some(kind) = kind {
@@ -323,7 +377,7 @@ impl Editing<'_, '_> {
                         self.tx.set_type(id, kind)?;
                     }
                 }
-                self.set_all(id, name, tags, attributes, typed)?;
+                self.set_all(id, name, tags, attributes, typed, units)?;
             }
             Edit::Unset {
                 node,

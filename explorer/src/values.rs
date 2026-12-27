@@ -13,6 +13,7 @@ use binc::node_id::NodeId;
 use binc::time::Time;
 use binc_view::input::{TYPES, Typed, parse_as, type_of};
 use binc_view::search::Query;
+use binc_view::units::set_value;
 use binc_view::values::{is_picture, read_image, table};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, PathPromptOptions, Pixels, Point, SharedString,
@@ -172,7 +173,7 @@ fn set_type(
     let value = kept.unwrap_or(start);
     let has_field = !matches!(value, AttributeValue::Bool(_));
     let is_set = store.update(cx, |store, cx| {
-        store.try_edit(cx, |tx| tx.set_attribute(id, name, value))
+        store.try_edit(cx, |tx| set_value(tx, id, name, value))
     });
     if has_field && is_set.is_some() {
         inspector.focus_next = Some((id, Slot::Value(name.to_string())));

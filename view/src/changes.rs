@@ -1,6 +1,8 @@
 //! Changes in words, for the history of a document
 
 use crate::references::describe_value;
+use crate::units::{describe_unit, with_unit};
+use binc::attributes::AttributeValue;
 use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
@@ -85,6 +87,21 @@ pub fn describe_operation(view: &View, operation: &Operation) -> String {
             view.attribute_name(*attribute),
             node(id)
         ),
+        Operation::SetUnit {
+            node: id,
+            attribute,
+            unit,
+        } => {
+            let name = view.attribute_name(*attribute);
+            match unit.as_str() {
+                "" => format!("Removed the unit of {name} of {}", node(id)),
+                unit => format!(
+                    "Set the unit of {name} of {} to {}",
+                    node(id),
+                    describe_unit(unit)
+                ),
+            }
+        }
         Operation::SetTag { node: id, tag } => {
             format!("Tagged {} as {}", node(id), view.tag_name(*tag))
         }
@@ -195,18 +212,36 @@ pub fn describe_difference(
             );
             (text, Changed)
         }
-        Difference::Attribute { id, old: o, new: n } => {
-            let name = new.attribute_name(*id);
+        Difference::Attribute {
+            id: attribute,
+            old: o,
+            new: n,
+        } => {
+            let name = new.attribute_name(*attribute);
+            let describe = |view: &View, v: &AttributeValue| {
+                let text = describe_value(view.nodes(), v);
+                match view.get(id) {
+                    Some(node) => with_unit(text, node, *attribute),
+                    None => text,
+                }
+            };
             let (o, n) = (o.as_ref(), n.as_ref());
             let (o, n) = (
-                value(o.map(|v| describe_value(old.nodes(), v))),
-                value(n.map(|v| describe_value(new.nodes(), v))),
+                value(o.map(|v| describe(old, v))),
+                value(n.map(|v| describe(new, v))),
             );
             // Arrays and images are described by their size
             let text = match o == n {
                 true => format!("{node}, {name}: {n}, with other contents"),
                 false => format!("{node}, {name}: {o} ➡ {n}"),
             };
+            (text, Changed)
+        }
+        Difference::Unit { id, old, new: unit } => {
+            let name = new.attribute_name(*id);
+            let shown =
+                |unit: &Option<String>| value(unit.as_deref().map(|u| describe_unit(u).into()));
+            let text = format!("{node}, unit of {name}: {} ➡ {}", shown(old), shown(unit));
             (text, Changed)
         }
         Difference::Tag { id, is_set } => {

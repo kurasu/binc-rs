@@ -28,6 +28,12 @@ pub enum Difference {
         old: Option<AttributeValue>,
         new: Option<AttributeValue>,
     },
+    /// What an attribute is measured in (SP21). Not mentioned if the attribute itself is new or gone.
+    Unit {
+        id: usize,
+        old: Option<String>,
+        new: Option<String>,
+    },
     Tag {
         id: usize,
         is_set: bool,
@@ -136,6 +142,14 @@ fn compare_content(old: &Node, new: &Node, result: &mut Vec<(NodeId, Difference)
                 id,
                 old: values.0.cloned(),
                 new: values.1.cloned(),
+            });
+        }
+        let units = (old.get_unit(id), new.get_unit(id));
+        if values.0.is_some() && values.1.is_some() && units.0 != units.1 {
+            add(Difference::Unit {
+                id,
+                old: units.0.map(str::to_string),
+                new: units.1.map(str::to_string),
             });
         }
     }

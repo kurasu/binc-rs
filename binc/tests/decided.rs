@@ -159,6 +159,25 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             },
             "eb 03 00 01 61",
         ),
+        // The examples in SP21
+        (
+            167,
+            Operation::SetUnit {
+                node: NodeId::ROOT_NODE,
+                attribute: 0,
+                unit: "kg".to_string(),
+            },
+            "58 05 00 00 02 6b 67",
+        ),
+        (
+            167,
+            Operation::SetUnit {
+                node,
+                attribute: 2,
+                unit: "".to_string(),
+            },
+            "58 03 01 02 00",
+        ),
         (24, Operation::SetTag { node, tag: 2 }, "e7 02 01 02"),
         (25, Operation::RemoveTag { node, tag: 2 }, "e6 02 01 02"),
         (

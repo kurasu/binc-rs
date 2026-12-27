@@ -84,7 +84,7 @@ A document is opened as a whole, so this is for what fits into memory, and not a
 
 ## What was tried
 
-On 2026-12-27, with two small scripts and the Python library, which aren't part of the repository. **The units were still texts in an attribute `unit`,** because nothing has `Set Unit` yet:
+On 2026-12-27, with two small scripts and the Python library, which aren't part of the repository. **The units were still texts in an attribute `unit`,** because nothing had `Set Unit` then:
 
 - **A file as `np.save` writes it,** with 600 × 2 floats of 32 bits, in Fortran order and little-endian, became the document at the top. It was made by hand from the description of the format, because NumPy wasn't there. **NumPy itself wasn't tried.**
 - **The second script** knew only this page, and nothing about the first. It drew both curves with their names, units and the time of the first value, and left a gap where the numbers were NaN.
@@ -92,7 +92,7 @@ On 2026-12-27, with two small scripts and the Python library, which aren't part 
 
 ## What it needs
 
-[Set Unit](../spec-proposals/sp21-units.md), which is accepted, but not implemented. Programs that don't know it still show the numbers and their names. For it to be useful, the Python library needs one function each to save and load a NumPy array. The explorer could plot arrays with one dimension.
+[Set Unit](../spec-proposals/sp21-units.md), which binc-rs has since 2026-12-27. Programs that don't know it still show the numbers and their names. For it to be useful, the Python library needs one function each to save and load a NumPy array. The explorer could plot arrays with one dimension.
 
 ## Questions
 

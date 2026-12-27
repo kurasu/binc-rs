@@ -103,6 +103,9 @@ impl OperationIds {
     pub const SET_COMMENT_TEXT: u64 = 164;
     pub const RESOLVE_COMMENT: u64 = 165;
     pub const REMOVE_COMMENT: u64 = 166;
+
+    // SP21
+    pub const SET_UNIT: u64 = 167;
 }
 
 /// A reader may ignore an unknown operation with one of these ids: it doesn't change the document (SP8)
@@ -229,6 +232,15 @@ pub enum Operation {
 
     /// Remove an attribute from a node, if it has it (SP2)
     RemoveAttribute { node: NodeId, attribute: usize },
+
+    /// Say what the number or the array in an attribute is measured in (SP21), if the node has it. It stays when the value
+    /// changes. A program that doesn't know this may ignore it, because the nodes stay the same.
+    SetUnit {
+        node: NodeId,
+        attribute: usize,
+        /// Empty for none
+        unit: String,
+    },
 
     /// Set a tag on a node, unless it has it already
     SetTag { node: NodeId, tag: usize },
@@ -656,6 +668,17 @@ impl Operation {
                 nodes.check_id(*attribute)?;
                 nodes.node_mut(*node)?.attributes.remove(*attribute);
             }
+            Operation::SetUnit {
+                node,
+                attribute,
+                unit,
+            } => {
+                nodes.check_id(*attribute)?;
+                let attributes = &mut nodes.node_mut(*node)?.attributes;
+                if attributes.get(*attribute).is_some() {
+                    attributes.set_unit(*attribute, unit);
+                }
+            }
             Operation::SetTag { node, tag } => {
                 nodes.check_id(*tag)?;
                 nodes.node_mut(*node)?.set_tag(*tag);
@@ -863,7 +886,10 @@ impl Operation {
                 f(IdKind::Node, false, &mut node.id);
                 f(IdKind::Attribute, false, attribute);
             }
-            Operation::RemoveAttribute { node, attribute } => {
+            Operation::RemoveAttribute { node, attribute }
+            | Operation::SetUnit {
+                node, attribute, ..
+            } => {
                 f(IdKind::Node, false, &mut node.id);
                 f(IdKind::Attribute, false, attribute);
             }
@@ -1215,6 +1241,11 @@ impl Operation {
                 let attribute = r.read_length()?;
                 Ok(Operation::RemoveAttribute { node, attribute })
             }
+            OperationIds::SET_UNIT => Ok(Operation::SetUnit {
+                node: r.read_id()?,
+                attribute: r.read_length()?,
+                unit: r.read_string()?,
+            }),
             OperationIds::REMOVE_TAG => {
                 let node = r.read_id()?;
                 let tag = r.read_length()?;
@@ -1375,6 +1406,15 @@ impl Operation {
                 w.write_id(node)?;
                 w.write_length(*attribute)
             }
+            Operation::SetUnit {
+                node,
+                attribute,
+                unit,
+            } => {
+                w.write_id(node)?;
+                w.write_length(*attribute)?;
+                w.write_string(unit)
+            }
             Operation::SetTag { node, tag } => {
                 w.write_id(node)?;
                 w.write_length(*tag)
@@ -1498,6 +1538,7 @@ impl Operation {
             Operation::DefineTagName { id: _, name: _ } => OperationIds::DEFINE_TAG_NAME,
             Operation::SetSource { .. } => OperationIds::SET_SOURCE,
             Operation::RemoveAttribute { .. } => OperationIds::REMOVE_ATTRIBUTE,
+            Operation::SetUnit { .. } => OperationIds::SET_UNIT,
             Operation::SetTag { node: _, tag: _ } => OperationIds::ADD_TAG,
             Operation::RemoveTag { node: _, tag: _ } => OperationIds::REMOVE_TAG,
             Operation::SetAttribute {
@@ -1642,6 +1683,20 @@ impl Operation {
                 id1 == id2
             }
 
+            // SetUnit: last unit wins for the same attribute
+            (
+                Operation::SetUnit {
+                    node: node1,
+                    attribute: attr1,
+                    ..
+                },
+                Operation::SetUnit {
+                    node: node2,
+                    attribute: attr2,
+                    ..
+                },
+            ) => node1 == node2 && attr1 == attr2,
+
             // SetCommentText: last text wins for the same comment
             (
                 Operation::SetCommentText { id: id1, .. },
@@ -1705,6 +1760,11 @@ impl Display for Operation {
             Operation::RemoveAttribute { node, attribute } => {
                 write!(f, "RemoveAttribute({}, {})", node, attribute)
             }
+            Operation::SetUnit {
+                node,
+                attribute,
+                unit,
+            } => write!(f, "SetUnit({node}, {attribute} in '{unit}')"),
             Operation::SetTag { node, tag } => write!(f, "SetTag({}, {})", node, tag),
             Operation::RemoveTag { node, tag } => write!(f, "RemoveTag({}, {})", node, tag),
             Operation::SetAttribute {

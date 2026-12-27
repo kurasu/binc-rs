@@ -1,9 +1,11 @@
 # SP19: Texts that several people edit
 
 Status: **accepted** by the spec owner on 2026-12-26, with paragraphs as nodes instead of one large text, and with edits of ranges for strings as well. Part of the [draft of v2](binc-v2.md). Format change: four new operations.
-The live sync protocol gets a rule for positions, and cursors in the presence. Implemented in binc-rs, and the format also in the Python reader.
+Implemented in binc-rs, and the format also in the Python reader.
 
-Some details were chosen while it was built, after that decision. **They are marked with †, and are still to be confirmed.**
+**What it adds to the [live sync protocol](live-sync-protocol.md) is for version 3 of that:** the rules for positions and places, and cursors in the presence. binc-rs has these already, but still announces version 2.
+
+Some details were chosen while it was built, after that decision. The spec owner confirmed them on 2026-12-27. They are marked with **†**.
 
 ## Problem
 
@@ -110,7 +112,9 @@ a5 07 01 03 06 05 07 03 00       Move Text: 5 bytes at 6 to the start of attribu
 
 More are in [`conformance/vectors/texts`](../../conformance/README.md).
 
-## The live sync protocol
+## The live sync protocol, version 3
+
+Everything in this section is for version 3 of the protocol. In version 2, there are no rules for texts. The operations above belong to the format, which has its own version.
 
 ### Positions
 
@@ -243,4 +247,5 @@ On 2026-12-26:
 | 9 | Comments on ranges, and pictures and tables inside of a text? | Later |
 | 10 | Can ordinary strings be edited by ranges too? | Yes |
 
-**To be confirmed (†):** the field that can be the name of a node, the layout of `Move Text`, the rules for the ends of moved ranges and for places, and a node for each end of a selection.
+**†** Details that were confirmed afterwards, on 2026-12-27: the field that can be the name of a node, the layout of `Move Text`, the rules for the ends of moved ranges and for places, and a node for each end of a selection. On the same day, the spec owner
+put what concerns the protocol into version 3 of it.

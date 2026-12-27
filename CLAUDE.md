@@ -101,7 +101,7 @@ Java implementation — avoid unless asked.
 
 ## Live sync protocol (`protocol/src`)
 
-Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. `message.rs` has the
+Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the spec owner. What SP19 adds for texts is for **version 3** of it, but `PROTOCOL_VERSION` is still 2. `message.rs` has the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to

@@ -7,6 +7,8 @@ some additions listed [at the end](#to-be-decided). A separately versioned appen
 Version 2 has the same messages as version 1, but the hash is that of [SP12](sp12-checkpoints.md), a client doesn't have to compute it, and
 the server adds checkpoints. Version 1 was a draft, and nobody has to support it.
 
+**Version 3** is going to add what several people need to edit the same text ([SP19](sp19-texts.md)). Those parts are marked with it here.
+
 ## Purpose
 
 Any number of clients edit one document at the same time through a server that knows nothing about the
@@ -265,10 +267,10 @@ The client does the same with its queue when it receives a change by somebody el
 A transaction that was sent already can still be accepted after the client has given it up. Then it is a change like that of
 somebody else.
 
-### Positions in texts
+### Positions in texts (version 3)
 
-Edits of ranges in texts, strings and names ([SP19](sp19-texts.md)) are not rejected if others have changed the same text. The server moves their positions past those changes, and also corrects the places of new nodes when a paragraph
-was split. The [rules](sp19-texts.md#the-live-sync-protocol) are part of this protocol, since clients have to do the same with their queue. Only after somebody has replaced the whole text, the transaction is rejected as for arrays.
+**For version 3 of the protocol.** Edits of ranges in texts, strings and names ([SP19](sp19-texts.md)) are not rejected if others have changed the same text. The server moves their positions past those changes, and also corrects the places of new nodes when a paragraph
+was split. The [rules](sp19-texts.md#the-live-sync-protocol-version-3) are part of the protocol then, since clients have to do the same with their queue. Only after somebody has replaced the whole text, the transaction is rejected as for arrays.
 
 ### Operations that the server doesn't know
 
@@ -309,7 +311,7 @@ that never sends `Present` gets no `Person`, and nobody hears about it.
   [logged in](#logging-in): for them, the server uses the name that it knows.
 - The ids are real ones. A client leaves out nodes that the server has not confirmed, and sends them once they are. The
   server doesn't check them: a node can be gone, or be unknown to the receiver for a moment, which ignores it then.
-- After the ids, there can be a selection in texts, with the revision that it is for. The server and all clients shift it with every change, so nobody sends it again because of typing. See [SP19](sp19-texts.md#cursors).
+- **In version 3,** there can be a selection in texts after the ids, with the revision that it is for. The server and all clients shift it with every change, so nobody sends it again because of typing. See [SP19](sp19-texts.md#cursors).
 - A name has at most 256 bytes, and there are at most 1000 ids. More is malformed.
 - A client should wait for `Done` before it sends the next one, and then only send the latest state.
 - When a client's connection is lost, it doesn't know who is there until it has opened the document again.

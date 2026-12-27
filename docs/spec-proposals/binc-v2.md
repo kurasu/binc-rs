@@ -38,7 +38,6 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 
 ## To be decided
 
-- **Details of texts** that were chosen while they were built, marked with † in [SP19](sp19-texts.md).
 - **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
   they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
 - **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 to 166 are settled.

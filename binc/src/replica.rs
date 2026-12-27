@@ -1380,9 +1380,10 @@ impl Replica {
                 }
                 if is_ahead {
                     self.hidden.extend(draft.info.id);
-                    for moved in [&mut self.moved, &mut unknown] {
-                        draft.note_with(moved, &nodes, &self.aliases, &nodes, Moved::note_all);
-                    }
+                    // What the user does in its texts from now on is moved past it later, see `join_hidden`. In arrays, that
+                    // isn't possible. The other drafts that are ahead may have been made with what it did.
+                    draft.note(&mut self.moved, &nodes, &self.aliases, &nodes);
+                    draft.note_with(&mut unknown, &nodes, &self.aliases, &nodes, Moved::note_all);
                 } else if draft.moves_elements() {
                     // From now on, the user makes edits without it, so it must not become possible again
                     let draft = draft.clone();

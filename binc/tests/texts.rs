@@ -1,6 +1,7 @@
 //! Several people who change the same text (SP19)
 
 use binc::alias::{AliasMap, Origin};
+use binc::array::Array;
 use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::Error;
@@ -770,4 +771,105 @@ fn typing_in_a_removed_paragraph_in_an_older_copy() {
     type_in(&mut a, 1, 3, "z");
     server.update(&mut a);
     assert_eq!(paragraphs(a.nodes()), ["xabcd", "gzh"]);
+}
+
+/// A program starts again with an older copy, and the user goes on typing in the same text. What was typed before that is hidden
+/// until the rest arrives. It can be rejected after that, or the user doesn't want to send it again before.
+#[test]
+fn typing_in_the_same_text_in_an_older_copy() {
+    let places = (0..=4).flat_map(|x| (0..=4).map(move |y| (x, y)));
+    let cases = [(false, false), (true, false), (true, true)];
+    for ((x, y), (is_rejected, is_unclear)) in places.flat_map(|p| cases.map(|c| (p, c))) {
+        let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+        let older = a.confirmed().clone();
+        type_in(&mut b, 0, 2, "ooo");
+        server.accept(&b).unwrap();
+        server.update(&mut a);
+        let moved = |at: usize| if at > 2 { at + 3 } else { at };
+        type_in(&mut a, 0, moved(x), "x");
+
+        let mut unconfirmed = a.unconfirmed();
+        (unconfirmed.sent, unconfirmed.unclear) = (1, usize::from(is_unclear));
+        let mut a = Replica::resume(Uuid::from_u128(3), older, unconfirmed);
+        type_in(&mut a, 0, y, "y");
+        type_in(&mut a, 0, y + 1, "z");
+        assert!(a.drafts().all(|d| d.known.is_some()));
+        // At the same place, the later one goes in front
+        let mut expected = String::from("abcd");
+        let mut insert = |at: usize, letters: &str| expected.insert_str(at, letters);
+        insert(2, "ooo");
+        if !is_rejected {
+            insert(moved(x), "x");
+        }
+        let is_behind = !is_rejected && x < y;
+        insert(moved(y) + usize::from(is_behind), "yz");
+
+        let shown = paragraphs(a.nodes());
+        a.discard_unclear();
+        assert_eq!(paragraphs(a.nodes()), shown);
+        server.update(&mut a);
+        if is_rejected && !is_unclear {
+            a.reject_first();
+            a.update_view();
+        }
+        let case = format!("{x} {y} {is_rejected} {is_unclear}");
+        assert_eq!(paragraphs(a.nodes()), [expected.as_str()], "{case}");
+        server.accept(&a).unwrap();
+        server.update(&mut a);
+        assert_eq!(a.drafts().len(), 0);
+        assert_eq!(paragraphs(a.nodes()), [expected.as_str()], "{case}");
+        a.undo();
+        assert_eq!(
+            paragraphs(a.nodes()),
+            [expected.replace("yz", "")],
+            "{case}"
+        );
+    }
+}
+
+/// The change from before has joined two paragraphs, and the second one is still there in the older copy
+#[test]
+fn typing_in_a_joined_paragraph_in_an_older_copy() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd", "efgh"]);
+    let older = a.confirmed().clone();
+    type_in(&mut b, 1, 0, "ooo");
+    server.accept(&b).unwrap();
+    server.update(&mut a);
+    join(&mut a, 1);
+
+    let mut a = Replica::resume(Uuid::from_u128(3), older, a.unconfirmed());
+    assert_eq!(paragraphs(a.nodes()), ["abcd", "efgh"]);
+    type_in(&mut a, 1, 1, "z");
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["abcdoooezfgh"]);
+}
+
+/// Nobody can move positions in arrays, so an edit of one that has a hidden change is not possible, unless it was replaced after that
+#[test]
+fn editing_an_array_in_an_older_copy() {
+    let rows = |n: usize| Array::new(&[n], &vec![7u32; n]).unwrap();
+    let cases = [(false, false), (false, true), (true, false), (true, true)];
+    for (is_replaced, is_same) in cases {
+        let mut server = Server::new("");
+        server.change(|tx| tx.set_attribute(ROOT, "rows", rows(4)));
+        let mut a = server.client(1);
+        let older = a.confirmed().clone();
+        server.change(|tx| match is_same {
+            true => tx.splice_array(ROOT, "rows", 0, 0, 1, &rows(0)),
+            false => tx.set_name(ROOT, "later"),
+        });
+        server.update(&mut a);
+        a.transact(|tx| tx.splice_array(ROOT, "rows", 0, 0, 1, &rows(0)))
+            .unwrap();
+        if is_replaced {
+            a.transact(|tx| tx.set_attribute(ROOT, "rows", rows(8)))
+                .unwrap();
+        }
+        let mut a = Replica::resume(Uuid::from_u128(3), older, a.unconfirmed());
+        a.transact(|tx| tx.update_array(ROOT, "rows", &[2], &rows(1)))
+            .unwrap();
+        server.update(&mut a);
+        let last = a.drafts().last().unwrap();
+        assert_eq!(last.known.is_some(), is_replaced);
+    }
 }

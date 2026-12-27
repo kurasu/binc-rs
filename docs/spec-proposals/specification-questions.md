@@ -2,6 +2,12 @@
 
 The [draft of the specification of v1.1](../specification-v1.1.md) was written on 2026-12-27 from the proposals. This page has what they leave open, for the spec owner.
 
+It is the published text of v1 (commit `82c3cae`) with as few changes as possible: 7 of its 140 lines are different, and everything else is added. This shows the difference, if the `binc` repository is next to this one:
+
+```bash
+git -C ../binc show 82c3cae:SPECIFICATION.md | diff -u - docs/specification-v1.1.md
+```
+
 ## To be decided
 
 The draft says what binc-rs does today, except where noted.
@@ -18,19 +24,19 @@ The draft says what binc-rs does today, except where noted.
 
 No proposal says these. All readers do it like this, so the text does as well. Whatever is wrong here can still be changed.
 
-| Chapter | Addition |
+| Section | Addition |
 |---|---|
-| 2 | The first id for attributes is 0. SP9 only says it for tags. |
-| 3 | A version lower than 1 is refused, too. SP20 only has higher ones. |
-| 3, 9 | If something is inside of a transaction that is not allowed there, that operation is the invalid one, and not the transaction. An invalid operation is also reported if its transaction is incomplete. |
-| 4 | Two ids can't both have the empty name. |
-| 7 | A program keeps the bytes of a NaN. |
-| 8 | Bools in arrays can have any byte, which is kept. Everything but 0 is true, as for `Set Bool`. |
-| 8 | A frame can't have a dictionary id, also not 0, which RFC 8878 allows as "none". |
-| 8 | With compression 2, the distance is there even if the array has no elements. |
-| 8 | A dimension stays below 2<sup>63</sup> also after a splice, if there are no elements. |
-| 11 | Only checkpoints in the part of the file that is used are checked. |
-| 12 | Compaction keeps the sources, and the highest comment id. SP11 is older than the first, and SP14 has the second. |
+| Other IDs | The first id for attributes is 0. SP9 only says it for tags. |
+| File Header | A version lower than 1 is refused, too. SP20 only has higher ones. |
+| Transaction, Incomplete Files | If something is inside of a transaction that is not allowed there, that operation is the invalid one, and not the transaction. An invalid operation is also reported if its transaction is incomplete. |
+| Names | Two ids can't both have the empty name. |
+| Set UUID and Numbers | A program keeps the bytes of a NaN. |
+| Array Elements | Bools in arrays can have any byte, which is kept. Everything but 0 is true, as for `Set Bool`. |
+| Array Compression | A frame can't have a dictionary id, also not 0, which RFC 8878 allows as "none". |
+| Array Compression | With compression 2, the distance is there even if the array has no elements. |
+| Invalid Arrays | A dimension stays below 2<sup>63</sup> also after a splice, if there are no elements. |
+| Checkpoint | Only checkpoints in the part of the file that is used are checked. |
+| Compaction | Compaction keeps the sources, and the highest comment id. SP11 is older than the first, and SP14 has the second. |
 
 ## How it was checked
 
@@ -40,4 +46,6 @@ No proposal says these. All readers do it like this, so the text does as well. W
 - **Random files:** binc-rs and the reference reader had the same result for 90,000 of them, and the third reader and the reference reader for 64,000, after that difference was taken out.
 - What the third reader had to guess is in the text now, or in the tables above. Four test files were added for it.
 
-What a **writer** should do (chapter 12) was only compared with the proposals and binc-rs by reading, and not tested like this.
+- **After that,** the text got its present form, which has the rules in other places and in fewer words. The examples were tested again, but nobody has written another reader from this form.
+
+What a **writer** should do was only compared with the proposals and binc-rs by reading, and not tested like this.

@@ -13,8 +13,8 @@ fn text() -> String {
 }
 
 /// The text of a chapter, without the ones after it
-fn chapter(text: &str, number: usize) -> &str {
-    let start = text.find(&format!("\n## {number}. ")).unwrap();
+fn chapter<'t>(text: &'t str, name: &str) -> &'t str {
+    let start = text.find(&format!("\n## {name}\n")).unwrap();
     let end = text[start + 1..].find("\n## ");
     &text[start..end.map_or(text.len(), |end| start + 1 + end)]
 }
@@ -30,40 +30,36 @@ fn examples_are_one_file() {
     let text = text();
     let mut file = b"binc\0\0\0\x01".to_vec();
     let mut operations = 0;
-    for number in 5..=10 {
-        for line in code_blocks(chapter(&text, number)).flat_map(str::lines) {
-            // The picture of the pieces has no bytes
-            if let Some((bytes, _)) = line.split_once("  # ") {
-                file.extend(parse_hex(bytes).unwrap());
-                operations += 1;
-            }
-        }
+    let example = chapter(&text, "Example");
+    let mut blocks = code_blocks(example);
+    for line in blocks.next().unwrap().lines() {
+        let (bytes, _) = line.split_once("  # ").unwrap();
+        file.extend(parse_hex(bytes).unwrap());
+        operations += 1;
     }
 
     let loaded = Document::load(&mut &file[..]).unwrap();
     assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
-    let result = chapter(&text, 15);
-    assert_eq!(
-        dump_tree(&loaded.document.nodes),
-        code_blocks(result).next().unwrap()
-    );
+    assert_eq!(dump_tree(&loaded.document.nodes), blocks.next().unwrap());
     let info = dump_info(&loaded);
     let hash = info.lines().find_map(|l| l.strip_prefix("hash ")).unwrap();
-    assert!(result.contains(hash), "{info}");
+    assert!(example.contains(hash), "{info}");
     let size = format!("{} bytes and {operations} operations", file.len());
-    assert!(result.contains(&size), "{size}");
+    assert!(example.contains(&size), "{size}");
 }
 
-/// Every operation has its place in the list, and the headings have the same ids
+/// Every operation has a section with its id, or is in the table of those with a value of a fixed size
 #[test]
 fn list_of_operations() {
     let text = text();
     let mut listed = BTreeSet::new();
-    for row in chapter(&text, 14).lines().filter(|l| l.starts_with("| ")) {
-        let cells: Vec<_> = row.split('|').map(str::trim).collect();
-        for i in [1, 5] {
-            listed.extend(cells.get(i).and_then(|c| c.parse::<usize>().ok()));
-        }
+    for line in text.lines() {
+        let id = match line.strip_prefix("Operation ID = ") {
+            Some(id) => id,
+            None if line.contains("| Set ") => line.split('|').nth(1).unwrap().trim(),
+            None => continue,
+        };
+        assert!(listed.insert(id.parse::<usize>().unwrap()), "{line}");
     }
     let expected = (1..=10)
         .chain([20, 24, 25, 33])
@@ -72,12 +68,6 @@ fn list_of_operations() {
         .chain(78..=86)
         .chain(160..=166);
     assert_eq!(listed, expected.collect());
-    for heading in text.lines().filter(|l| l.starts_with("### ")) {
-        for part in heading.split('(').skip(1) {
-            let id = part.split(')').next().unwrap().parse().unwrap();
-            assert!(listed.contains(&id), "{heading}");
-        }
-    }
 }
 
 /// Links inside of the text lead somewhere

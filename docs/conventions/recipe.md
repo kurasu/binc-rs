@@ -11,7 +11,7 @@ How to cook something, in a collection that grows over years. The [rules for all
 | `yield` | String: how much it makes, such as `4 servings` or `2 loaves`, an [amount](#amounts) | `recipeYield` |
 | `prep-time`, `cook-time`, `total-time` | Lengths | `prepTime`, `cookTime`, `totalTime` |
 | `photo` | Image, [in the document](../spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `image` |
-| `added` | A moment, as for a [bookmark](bookmark.md) | |
+| `added` | A moment | |
 | Tags | Labels that people choose, such as `soup`, `quick`, `vegan` | `recipeCategory`, `recipeCuisine`, `keywords` |
 | Nodes of type `binc.ingredient` in it | What it needs, in order | `recipeIngredient` |
 | Nodes of type `binc.step` in it | What to do, in order | `recipeInstructions` |
@@ -68,7 +68,7 @@ The order between ingredients and steps means nothing. A program can show all in
 
 To cook for more people, a program reads the number at the beginning: `300`, `1.5`, `1/2`, `1 1/2` or `2-3`, with a point and not a comma. The rest is the unit, in any language. If there is no number, as in `a little`, the amount stays as it is.
 
-**So this doesn't need [exact numbers with a unit](../spec-proposals/sp21-amounts.md) in the format.** If those come, they can be a second field [next to the text](about.md#a-reference-next-to-a-text), which programs from before don't miss. Units aren't converted by the convention: a cup isn't the same everywhere.
+**So this doesn't need [units](../spec-proposals/sp21-units.md) or exact numbers.** A number with a unit can be a second field later, [next to the text](about.md#a-reference-next-to-a-text), which programs from before don't miss. Units aren't converted by the convention: a cup isn't the same everywhere.
 
 ## With other things
 
@@ -95,7 +95,6 @@ Nothing in the format.
 |---|---|---|
 | 1 | Is an amount the text that somebody wrote? | **Yes.** "A pinch" and "2-3" are normal, and nothing has to wait. |
 | 2 | Are steps plain text? | **Yes** |
-| 3 | Is `added` stored, or taken from the history? | **Both:** stored, and from the history [where it is missing](../conventions-ideas.md#when-something-was-added) |
 
 ## Changes
 

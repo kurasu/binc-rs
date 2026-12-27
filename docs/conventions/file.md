@@ -9,7 +9,7 @@ A small file that is kept with something: a ticket, an invoice, a warranty, a fo
 | Name of the node | The name of the file, such as `ticket.pdf` | [`FILENAME`](https://www.rfc-editor.org/rfc/rfc8607.html#section-4.2) |
 | `data` | Binary data or an image: [the contents](../spec-proposals/sp10-binary-and-arrays.md) | `ATTACH` |
 | `media-type` | String, such as `application/pdf` | `FMTTYPE` |
-| `added` | A moment, as for a [bookmark](bookmark.md) | |
+| `added` | A moment | |
 | `text` | What somebody has written about it | |
 
 - **Directly in a [task](task.md), an [event](event.md), a [person](person.md) or anything else, it belongs to that.** Otherwise, [`about`](about.md) can say what it belongs to. In a folder, it is just a file that somebody keeps.

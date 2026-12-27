@@ -94,12 +94,13 @@ be managed in one document, and used in many others that only read it. Tools can
 | Name of the node | | The title, or the name of a person. So generic tools show something useful. |
 | `uid` | String | See above |
 | `text` | String | A description, plain, with several lines |
+| `added` | A moment | When it was added, for what people collect over years, such as [bookmarks](conventions/bookmark.md). The program that adds it writes this, and an import keeps the time from the other program. If it is missing, the time is unknown. It is never taken from the history. |
 | `about` | Reference | What this belongs to, if it isn't directly in it, see [there](conventions/about.md). Since 2026-12-27. |
 | Tags | | Labels that people choose, such as `urgent`. Never what a program needs to work, so that a label can't change the meaning. |
 | Order of nodes | | The order that people have chosen |
 | Comments | | Those of the format, [SP14](spec-proposals/sp14-comments.md) |
 
-Who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time. The one exception is `added` of a [bookmark](conventions/bookmark.md).
+Otherwise, who made something and when isn't stored again, since the history has it. After old history was removed it is unknown, and an export has to use another time.
 
 **Times** are used for two purposes:
 

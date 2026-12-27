@@ -32,7 +32,7 @@ passes them on.
 
 All ids up to 204 take one byte.
 
-Assigned so far: 160 is a transaction (SP1), 161 a checkpoint (SP12), 162 a snapshot (SP13), 163 to 166 comments (SP14).
+Assigned so far: 160 is a transaction (SP1), 161 a checkpoint (SP12), 162 a snapshot (SP13), 163 to 166 comments (SP14), 167 a unit (SP21).
 
 ## Effect on binc-rs
 

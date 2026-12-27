@@ -8,8 +8,8 @@ Which other data could several applications share, beyond [tasks, events, people
 
 ## Summary
 
-- **Seven drafts work with v1.1 as it is.** They complete contacts, add recipes and data, and have the small parts that everything needs: a place, a file, a reminder.
-- **An amount needs the format.** 12.50 EUR as an exact value is a [proposal for v1.2](spec-proposals/sp21-amounts.md). Recipes and arrays don't wait for it.
+- **Six of the seven drafts work with v1.1 as it is,** and the one for arrays needs units. They complete contacts, add recipes and data, and have the small parts that everything needs: a place, a file, a reminder.
+- **Units are a part of the format,** by the spec owner's decision: [Set Unit](spec-proposals/sp21-units.md) for any number or array. The draft for arrays uses it. Exact numbers for money are still missing.
 - **Notes are the largest gap** for collecting, and the reason to finish the texts of v1.2.
 - **Many ideas need no type.** A project is a task with tasks in it, a shopping list is a list of tasks, and a trip is a folder.
 
@@ -18,7 +18,7 @@ Which other data could several applications share, beyond [tasks, events, people
 | 1 | [Organization](conventions/organization.md) | **Now,** draft | Without it, an import of an address book makes people of companies |
 | 2 | [Place](conventions/place.md) | **Now,** draft | Something to remember by itself, and events have one |
 | 3 | [Recipe](conventions/recipe.md) | **Now,** draft | Collected for years, a good standard, and many programs |
-| 4 | [Array with a meaning](conventions/array.md) | **Now,** draft | The format has the numbers. Units and axes are all that is missing to plot them elsewhere. |
+| 4 | [Array with a meaning](conventions/array.md) | **With [units](spec-proposals/sp21-units.md),** draft | The format has the numbers, and gets their units. Axes are all that is missing to plot them elsewhere. |
 | 5 | [File](conventions/file.md) | **Now,** draft, for small ones | Invoices, warranties, tickets. Large ones follow with v1.2. |
 | 6 | [`about`, and a reference next to a text](conventions/about.md) | **Accepted,** two rules | 1, 2, 5 and 7 use them |
 | 7 | [Reminder](conventions/reminder.md) | **Now,** draft | The first thing that a second calendar misses |
@@ -26,13 +26,13 @@ Which other data could several applications share, beyond [tasks, events, people
 | 9 | [Books, films and music](#9-books-films-and-music) | Next | What people collect most after the above. Not looked into yet. |
 | 10 | [Highlights](#10-highlights) | Later | What to remember of a page or a book, with a good standard |
 | 11 | [Mail and chat, as a store](#11-mail-and-chat-as-a-store) | Later | Kept and searched for years, so it fits. A large mailbox has to be split, and that has to be worked out first. |
-| 12 | [Expenses](#12-expenses) | Later, after amounts | Joins people, events and files |
+| 12 | [Expenses](#12-expenses) | Later, after exact numbers | Joins people, events and files |
 | 13 | [Time spent](#13-time-spent) | Later, when a program needs it | Possible today, and fits tasks and people well |
 | 14 | [Groups of people](#14-groups-of-people) | Later | Tags are enough until a team is assigned to something |
 | 15 | [Labels](#15-labels) | Later | A color and a meaning for a tag, for many documents |
 | 16 | [Photos and other media](#16-photos-and-other-media) | Later, after references to large media | What they list isn't in the document |
 | 17 | [Boards and diagrams](#17-boards-diagrams-and-presentations) | Later | Everything else can be put on one, but no program needs it yet |
-| 18 | [Single measurements](#18-single-measurements) | Later, after amounts | Many at once are an array already |
+| 18 | [Single measurements](#18-single-measurements) | Later | Many at once are an array already |
 | | [Forms, settings, projects, passwords and others](#not-at-all) | **Not at all** | Private to one program, unsafe here, or covered already |
 
 ## How they were judged
@@ -51,7 +51,7 @@ Bookmarks, contacts, recipes, places and files are used in the same way: added o
 
 | | |
 |---|---|
-| **When it was added** | `added`, so far only for bookmarks, as an exception. The [reasons](conventions/bookmark.md#decisions) for it are the same for all of them: the newest first is how people look for things, an import brings dates that our history doesn't have, and compaction removes the history. Can the history tell instead? [Only sometimes.](#when-something-was-added) |
+| **When it was added** | `added`, which only bookmarks had at first. The [reasons](conventions/bookmark.md#decisions) for it are the same for all of them: the newest first is how people look for things, an import brings dates that our history doesn't have, and compaction removes the history. It is [stored, and never inferred](#when-something-was-added). |
 | **Where it is from** | A bookmark in it. Works today. |
 | **Imported again,** without having everything twice | `uid`. Works today. |
 | **Order** | Folders and tags. Works today. |
@@ -60,7 +60,7 @@ Bookmarks, contacts, recipes, places and files are used in the same way: added o
 
 ### When something was added
 
-The spec owner asked whether `added` can be inferred from the time of the operation. **Sometimes,** and so it should be, but not only. Tried on 2026-12-27:
+Could `added` be inferred from the time of the operation? Only sometimes. Tried on 2026-12-27:
 
 | | What the history knows |
 |---|---|
@@ -69,15 +69,7 @@ The spec owner asked whether `added` can be inferred from the time of the operat
 | Imported, or copied to another document | The time of the import, for everything |
 | After old history was removed | One time for everything that is older: that of the last change that was removed. With `--keep-history 1y`, that is every recipe that is older than a year. |
 
-The first gap can be closed in the library. An import has to store the original time in any case. The last one hurts collections most, since they are the data that is kept for longer than its history.
-
-**Suggested:**
-
-- `added` is a field for what people collect: bookmarks, people, places, recipes, files. It takes 16 bytes. A program that adds one writes it.
-- **If it is missing, a program may use the time in the history,** and shows nothing if there is none, or if that is the beginning after old history was removed.
-- Everything else, such as tasks and events, stays with the history alone, as in [rule 7](conventions.md#7-fields-that-several-types-have).
-
-The other way is that removing history keeps the time at which each node was added. Then the field would only be for imports. That would change [SP11](spec-proposals/sp11-compaction.md), and was not worked out.
+**Decided by the spec owner on 2026-12-27: it isn't inferred.** `added` is stored, and if it is missing, the time is unknown. It is a field for what people collect: bookmarks, people, organizations, places, recipes, files. [Rule 7](conventions.md#7-fields-that-several-types-have) has it now.
 
 ## Not drafted yet
 
@@ -126,7 +118,7 @@ A single mail that belongs to something is possible today: a small `.eml` [file]
 
 ### 12. Expenses
 
-Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It is the best test for [amounts](spec-proposals/sp21-amounts.md), and waits for them.
+Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It waits for [exact numbers](spec-proposals/sp21-units.md#money), and is the best reason for them.
 
 **Bookkeeping** is something else: accounts, two sides for each entry, and rules by law. Those programs exchange files, and don't share a document.
 
@@ -155,7 +147,7 @@ The files are large and elsewhere, so this waits for the planned reference with 
 
 ### 18. Single measurements
 
-Weight, or the electricity meter, typed in by hand once a week: a node with a moment and an amount. From a device, it is an [array](conventions/array.md). [Health Connect](https://developer.android.com/health-and-fitness/guides/health-connect/plan/data-types) has a type for each kind of quantity, since a program
+Weight, or the electricity meter, typed in by hand once a week: a node with a moment and a number with its [unit](spec-proposals/sp21-units.md). From a device, it is an [array](conventions/array.md). [Health Connect](https://developer.android.com/health-and-fitness/guides/health-connect/plan/data-types) has a type for each kind of quantity, since a program
 that only knows "a number with a name" can show it, but doesn't know what it means.
 
 ## Not at all
@@ -187,12 +179,11 @@ Each draft has its own. These are about the whole:
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | Which drafts are accepted, and in which order? | `about` is. Next **organization, place and recipe,** then array, file and reminder. |
-| 2 | Is [`added`](#when-something-was-added) stored for what people collect, and taken from the history where it is missing? | **Yes** |
-| 3 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
-| 4 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
-| 5 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
-| 6 | [Set Amount, or a unit for any attribute](spec-proposals/sp21-amounts.md#another-way-a-unit-for-any-attribute)? | **The unit,** and an exact decimal number when a program for money needs it. To be decided before the array, which has a field for its unit so far. |
-| 7 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |
+| 2 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
+| 3 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
+| 4 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
+| 5 | Which [details of Set Unit](spec-proposals/sp21-units.md#questions), and in which version? | **v1.2,** with the codes of UCUM and ISO 4217 |
+| 6 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |
 
 ## What this is based on
 

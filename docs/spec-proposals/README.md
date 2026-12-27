@@ -87,6 +87,10 @@ attribute type for references, with the id 86. Implemented.
 **Accepted by the spec owner on 2026-12-27:** [SP20](sp20-file-version.md), the version number in the file, which stays 1. With it, the rule of [SP8](sp8-operation-ids.md) for unknown operations: 160 to 191 can be ignored, and with
 any other one, a program opens the document read-only. binc-rs already did both.
 
+## Round 14
+
+**Accepted by the spec owner on 2026-12-27:** [SP21](sp21-units.md), the unit of an attribute with a number or an array, as an operation of its own, with the id 167. Not implemented. Its [details](sp21-units.md#questions) are still to be confirmed, also in which version it comes.
+
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 
 ## What changed from the roadmap

@@ -1,6 +1,6 @@
 //! Showing when events take place. `binc-conventions` finds the times, and has the edits.
 
-use crate::conventions::{attribute, text};
+use crate::conventions::text;
 use binc::node_id::NodeId;
 use binc::node_store::NodeStore;
 use binc::time::{Time, TimeKind};
@@ -75,7 +75,7 @@ pub fn next_times(
 
 /// Whether there is an empty text, which means that a single time has none
 pub fn is_empty_text(nodes: &NodeStore, id: NodeId, name: &str) -> bool {
-    attribute(nodes, id, name).is_some() && text(nodes, id, name) == Some("")
+    text(nodes, id, name) == Some("")
 }
 
 #[cfg(test)]

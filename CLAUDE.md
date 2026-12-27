@@ -67,7 +67,8 @@ explorer. Reading a whole module is usually cheaper than searching.
   `Replica`, `Draft::known` is `None` for a transaction that was given up for that reason.
 - `place.rs` — `Place`: where a new or moved node goes among its siblings (last, first, after a sibling). Drafts have
   it next to the index, which others may have made wrong.
-- `transaction.rs` — `Transaction`, the editing API: types, attributes and tags by name, defined on demand.
+- `transaction.rs` — `Transaction`, the editing API: types, attributes and tags by name, defined on demand. `new_node.rs` — `NewNode`, for `add`, a node with its name, attributes and tags.
+- `node_ref.rs` — `NodeRef`, for reading by name: `nodes.node(id)?.get::<u16>("amount")`. What `get` can return is `FromValue` in `attributes.rs`. **Don't write another function that finds attributes by name.** `docs/rust-api.md` has the reasons.
 - `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
 - `summary.rs` — `Summary`: the type and id of a document, read without the rest of the file, for lists (SP15). `Summaries` remembers them.
 - `dump.rs` — the text dumps defined in `conformance/README.md`.
@@ -118,7 +119,7 @@ BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --no
 
 ## Application API (`repo/src`)
 
-`handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
+`prelude.rs` has what most applications need. `handle.rs` — `Repo` opens documents and `DocHandle` edits them (`transact`, undo, save, events). A `View` is a
 snapshot for reading; an edit copies the document while there is one, so drop views first. Applications use only
 this and `binc`'s types for nodes and operations, never `Document`. `add_snapshot` marks a version, and the application decides when, such as before it saves. `compact` removes old history from files; on a server, only the server does. `Event::Unclear` and `unclear` are the question of SP11, which every application for servers has to ask. `Error::Server` means that the server refused something, and `NotFound`, `NoConnection` and `LoginNeeded` are separate. `timeline.rs` has the history: `log` lists
 transactions and snapshots, and a `Timeline` has every earlier state. `set_presence` and `people` do nothing for files. `file.rs` locks files while they are open, only

@@ -117,6 +117,100 @@ impl From<&str> for AttributeValue {
     }
 }
 
+/// What an attribute can be read as, see [`NodeRef::get`](crate::node_ref::NodeRef::get)
+///
+/// - An integer can be read from an integer of any size, if the number fits.
+/// - A float can be read from every number, and is rounded if needed.
+/// - Everything else only from its own type. `&AttributeValue` is whatever there is.
+///
+/// An application can implement this for types of its own, such as a list of states.
+pub trait FromValue<'a>: Sized {
+    /// `None` if the value isn't one of these
+    fn from_value(value: &'a AttributeValue) -> Option<Self>;
+}
+
+/// Do the same with a number of any type
+macro_rules! with_number {
+    ($value:expr, $number:ident => $integer:expr, $float:ident => $other:expr) => {
+        match $value {
+            AttributeValue::U8($number) => $integer,
+            AttributeValue::U16($number) => $integer,
+            AttributeValue::U24(bytes) => {
+                let $number = &bytes.to_u32();
+                $integer
+            }
+            AttributeValue::U32($number) => $integer,
+            AttributeValue::U64($number) => $integer,
+            AttributeValue::I8($number) => $integer,
+            AttributeValue::I16($number) => $integer,
+            AttributeValue::I24(bytes) => {
+                let $number = &bytes.to_i32();
+                $integer
+            }
+            AttributeValue::I32($number) => $integer,
+            AttributeValue::I64($number) => $integer,
+            AttributeValue::F32($float) => $other,
+            AttributeValue::F64($float) => $other,
+            _ => None,
+        }
+    };
+}
+
+macro_rules! numbers_from_value {
+    ($($integer:ty),*; $($float:ty),*) => {
+        $(impl FromValue<'_> for $integer {
+            fn from_value(value: &AttributeValue) -> Option<Self> {
+                with_number!(value, n => (*n).try_into().ok(), _n => None)
+            }
+        })*
+        $(impl FromValue<'_> for $float {
+            fn from_value(value: &AttributeValue) -> Option<Self> {
+                with_number!(value, n => Some(*n as $float), n => Some(*n as $float))
+            }
+        })*
+    };
+}
+
+numbers_from_value!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize; f32, f64);
+
+macro_rules! copies_from_value {
+    ($($type:ty => $variant:ident),*) => {
+        $(impl FromValue<'_> for $type {
+            fn from_value(value: &AttributeValue) -> Option<Self> {
+                match value {
+                    AttributeValue::$variant(value) => Some(value.clone()),
+                    _ => None,
+                }
+            }
+        })*
+    };
+}
+
+copies_from_value!(bool => Bool, uuid::Uuid => Uuid, String => String, Time => Time, Reference => Reference,
+    Image => Image, Array => Array, Text => Text);
+
+macro_rules! borrowed_from_value {
+    ($($type:ty => $variant:ident),*) => {
+        $(impl<'a> FromValue<'a> for &'a $type {
+            fn from_value(value: &'a AttributeValue) -> Option<Self> {
+                match value {
+                    AttributeValue::$variant(value) => Some(value),
+                    _ => None,
+                }
+            }
+        })*
+    };
+}
+
+borrowed_from_value!(str => String, [u8] => Binary, Time => Time, Reference => Reference, Image => Image,
+    Array => Array, Text => Text);
+
+impl<'a> FromValue<'a> for &'a AttributeValue {
+    fn from_value(value: &'a AttributeValue) -> Option<Self> {
+        Some(value)
+    }
+}
+
 type I24 = [u8; 3];
 type U24 = [u8; 3];
 

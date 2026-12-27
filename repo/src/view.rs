@@ -1,5 +1,6 @@
 use binc::document::Document;
 use binc::node_id::NodeId;
+use binc::node_ref::NodeRef;
 use binc::node_store::{Node, NodeStore};
 use std::sync::Arc;
 
@@ -39,6 +40,16 @@ impl View {
     /// the server has confirmed it, so use `resolve` before comparing ids.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes().get(id)
+    }
+
+    /// A node, for reading it by the names of its attributes
+    pub fn node(&self, id: NodeId) -> Option<NodeRef<'_>> {
+        self.nodes().node(id)
+    }
+
+    /// All nodes of a type, in the order in which a tree shows them
+    pub fn find<'a>(&'a self, type_name: &str) -> impl Iterator<Item = NodeRef<'a>> + use<'a> {
+        self.nodes().find(type_name)
     }
 
     /// The id that a node has now, see `get`

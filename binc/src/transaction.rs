@@ -3,7 +3,9 @@ use crate::array::{Array, Data, Splice};
 use crate::attributes::AttributeValue;
 use crate::comments::{Comment, CommentId};
 use crate::error::{Error, InvalidOperation};
+use crate::new_node::NewNode;
 use crate::node_id::NodeId;
+use crate::node_ref::Span;
 use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
@@ -12,8 +14,9 @@ use crate::reverse::{
     is_still_set, reverse,
 };
 use crate::source::Source;
-use crate::text::{Formats, Inherit, Selection, TextId};
+use crate::text::{Formats, Inherit, Selection, Text, TextId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -538,6 +541,40 @@ impl<'a> Transaction<'a> {
         Ok(id)
     }
 
+    /// Add a node with everything that belongs to it, or only with a type. If that fails, there is no node.
+    ///
+    /// ```
+    /// # use binc::{document::Document, new_node::NewNode, node_id::ROOT};
+    /// # Document::default().transact(|tx| {
+    /// let list = tx.add(ROOT, "list")?;
+    /// tx.add(list, NewNode::new("item").name("Bread").set("amount", 2u8).tag("urgent"))?;
+    /// # Ok(())
+    /// # })?;
+    /// # Ok::<(), binc::error::Error>(())
+    /// ```
+    pub fn add(&mut self, parent: NodeId, node: impl Into<NewNode>) -> Result<NodeId> {
+        let node = node.into();
+        let id = match node.index {
+            Some(index) => self.insert_node(&node.type_name, parent, index)?,
+            None => self.add_node(&node.type_name, parent)?,
+        };
+        if let Err(error) = self.fill(id, node) {
+            self.remove_node(id)?;
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    fn fill(&mut self, id: NodeId, node: NewNode) -> Result<()> {
+        if !node.name.is_empty() {
+            self.set_name(id, &node.name)?;
+        }
+        for (attribute, value) in node.attributes {
+            self.set_attribute(id, &attribute, value)?;
+        }
+        node.tags.iter().try_for_each(|tag| self.set_tag(id, tag))
+    }
+
     /// Move a node. The index is the final position of the node.
     pub fn move_node(&mut self, id: NodeId, new_parent: NodeId, index: usize) -> Result<()> {
         self.apply(Operation::MoveNode {
@@ -581,6 +618,38 @@ impl<'a> Transaction<'a> {
 
     pub fn set_bool(&mut self, node: NodeId, attribute: &str, value: bool) -> Result<()> {
         self.set_attribute(node, attribute, value)
+    }
+
+    /// Set a text from pieces with formats, which is the opposite of [`NodeRef::spans`](crate::node_ref::NodeRef::spans).
+    /// It replaces the whole text, also what others are typing there, so use `splice_text` and `format_text` to
+    /// change a part of it.
+    ///
+    /// ```
+    /// # use binc::{document::Document, node_id::ROOT, node_ref::Span};
+    /// # Document::default().transact(|tx| {
+    /// let note = tx.add(ROOT, "note")?;
+    /// let train = Span::new("train").with("strong", true);
+    /// tx.set_spans(note, "text", ["Take the ".into(), train, " there".into()])?;
+    /// # Ok(())
+    /// # })?;
+    /// # Ok::<(), binc::error::Error>(())
+    /// ```
+    pub fn set_spans(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        spans: impl IntoIterator<Item = impl Into<Span>>,
+    ) -> Result<()> {
+        let mut text = Text::new();
+        for span in spans {
+            let span = span.into();
+            let mut formats = Formats::default();
+            for (format, value) in span.formats {
+                formats.set(self.attribute_id(&format)?, Some(value));
+            }
+            text.push(&span.text, formats);
+        }
+        self.set_attribute(node, attribute, text)
     }
 
     fn array(&self, node: NodeId, attribute: usize) -> Result<&Array> {
@@ -778,6 +847,29 @@ impl<'a> Transaction<'a> {
                 data: Data::pack(elements),
             },
         })
+    }
+
+    /// Remove elements of an array along one dimension, the axis. With 0, these are rows.
+    pub fn cut_array(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        axis: usize,
+        range: Range<usize>,
+    ) -> Result<()> {
+        let (id, _) = self.find_or_next(IdKind::Attribute, attribute);
+        let array = self.array(self.nodes.resolve(node), id)?;
+        let mut size = array.size().to_vec();
+        let is_inside = |size: &usize| range.start <= range.end && range.end <= *size;
+        if !size.get(axis).is_some_and(is_inside) {
+            return Err(InvalidOperation::Array("the range is outside of the array").into());
+        }
+        if range.is_empty() {
+            return Ok(());
+        }
+        size[axis] = 0;
+        let nothing = Array::zeros(array.element(), &size)?;
+        self.splice_array(node, attribute, axis, range.start, range.len(), &nothing)
     }
 
     /// Does nothing if the node doesn't have the attribute

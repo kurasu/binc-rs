@@ -156,6 +156,12 @@ impl Timeline {
         View(Source::Nodes(self.nodes_at(revision)))
     }
 
+    /// The document as it was after a transaction, or at a snapshot. `None` if the server has not confirmed it yet.
+    /// The entry has to be from this timeline, or from the document since the last undo.
+    pub fn view_of(&mut self, entry: &LogEntry) -> Option<View> {
+        Some(self.view_at(entry.range.as_ref()?.end))
+    }
+
     fn nodes_at(&mut self, revision: usize) -> Arc<NodeStore> {
         let journal = &self.document.journal;
         let mut revision = revision.min(self.revision);

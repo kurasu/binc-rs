@@ -2,9 +2,10 @@
 
 use crate::rule::{Rule, Times};
 use crate::zone::{find, to_clock, to_moment};
-use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
+use binc::node_ref::NodeRef;
 use binc::node_store::NodeStore;
+use binc::source::Reference;
 use binc::time::{Time, TimeKind};
 use jiff::tz::TimeZone;
 use std::collections::BTreeMap;
@@ -88,26 +89,15 @@ struct Durations {
     for_clock: Option<Time>,
 }
 
-fn attribute<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a AttributeValue> {
-    let attribute = nodes.attribute_names.get_index(name)?;
-    nodes.get(id)?.get_attribute(attribute)
-}
-
 pub(crate) fn time<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Time> {
-    match attribute(nodes, id, name)? {
-        AttributeValue::Time(time) => Some(time),
-        _ => None,
-    }
+    nodes.node(id)?.get(name)
 }
 
 /// The nodes of a type that are directly in another one
 pub(crate) fn children(nodes: &NodeStore, id: NodeId, kind: &str) -> Vec<NodeId> {
-    let kind = nodes.type_names.get_index(kind);
-    let Some(node) = nodes.get(id).filter(|_| kind.is_some()) else {
-        return vec![];
-    };
-    let has_type = |id: &&NodeId| nodes.get(**id).is_some_and(|n| n.type_id == kind);
-    node.children.iter().filter(has_type).copied().collect()
+    let children = nodes.node(id).into_iter().flat_map(NodeRef::children);
+    let children = children.filter(|child| child.has_type(kind));
+    children.map(NodeRef::id).collect()
 }
 
 /// Milliseconds on the clock, where a day begins at midnight
@@ -471,14 +461,14 @@ impl Occurrence {
 }
 
 fn is_same_person(nodes: &NodeStore, a: NodeId, b: NodeId) -> bool {
-    let person = |id| match attribute(nodes, id, "person") {
-        Some(AttributeValue::Reference(reference)) => match reference.source {
-            Some(source) => Some((Some(source), reference.node)),
-            None => Some((None, nodes.resolve(reference.node))),
-        },
-        _ => None,
+    let person = |id| {
+        let reference = nodes.node(id)?.get::<&Reference>("person")?;
+        Some(match reference.source {
+            Some(source) => (Some(source), reference.node),
+            None => (None, nodes.resolve(reference.node)),
+        })
     };
-    let name = |id| nodes.get(id).and_then(|n| n.get_name()).unwrap_or("");
+    let name = |id| nodes.node(id).map(NodeRef::name).unwrap_or_default();
     match (person(a), person(b)) {
         (None, None) => name(a) == name(b),
         (a, b) => a == b,

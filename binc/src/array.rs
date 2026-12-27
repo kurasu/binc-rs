@@ -412,6 +412,19 @@ impl Array {
         Some(bytes.chunks_exact(T::TYPE.size()).map(T::read).collect())
     }
 
+    /// One element. `None` if it is outside of the array, or if the elements have another type.
+    pub fn get<T: Element>(&self, position: &[usize]) -> Option<T> {
+        let mut inside = position.iter().zip(&self.size);
+        let is_inside = position.len() == self.size.len() && inside.all(|(at, size)| at < size);
+        if !is_inside || T::TYPE != self.element {
+            return None;
+        }
+        let index = position.iter().zip(&self.size);
+        let index = index.fold(0, |index, (at, size)| index * size + at);
+        let width = self.element.size();
+        Some(T::read(&self.bytes_at(index * width, width)))
+    }
+
     fn check_range(&self, start: &[usize], size: &[usize]) -> Result<()> {
         if start.len() != self.size.len() || size.len() != self.size.len() {
             return invalid("the array has another number of dimensions");

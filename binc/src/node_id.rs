@@ -22,6 +22,9 @@ impl NodeId {
     }
 }
 
+/// Short for `NodeId::ROOT_NODE`
+pub const ROOT: NodeId = NodeId::ROOT_NODE;
+
 impl Display for NodeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.id)

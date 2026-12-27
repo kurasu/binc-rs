@@ -1435,7 +1435,7 @@ fn prepare(
     nodes.resolve_operation(operation);
     if let Some((kind, alias, key)) = defined(operation)
         && alias >= FIRST_ALIAS
-        && let Some(existing) = nodes.find(kind, key)
+        && let Some(existing) = nodes.find_id(kind, key)
         && existing != alias
         && !nodes.is_defined(kind, alias)
         && let Some(aliases) = &mut nodes.aliases

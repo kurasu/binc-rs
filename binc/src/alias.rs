@@ -99,7 +99,7 @@ impl AliasMap {
         operation: &mut Operation,
         nodes: &NodeStore,
     ) -> Result<(), InvalidOperation> {
-        let existing = defined(operation).and_then(|(kind, _, key)| nodes.find(kind, key));
+        let existing = defined(operation).and_then(|(kind, _, key)| nodes.find_id(kind, key));
         let mut result = Ok(());
         operation.for_each_id(|kind, is_new, id| {
             let resolved = self.resolve(kind, *id);
@@ -222,7 +222,7 @@ impl NodeStore {
     }
 
     /// The id of a name or a source
-    pub(crate) fn find(&self, kind: IdKind, key: Key) -> Option<usize> {
+    pub(crate) fn find_id(&self, kind: IdKind, key: Key) -> Option<usize> {
         match key {
             Key::Name(name) => self.names(kind)?.get_index(name),
             Key::Document(document) => self.find_source(document),

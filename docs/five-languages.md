@@ -58,17 +58,11 @@ bread.move_to(shopping, 0);
 **Rust**
 
 ```rust
-let doc = repo.create();
 let shopping = doc.transact(|tx| {
-    let shopping = tx.add_node("list", NodeId::ROOT_NODE)?;
-    tx.set_name(shopping, "Shopping")?;
-    let milk = tx.add_node("item", shopping)?;
-    tx.set_name(milk, "Milk")?;
-    tx.set_attribute(milk, "amount", 2i64)?;
-    tx.set_attribute(milk, "done", false)?;
-    let bread = tx.add_node("item", shopping)?;
-    tx.set_name(bread, "Bread")?;
-    tx.set_tag(bread, "urgent")?;
+    let shopping = tx.add(ROOT, NewNode::new("list").name("Shopping"))?;
+    let milk = NewNode::new("item").name("Milk").set("amount", 2i64);
+    let milk = tx.add(shopping, milk.set("done", false))?;
+    let bread = tx.add(shopping, NewNode::new("item").name("Bread").tag("urgent"))?;
     tx.set_attribute(milk, "done", true)?;
     tx.move_node(bread, shopping, 0)?;
     Ok(shopping)
@@ -115,16 +109,17 @@ for (auto item : shopping.children()) {
 }
 ```
 
-**Rust** has an enum, so you match. The function `value`, which finds an attribute by its name, is part of the example and not of the
-library.
+**Rust** knows from `unwrap_or` what the type has to be. The file may have the number in 8 bits or in 64.
 
 ```rust
-let view = doc.view();
-for &item in &view.get(shopping).unwrap().children {
-    let amount = match value(view.nodes(), item, "amount") {
-        Some(AttributeValue::I64(amount)) => *amount,
-        _ => 1,
+for item in doc.view().node(shopping).unwrap().children() {
+    let done = if item.get("done").unwrap_or(false) {
+        "done"
+    } else {
+        "open"
     };
+    println!("{} {} {done}", item.name(), item.get("amount").unwrap_or(1));
+}
 ```
 
 ## Do several things at once
@@ -169,12 +164,12 @@ trip["budget"] = binc::U16(800);
 plan.commit();
 ```
 
-**Rust** has a closure as well. `info` is a small function in the example that fills in a struct.
+**Rust** has a closure as well, and gets the message and the author before it.
 
 ```rust
-let trip = doc.transact_with(info("Plan the trip", "Ann"), |tx| {
-    let trip = tx.add_node("trip", NodeId::ROOT_NODE)?;
-    tx.set_name(trip, "Lisbon")?;
+let plan = TransactionInfo::new("Plan the trip").by("Ann").at(NOON);
+let trip = doc.transact_with(plan, |tx| {
+    let trip = tx.add(ROOT, NewNode::new("trip").name("Lisbon"))?;
     tx.set_attribute(trip, "start", Time::day(2027, 3, 20).unwrap())?;
     tx.set_attribute(trip, "budget", 800u16)?;
     Ok(trip)
@@ -296,12 +291,8 @@ text.format_text(0, 4, "link", "https://example.com");
 **Rust**
 
 ```rust
-let mut strong = Formats::default();
-strong.set(tx.attribute_id("strong")?, Some(true.into()));
-let mut text = Text::from("Take the ");
-text.push("train", strong);
-text.push(" there", Formats::default());
-tx.set_attribute(note, "text", text)?;
+let train = Span::new("train").with("strong", true);
+tx.set_spans(note, "text", ["Take the ".into(), train, " there".into()])?;
 tx.splice_text(note, "text", 9, 0, "night ", Inherit::After)?;
 ```
 
@@ -353,11 +344,10 @@ pixels.splice_array(0, 5);
 
 ```rust
 let pixels = Array::zeros(ElementType::U8, &[1080, 1920, 3])?;
-tx.set_attribute(photo, "pixels", pixels)?;
+let photo = tx.add(trip, NewNode::new("photo").set("pixels", pixels))?;
 let orange = Array::new(&[1, 1, 3], &[255u8, 128, 0])?;
 tx.update_array(photo, "pixels", &[10, 20, 0], &orange)?;
-let nothing = Array::zeros(ElementType::U8, &[0, 1920, 3])?;
-tx.splice_array(photo, "pixels", 0, 0, 5, &nothing)?;
+tx.cut_array(photo, "pixels", 0, 0..5)?;
 ```
 
 ## Open it again
@@ -402,8 +392,7 @@ for (const char* separator = ""; auto item : saved.find({.type = "item"})) {
 ```rust
 let doc = repo.open(&path)?;
 let view = doc.view();
-let items = view.get(shopping).unwrap().children.iter();
-let names: Vec<_> = items.map(|&item| name(view.nodes(), item)).collect();
+let names: Vec<_> = view.find("item").map(NodeRef::name).collect();
 ```
 
 If the file is open elsewhere, Python, Java and C++ throw an exception for exactly that, and Swift an error. Rust opens it for reading only,
@@ -417,14 +406,15 @@ and says so in a notice.
 | **Swift** | an object with subscripts | `nil`, or `default:` | a closure | 86 lines |
 | **C++** | a handle with `[]` | an exception, or `value_or` | an object with `commit` | 95 lines |
 | **Java** | an object with typed getters | an exception, or a default | a lambda | 111 lines |
-| **Rust** | an id | `None` | a closure with `tx` | 199 lines |
+| **Rust** | an id, or a `NodeRef` for reading | `None` | a closure with `tx` | 147 lines |
 
 - **Python** is the shortest, and the best one for a script or for looking into a file.
 - **Swift** reads almost the same, with types. It is made for applications: a window can be told when the document changes.
 - **C++** is the surprise. With designated initializers, `auto` and `value_or`, it is closer to Python than to old C++.
 - **Java** is the most explicit, and still one line for each step. It needs no other libraries.
-- **Rust** is the longest by far. It is the only one that also talks to servers, and there it pays off that edits and reading are separate. But reading an attribute by its name should not need a function of one's own. The other four
-  show what a more comfortable layer on top of it could look like.
+- **Rust** is the longest. It is the only one that also talks to servers, and there it pays off that edits and reading are separate. Reading
+  an attribute took a function of one's own until this comparison was written. Now it is as short as elsewhere, and what is left are the ids,
+  the transactions, and a formatter that likes short lines.
 
 The languages only decide how it looks. What is in the file is the same: list, items, trip, pixels and all. Write it with one of them, undo
 it with another, and look at it with a third.

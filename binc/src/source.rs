@@ -103,7 +103,7 @@ impl NodeStore {
         if id == 0 {
             return Err(InvalidOperation::SourceZero);
         }
-        match self.find(IdKind::Source, Key::Document(source.document)) {
+        match self.find_id(IdKind::Source, Key::Document(source.document)) {
             Some(other) if other != id => return Err(InvalidOperation::DuplicateSource(other)),
             None if self.sources.contains_key(&id) => {
                 return Err(InvalidOperation::OtherDocument(id));

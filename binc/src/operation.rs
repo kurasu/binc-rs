@@ -125,6 +125,26 @@ pub struct TransactionInfo {
 }
 
 impl TransactionInfo {
+    /// With a message, and nothing else yet
+    pub fn new(message: impl Into<String>) -> TransactionInfo {
+        TransactionInfo {
+            message: message.into(),
+            ..TransactionInfo::default()
+        }
+    }
+
+    /// Set the author
+    pub fn by(mut self, author: impl Into<String>) -> TransactionInfo {
+        self.author = author.into();
+        self
+    }
+
+    /// Set the time, in milliseconds since 1970-01-01 UTC
+    pub fn at(mut self, time: u64) -> TransactionInfo {
+        self.time = time;
+        self
+    }
+
     fn read<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
         let id = match r.read_bytes()?.as_slice() {
             [] => None,

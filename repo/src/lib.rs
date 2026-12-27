@@ -3,17 +3,12 @@
 //!
 //! ```
 //! # fn main() -> Result<(), binc_repo::Error> {
-//! use binc::node_id::NodeId;
-//! use binc_repo::Repo;
+//! use binc_repo::prelude::*;
 //!
 //! let repo = Repo::new();
 //! let doc = repo.create();
-//! let note = doc.transact(|tx| {
-//!     let note = tx.add_node("note", NodeId::ROOT_NODE)?;
-//!     tx.set_string(note, "title", "Buy milk")?;
-//!     Ok(note)
-//! })?;
-//! assert_eq!(doc.view().string_attribute(note, "title"), Some("Buy milk"));
+//! let note = doc.transact(|tx| tx.add(ROOT, NewNode::new("note").set("title", "Buy milk")))?;
+//! assert_eq!(doc.view().node(note).unwrap().get("title"), Some("Buy milk"));
 //!
 //! # let folder = std::env::temp_dir().join(format!("binc-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&folder)?;
@@ -31,6 +26,7 @@ mod file;
 mod handle;
 #[cfg(not(target_arch = "wasm32"))]
 mod lists;
+pub mod prelude;
 mod remote;
 mod sources;
 #[cfg(target_arch = "wasm32")]

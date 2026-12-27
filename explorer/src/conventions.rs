@@ -4,6 +4,7 @@
 use binc::attributes::{AttributeValue, Image};
 use binc::error::Error;
 use binc::node_id::NodeId;
+use binc::node_ref::NodeRef;
 use binc::node_store::{Node, NodeStore};
 use binc::source::Reference;
 use binc::time::{Time, TimeKind};
@@ -51,37 +52,28 @@ pub fn prepare(tx: &mut Transaction, id: NodeId, type_name: &str, now: u64) -> R
 }
 
 pub fn has_type(nodes: &NodeStore, node: &Node, type_name: &str) -> bool {
-    node.type_id.is_some() && node.type_id == nodes.type_names.get_index(type_name)
+    let node = nodes.node(node.id);
+    node.is_some_and(|node| node.has_type(type_name))
 }
 
 pub fn attribute<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a AttributeValue> {
-    let key = nodes.attribute_names.get_index(name)?;
-    nodes.get(id)?.get_attribute(key)
+    nodes.node(id)?.get(name)
 }
 
 pub fn text<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a str> {
-    nodes.string_attribute(id, name)
+    nodes.node(id)?.get(name)
 }
 
 pub fn time<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Time> {
-    match attribute(nodes, id, name)? {
-        AttributeValue::Time(time) => Some(time),
-        _ => None,
-    }
+    nodes.node(id)?.get(name)
 }
 
 pub fn reference<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Reference> {
-    match attribute(nodes, id, name)? {
-        AttributeValue::Reference(reference) => Some(reference),
-        _ => None,
-    }
+    nodes.node(id)?.get(name)
 }
 
 pub fn image<'a>(nodes: &'a NodeStore, id: NodeId, name: &str) -> Option<&'a Image> {
-    match attribute(nodes, id, name)? {
-        AttributeValue::Image(image) => Some(image),
-        _ => None,
-    }
+    nodes.node(id)?.get(name)
 }
 
 /// What a time in a field of a type is for
@@ -143,13 +135,9 @@ pub fn set_task_status(
 
 /// The nodes of a type that are directly in another one
 pub fn children(nodes: &NodeStore, id: NodeId, type_name: &str) -> Vec<NodeId> {
-    let children = nodes.get(id).map_or(&[][..], |node| &node.children);
-    let is_one = |id: &&NodeId| {
-        nodes
-            .get(**id)
-            .is_some_and(|n| has_type(nodes, n, type_name))
-    };
-    children.iter().filter(is_one).copied().collect()
+    let children = nodes.node(id).into_iter().flat_map(NodeRef::children);
+    let children = children.filter(|child| child.has_type(type_name));
+    children.map(NodeRef::id).collect()
 }
 
 /// The smaller tasks of a task, with how deep they are. There can be groups without a type between them.
@@ -162,7 +150,7 @@ pub fn tasks_in(nodes: &NodeStore, id: NodeId) -> Vec<(usize, NodeId)> {
     };
     let mut next: Vec<_> = below(id, 0).collect();
     while let Some((depth, id)) = next.pop() {
-        let is_task = nodes.get(id).is_some_and(|n| has_type(nodes, n, TASK));
+        let is_task = nodes.node(id).is_some_and(|n| n.has_type(TASK));
         if is_task {
             result.push((depth, id));
         }
@@ -182,9 +170,7 @@ pub fn people(nodes: &NodeStore) -> impl Iterator<Item = (NodeId, &str)> {
 /// Whether a new node of a type can be added without asking: the document has others already, or belongs to no other
 /// application
 pub fn may_add(nodes: &NodeStore, document_type: Option<&str>, type_name: &str) -> bool {
-    let known = nodes.type_names.get_index(type_name);
-    matches!(document_type, None | Some(OPEN_DOCUMENT))
-        || known.is_some() && nodes.nodes().any(|n| n.type_id == known)
+    matches!(document_type, None | Some(OPEN_DOCUMENT)) || nodes.find(type_name).next().is_some()
 }
 
 #[cfg(test)]

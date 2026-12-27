@@ -4,15 +4,12 @@
 //!
 //! ```
 //! use binc::document::Document;
-//! use binc::node_id::NodeId;
+//! use binc::new_node::NewNode;
+//! use binc::node_id::ROOT;
 //!
 //! let mut doc = Document::default();
-//! let note = doc.transact(|tx| {
-//!     let note = tx.add_node("note", NodeId::ROOT_NODE)?;
-//!     tx.set_string(note, "title", "Buy milk")?;
-//!     Ok(note)
-//! })?;
-//! assert_eq!(doc.string_attribute(note, "title"), Some("Buy milk"));
+//! let note = doc.transact(|tx| tx.add(ROOT, NewNode::new("note").set("title", "Buy milk")))?;
+//! assert_eq!(doc.nodes.node(note).unwrap().get("title"), Some("Buy milk"));
 //! # Ok::<(), binc::error::Error>(())
 //! ```
 
@@ -29,7 +26,9 @@ pub mod hash;
 pub mod journal;
 pub mod moved;
 pub mod name_dictionary;
+pub mod new_node;
 pub mod node_id;
+pub mod node_ref;
 pub mod node_store;
 pub mod operation;
 mod packed;

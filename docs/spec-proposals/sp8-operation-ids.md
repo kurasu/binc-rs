@@ -1,6 +1,7 @@
 # SP8: Operation ids and unknown operations
 
-Status: **accepted** 2026-12-21, not yet in the specification. Format change: none. New in this round; it was not in the roadmap.
+Status: **the rule for unknown operations is accepted** by the spec owner on 2026-12-27, as part of the [draft of v2](binc-v2.md): 160 to 191 can be ignored, and all others mean that the document is read-only. All of SP8 was accepted on
+2026-12-21, and then put on hold. **Still on hold** is the range for experiments, 192 to 204. Format change: none.
 
 ## Problem
 

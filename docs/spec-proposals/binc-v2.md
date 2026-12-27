@@ -20,6 +20,8 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Document id | [SP4](sp4-identity-and-hash.md) | |
 | Checkpoints, and the hash of the document | [SP12](sp12-checkpoints.md) | 161 |
 | Snapshots, which mark versions of a document | [SP13](sp13-snapshots.md) | 162 |
+| The version number in the file, which stays 1 | [SP20](sp20-file-version.md) | |
+| What a program does with unknown operations: it ignores 160 to 191, and with all others, it opens the document read-only | [SP8](sp8-operation-ids.md) | |
 | How ids are given out | [SP5](sp5-id-allocation.md) | |
 | What each operation does, and when it is invalid | [SP6](sp6-apply-semantics.md) | |
 | Document type | [SP7](sp7-document-type.md) | |
@@ -39,8 +41,6 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 
 ## To be decided
 
-- **The version number in the file.** Programs write 1 today. As long as v1 readers can skip everything new, it can stay 1, and
-  they show what they know. With 2, they refuse the file. This has to be decided before v2 is published.
-- **Id ranges** ([SP8](sp8-operation-ids.md)). On hold. binc-rs works as SP8 describes, but only 160 to 166 are settled.
+- **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v2 doesn't need it.
 - **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
   Still open: what a reference looks like. It should have a hash of the contents.

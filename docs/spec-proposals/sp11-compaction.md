@@ -128,7 +128,7 @@ The four decisions are as they were accepted. These details are new or different
   bytes for each one, forever, and a second file next to the document that must not be lost.
 - **A new id for the document.** Clients would then reject all their unsent changes, as for a document that was replaced.
 - **An operation that marks the new beginning.** Tools could recognise it without reading the message. But nothing depends on
-  it, and it would need an id from the informational range of SP8, which is on hold.
+  it, and it would need an id from the informational range of SP8.
 - **Merging edits inside the history,** such as many updates of one array. It saves more, but changes what the history says.
 
 ## Compatibility

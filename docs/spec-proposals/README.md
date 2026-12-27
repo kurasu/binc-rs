@@ -13,7 +13,7 @@ Written against [SPECIFICATION.md](https://github.com/kurasu/binc/blob/main/SPEC
 |---|---|---|---|---|
 | 1 | [SP6](sp6-apply-semantics.md) Apply semantics | Is a `Move Node` index counted before or after the node is removed? | After removal, as in Java | No |
 | 2 | [SP6](sp6-apply-semantics.md) | Is an invalid operation an error, or silently adjusted? | Error | No |
-| 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations. **On hold** since. | No |
+| 3 | [SP8](sp8-operation-ids.md) Operation ids | How does a reader know if an unknown operation is safe to ignore? | An id range for informational operations. It was on hold until round 13. | No |
 | 4 | [SP1](sp1-transactions.md) Transactions | How are operations grouped? | A header operation before the group | Yes, optional |
 | 5 | [SP5](sp5-id-allocation.md) Id allocation | How do several clients create nodes without colliding? | The server assigns the ids; files stay contiguous | No |
 | 6 | [SP4](sp4-identity-and-hash.md) Identity | How is a document identified, and drift detected? | A root attribute. The hash was replaced by SP12. | Yes, optional |
@@ -81,6 +81,11 @@ attribute type for references, with the id 86. Implemented.
 
 [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with the ids 87 to 90. Paragraphs are nodes. The spec owner answered the questions on 2026-12-26 and 2026-12-27, and then moved it to the
 [draft of binc v3](binc-v3.md), because it takes longer to decide than v2 should wait. Implemented in binc-rs, where it still counts as a part of the v2 draft.
+
+## Round 13
+
+**Accepted by the spec owner on 2026-12-27:** [SP20](sp20-file-version.md), the version number in the file, which stays 1. With it, the rule of [SP8](sp8-operation-ids.md) for unknown operations: 160 to 191 can be ignored, and with
+any other one, a program opens the document read-only. binc-rs already did both.
 
 Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
 

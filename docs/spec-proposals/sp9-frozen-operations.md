@@ -41,7 +41,7 @@ With them:
 - What is valid, and what each operation does (SP6), and how extra fields are treated (SP3).
 - The attributes `binc.id` (SP4) and `binc.type` (SP7) of the root. Other names that start with `binc.` are reserved.
 
-**This doesn't claim the id ranges of SP8.** It fixes 160, 161 and 162 as single ids that a reader may skip. Whether everything
+**This doesn't claim the id ranges of SP8.** (Since 2026-12-27, 160 to 191 are settled there.) It fixes 160, 161 and 162 as single ids that a reader may skip. Whether everything
 from 160 to 191 is like that can be decided later.
 
 ## B. Tags: the real gap

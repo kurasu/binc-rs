@@ -309,7 +309,9 @@ ship with it, go through the spec owner: implement them only as proposals on exp
   `cargo run --release -p binc --example throughput`. Run it before and after changing `journal.rs`, `packed.rs` or `Operation::apply_all`.
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
   `binc-repo` by path), `../binc-todo`, `../binc-calendar` and `../binc-text` (applications with GPUI, which use the crates by path; the last one is an editor for texts of SP19) and `../pbinc`
-  (Python) are separate repositories. The Java and Python ones are going to be rewritten from scratch, so ignore what they do now when something about the format is decided.
+  (Python) are separate repositories. The Java one is going to be rewritten from scratch, so ignore what it does now when something about the format is decided. The Python one
+  was, for the format of v1.1 with the texts of SP19, but without the protocol and the conventions. After a change to the format, change it as well, and run it on the vectors:
+  `cd ../pbinc && python3 -m unittest`.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
   gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.
 - Development happens on `next`; `main` is the PR target.

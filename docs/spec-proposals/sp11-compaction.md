@@ -1,6 +1,6 @@
 # SP11: Compaction
 
-Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md).
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v1.1](binc-v1.1.md).
 Format change: none. One new rule for clients of the live sync protocol. What was added or changed while it was built is
 [listed below](#changed-while-it-was-built).
 

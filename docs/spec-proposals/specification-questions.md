@@ -1,6 +1,6 @@
 # Questions about the text of the specification
 
-The [draft of the specification of v2](../specification-v2.md) was written on 2026-12-27 from the proposals. This page has what they leave open, for the spec owner.
+The [draft of the specification of v1.1](../specification-v1.1.md) was written on 2026-12-27 from the proposals. This page has what they leave open, for the spec owner.
 
 ## To be decided
 

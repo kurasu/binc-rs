@@ -1,10 +1,10 @@
 # SP20: The version number in the file
 
-Status: **accepted** by the spec owner on 2026-12-27. Part of the [draft of v2](binc-v2.md). Format change: none. binc-rs already does this.
+Status: **accepted** by the spec owner on 2026-12-27. Part of the [draft of v1.1](binc-v1.1.md). Format change: none. binc-rs already does this.
 
 ## Problem
 
-The header of a file has a version number, which is 1. The specification doesn't say when it changes, nor what a program does with another number. Should files with operations of v2 have a 2 there?
+The header of a file has a version number, which is 1. The specification doesn't say when it changes, nor what a program does with another number. Should files with operations of v1.1 have another number there?
 
 ## Decision
 
@@ -20,6 +20,6 @@ the document read-only.
 
 - A document that only uses basic operations can be opened by every program, however old. With a 2, it would be refused for no reason.
 - The number would have to be changed in the file as soon as somebody uses a newer operation. Everything else in a file is only added at the end.
-- The same question would come back with every version. With [v3](binc-v3.md), only documents that contain a text are affected.
+- The same question would come back with every version. With [v1.2](binc-v1.2.md), only documents that contain a text are affected.
 
 The price is that a program only finds out while it reads the file that it doesn't know everything. It reads the file anyway.

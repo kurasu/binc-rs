@@ -1,6 +1,6 @@
-# Specification binc v2 (draft)
+# Specification binc v1.1 (draft)
 
-Status: **draft, not published.** Written on 2026-12-27 from the [specification of v1](https://github.com/kurasu/binc/blob/main/SPECIFICATION.md) and the [proposals](spec-proposals/README.md) that the spec owner has accepted for [v2](spec-proposals/binc-v2.md).
+Status: **draft, not published.** Written on 2026-12-27 from the [specification of v1](https://github.com/kurasu/binc/blob/main/SPECIFICATION.md) and the [proposals](spec-proposals/README.md) that the spec owner has accepted for [v1.1](spec-proposals/binc-v1.1.md).
 Where this text and a proposal differ, one of them has a mistake. What the proposals leave open, and what this text adds to them, is in [a list of its own](spec-proposals/specification-questions.md).
 
 ## Contents
@@ -105,7 +105,7 @@ A **moment** in a transaction, a snapshot or a comment is a varint with the mill
 | 4 | `62 69 6e 63`, which is "binc" in ASCII |
 | 4 | version, a number with 32 bits: 1 |
 
-**The version is 1, also for files with operations of v2.** It says how a file is built, and not which operations are in it. It only changes when an older program could no longer tell where one operation ends and the next one starts.
+**The version is 1, also for files with operations of v1.1.** It says how a file is built, and not which operations are in it. It only changes when an older program could no longer tell where one operation ends and the next one starts.
 
 A reader must refuse a file with another version. If it is higher, the reader should say that a newer program is needed. A file that doesn't start with "binc", or that is shorter than the header, is not a binc file.
 
@@ -835,28 +835,28 @@ A string with a URI that says what kind of document it is, such as `https://exam
 
 | Id | Operation | Since | | Id | Operation | Since |
 |---|---|---|---|---|---|---|
-| 1 | [Add Node](#add-node-1) | v1 | | 73 | Set Int 16 | v2 |
-| 2 | [Remove Node](#remove-node-2) | v1 | | 74 | Set Int 24 | v2 |
-| 3 | [Move Node](#move-node-3) | v1 | | 75 | Set Int 32 | v2 |
-| 4 | [Set Type](#set-type-4) | v1 | | 76 | Set Int 64 | v2 |
-| 5 | [Define Type Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v1 | | 78 | Set Float 32 | v2 |
-| 6 | [Set Name](#set-name-6) | v1 | | 79 | Set Float 64 | v2 |
-| 7 | [Define Attribute Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v1 | | 80 | Set Binary | v2 |
-| 8 | [Set Bool](#setting-a-value) | v1 | | 81 | [Set Image](#set-image-81) | v2 |
-| 9 | [Set String](#setting-a-value) | v1 | | 82 | [Set Array](#set-array-82) | v2 |
-| 10 | [Remove Attribute](#remove-attribute-10) | v2 | | 83 | [Update Array](#update-array-83) | v2 |
-| 20 | [Define Tag Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v2 | | 84 | [Splice Array](#splice-array-84) | v2 |
-| 24 | [Set Tag](#set-tag-24-and-remove-tag-25) | v2 | | 85 | [Set Time](#set-time-85) | v2 |
-| 25 | [Remove Tag](#set-tag-24-and-remove-tag-25) | v2 | | 86 | [Set Reference](#set-reference-86) | v2 |
-| 33 | [Set Source](#set-source-33) | v2 | | 160 | [Transaction](#transaction-160) | v2 |
-| 66 | [Set UUID](#setting-a-value) | v2 | | 161 | [Checkpoint](#checkpoint-161) | v2 |
-| 67 | Set Uint 8 | v2 | | 162 | [Snapshot](#snapshot-162) | v2 |
-| 68 | Set Uint 16 | v2 | | 163 | [Add Comment](#add-comment-163) | v2 |
-| 70 | Set Uint 32 | v2 | | 164 | [Set Comment Text](#set-comment-text-164) | v2 |
-| 71 | Set Uint 64 | v2 | | 165 | [Resolve Comment](#resolve-comment-165-and-remove-comment-166) | v2 |
-| 72 | Set Int 8 | v2 | | 166 | [Remove Comment](#resolve-comment-165-and-remove-comment-166) | v2 |
+| 1 | [Add Node](#add-node-1) | v1 | | 73 | Set Int 16 | v1.1 |
+| 2 | [Remove Node](#remove-node-2) | v1 | | 74 | Set Int 24 | v1.1 |
+| 3 | [Move Node](#move-node-3) | v1 | | 75 | Set Int 32 | v1.1 |
+| 4 | [Set Type](#set-type-4) | v1 | | 76 | Set Int 64 | v1.1 |
+| 5 | [Define Type Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v1 | | 78 | Set Float 32 | v1.1 |
+| 6 | [Set Name](#set-name-6) | v1 | | 79 | Set Float 64 | v1.1 |
+| 7 | [Define Attribute Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v1 | | 80 | Set Binary | v1.1 |
+| 8 | [Set Bool](#setting-a-value) | v1 | | 81 | [Set Image](#set-image-81) | v1.1 |
+| 9 | [Set String](#setting-a-value) | v1 | | 82 | [Set Array](#set-array-82) | v1.1 |
+| 10 | [Remove Attribute](#remove-attribute-10) | v1.1 | | 83 | [Update Array](#update-array-83) | v1.1 |
+| 20 | [Define Tag Name](#define-type-name-5-define-attribute-name-7-define-tag-name-20) | v1.1 | | 84 | [Splice Array](#splice-array-84) | v1.1 |
+| 24 | [Set Tag](#set-tag-24-and-remove-tag-25) | v1.1 | | 85 | [Set Time](#set-time-85) | v1.1 |
+| 25 | [Remove Tag](#set-tag-24-and-remove-tag-25) | v1.1 | | 86 | [Set Reference](#set-reference-86) | v1.1 |
+| 33 | [Set Source](#set-source-33) | v1.1 | | 160 | [Transaction](#transaction-160) | v1.1 |
+| 66 | [Set UUID](#setting-a-value) | v1.1 | | 161 | [Checkpoint](#checkpoint-161) | v1.1 |
+| 67 | Set Uint 8 | v1.1 | | 162 | [Snapshot](#snapshot-162) | v1.1 |
+| 68 | Set Uint 16 | v1.1 | | 163 | [Add Comment](#add-comment-163) | v1.1 |
+| 70 | Set Uint 32 | v1.1 | | 164 | [Set Comment Text](#set-comment-text-164) | v1.1 |
+| 71 | Set Uint 64 | v1.1 | | 165 | [Resolve Comment](#resolve-comment-165-and-remove-comment-166) | v1.1 |
+| 72 | Set Int 8 | v1.1 | | 166 | [Remove Comment](#resolve-comment-165-and-remove-comment-166) | v1.1 |
 
-All other ids are for later versions. Two of them are special: **69** was used by an early program for an integer with 24 bits, and is not used for anything else. **87 to 90** are planned for texts in v3.
+All other ids are for later versions. Two of them are special: **69** was used by an early program for an integer with 24 bits, and is not used for anything else. **87 to 90** are planned for texts in v1.2.
 
 ## 15. The example
 
@@ -897,9 +897,9 @@ Its hash is `d8cdbaf6cc7db62ac0023e8152228b7584f43a153e2a17542d17e46dfb3a4bfb`.
 
 ## 16. What is new since v1
 
-**A v1 file is a v2 file,** and means the same, as far as v1 said what it means. This compares with the text at commit `82c3cae`, from 2026-06-03.
+**A v1 file is a v1.1 file,** and means the same, as far as v1 said what it means. This compares with the text at commit `82c3cae`, from 2026-06-03.
 
-New are the operations with "v2" in [chapter 14](#14-all-operations), and all of this, which v1 did not say:
+New are the operations with "v1.1" in [chapter 14](#14-all-operations), and all of this, which v1 did not say:
 
 - The index of `Move Node` counts without the node itself.
 - When an operation is invalid, and what a reader does then

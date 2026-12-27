@@ -1,6 +1,6 @@
 # SP12: Checkpoints
 
-Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md). It replaces the hash and the checksum of
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v1.1](binc-v1.1.md). It replaces the hash and the checksum of
 [SP4](sp4-identity-and-hash.md). Format change: one optional informational operation. The live sync protocol has version 2.
 
 Earlier versions of this draft kept one hash over the whole file and only made it faster, first with a tree of SHA-256, then with BLAKE3.
@@ -55,7 +55,7 @@ history, but only the last piece is needed to compute it. A file without checkpo
 
 ### What it replaces
 
-The hash of SP4, and its operation `Checksum`, which had the same id and layout, but the hash of SP4. Beyond v1 nothing is stable before v2 is published ([SP9](sp9-frozen-operations.md)), so
+The hash of SP4, and its operation `Checksum`, which had the same id and layout, but the hash of SP4. Beyond v1 nothing is stable before v1.1 is published ([SP9](sp9-frozen-operations.md)), so
 the id can be used again. No existing file has to be converted, because no program has ever written a `Checksum`, except for tests. If there was one after all, it would be reported as damage.
 Compaction ([SP11](sp11-compaction.md)) leaves out checkpoints like checksums, and writes new ones.
 

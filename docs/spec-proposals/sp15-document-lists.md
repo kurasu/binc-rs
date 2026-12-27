@@ -1,6 +1,6 @@
 # SP15: Lists that say what is in them
 
-Status: **accepted** by the spec owner on 2026-12-22. Part of the [draft of v2](binc-v2.md). Format change: none. Two optional fields
+Status: **accepted** by the spec owner on 2026-12-22. Part of the [draft of v1.1](binc-v1.1.md). Format change: none. Two optional fields
 in the [live sync protocol](live-sync-protocol.md), without a new version of it. Implemented in `binc-server` and `binc-repo`.
 
 ## Problem
@@ -78,7 +78,7 @@ Each file can be done by another core.
 ## Alternatives considered
 
 - **A MIME type.** Every document on the server is a binc file, so it would be the same for all of them. What a document is, `binc.type` says already.
-  It would only help for other files, which the server doesn't store. That can come with references to large media, see [binc v3](binc-v3.md#to-be-worked-out).
+  It would only help for other files, which the server doesn't store. That can come with references to large media, see [binc v1.2](binc-v1.2.md#to-be-worked-out).
 - **A title.** Useful in a list, but there is no attribute for it: some applications would use the name of the root, others none. `binc.title` could be
   proposed when an application needs it. It would be a new detail, 4.
 - **An index in a file next to the documents.** It can be wrong after a crash, or when another program changes a document. Going through the operations is

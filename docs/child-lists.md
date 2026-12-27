@@ -330,7 +330,7 @@ As a proposal for [conventions.md](conventions.md), not written there:
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Does a node keep exactly one ordered list of children in v2? | **Yes.** Every kind of document above can be stored, and the kinds that people write need it. |
+| 1 | Does a node keep exactly one ordered list of children in v1.1? | **Yes.** Every kind of document above can be stored, and the kinds that people write need it. |
 | 2 | Should a child be able to have a role in the format, as a field at the end of `Add Node` and `Move Node`? | **Not now.** It is the only form of named lists that v1 survives, and it can be added later without converting anything. Look at it again if documents like syntax trees become a goal, where it would save 40 % of the bytes against groups. |
 | 3 | Separate lists with their own indexes? | **No.** They need version 2 of the file, and give nothing that a label doesn't. |
 | 4 | Should the rules above go into the conventions? | **Yes,** after a convention with several kinds of children has tried them. A table is the obvious one. |

@@ -1,7 +1,7 @@
 # SP9: Operations that are decided
 
-Status: **accepted** 2026-12-22, as part of the [draft of v2](binc-v2.md). Format change: none.
-**Corrected** by the spec owner on 2026-12-22: only v1 is stable. Everything else here is decided, but not unchangeable until v2 is published.
+Status: **accepted** 2026-12-22, as part of the [draft of v1.1](binc-v1.1.md). Format change: none.
+**Corrected** by the spec owner on 2026-12-22: only v1 is stable. Everything else here is decided, but not unchangeable until v1.1 is published.
 
 ## Problem
 
@@ -16,9 +16,9 @@ type. Before people keep documents that matter to them, it has to be clear what 
 - The id, the layout and the meaning stay the same in every later version, and the id is never used for something else.
 - Fields can still be added at the end (SP3). Any other change is a new operation with a new id.
 
-**For all others,** it means decided. Programs can use them, and nobody changes them by accident. But v2 is a draft, so the spec owner can still change or
+**For all others,** it means decided. Programs can use them, and nobody changes them by accident. But v1.1 is a draft, so the spec owner can still change or
 remove one when there is a better design. Whoever proposes that says which files exist that have it, and how they are converted.
-When v2 is published, its operations become stable like those of v1.
+When v1.1 is published, its operations become stable like those of v1.
 
 For both:
 
@@ -121,7 +121,7 @@ No bytes change. The Java implementation knows 1–9 and skips the rest, so it d
 2. **Done:** a test in binc-rs that fails if the bytes of a frozen operation change (`binc/tests/decided.rs`).
 3. **Done:** applications can't write 69 any more. Only undo does, when it restores a removed node that
    had one.
-4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v2.
+4. For the spec owner: 1–9 in the specification of v1, which is no longer a draft, and the others in v1.1.
 
 ## Decided
 

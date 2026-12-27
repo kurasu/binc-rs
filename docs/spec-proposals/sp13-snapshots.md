@@ -1,6 +1,6 @@
 # SP13: Snapshots
 
-Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md).
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v1.1](binc-v1.1.md).
 Format change: one optional informational operation.
 
 ## Problem

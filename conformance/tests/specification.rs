@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 fn text() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/specification-v2.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/specification-v1.1.md");
     fs::read_to_string(path).unwrap()
 }
 

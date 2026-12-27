@@ -1,6 +1,6 @@
 # SP16: Times
 
-Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v2](binc-v2.md). Format change: one new operation.
+Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v1.1](binc-v1.1.md). Format change: one new operation.
 Implemented in binc-rs.
 
 ## Problem

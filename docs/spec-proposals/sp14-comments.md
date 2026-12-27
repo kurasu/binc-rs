@@ -1,6 +1,6 @@
 # SP14: Comments
 
-Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v2](binc-v2.md).
+Status: **accepted** by the spec owner on 2026-12-22, and implemented in binc-rs. Part of the [draft of v1.1](binc-v1.1.md).
 Format change: four new operations. No new message in the live sync protocol.
 
 Decided before: comments belong to the format, have ids, and are operations of their own ([SP2](sp2-reversible-operations.md)). The old operation 49 doesn't

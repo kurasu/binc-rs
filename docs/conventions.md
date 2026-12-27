@@ -140,7 +140,7 @@ Rights are for whole documents. So what not everybody may see has to be in anoth
 
 As text, with **example files** next to it: a document, and what a program should find in it. There is no language for schemas, as decided in SP7.
 
-There is one page for each convention, with its own list of changes. They don't belong to binc v2, so that neither has to wait for the other.
+There is one page for each convention, with its own list of changes. They don't belong to binc v1.1, so that neither has to wait for the other.
 
 ### Example files
 

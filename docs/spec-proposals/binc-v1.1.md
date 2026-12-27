@@ -1,16 +1,18 @@
-# binc v2, draft
+# binc v1.1, draft
 
-Started 2026-12-22. binc v1 is the published specification. Everything we add to it is collected here, as the draft of v2.
+Started 2026-12-22. binc v1 is the published specification. Everything we add to it is collected here, as the draft of v1.1.
 The spec owner decides what goes in, and how. This page is the overview; the details are in the proposals.
 
-**The text of the specification** is drafted in [specification-v2.md](../specification-v2.md), without texts and without the protocol. [Questions about it](specification-questions.md) are for the spec owner.
+Until 2026-12-27, v1.1 was called v2, and [v1.2](binc-v1.2.md) was called v3. Older commits still say that. The [live sync protocol](live-sync-protocol.md) has version numbers of its own.
+
+**The text of the specification** is drafted in [specification-v1.1.md](../specification-v1.1.md), without texts and without the protocol. [Questions about it](specification-questions.md) are for the spec owner.
 
 ## Principles
 
 - **Performance is a high priority,** in the format and in the protocols. No hash or compression may force everything through one serial
   stream. Large data is packed in independent parts, so that several processor cores can work on it.
   [D12](../roadmap.md#6-design-decisions-binc-rs-and-framework) has the details.
-- v1 is stable. Everything else is decided or proposed, and can change until v2 is published, by the spec owner's decision (SP9). Then existing files are converted.
+- v1 is stable. Everything else is decided or proposed, and can change until v1.1 is published, by the spec owner's decision (SP9). Then existing files are converted.
 
 ## In the draft
 
@@ -37,14 +39,14 @@ The spec owner decides what goes in, and how. This page is the overview; the det
 | Lists of documents on a server with their size, time, id and type | [SP15](sp15-document-lists.md) | |
 | Moving and deleting documents on a server, with a trash | [SP18](sp18-move-and-delete.md) | |
 
-All of them are decided and in use, but only v1 is stable until v2 is published (SP9).
+All of them are decided and in use, but only v1 is stable until v1.1 is published (SP9).
 
-**Not in v2:** texts that several people edit ([SP19](sp19-texts.md)). They take longer to decide, so the spec owner moved them to the [draft of v3](binc-v3.md) on 2026-12-27. Their ids, 87 to 90, are not used for anything else in v2.
+**Not in v1.1:** texts that several people edit ([SP19](sp19-texts.md)). They take longer to decide, so the spec owner moved them to the [draft of v1.2](binc-v1.2.md) on 2026-12-27. Their ids, 87 to 90, are not used for anything else in v1.1.
 
-**References to large media** outside of the document are for [v3](binc-v3.md#to-be-worked-out) as well, since 2026-12-27.
+**References to large media** outside of the document are for [v1.2](binc-v1.2.md#to-be-worked-out) as well, since 2026-12-27.
 
 ## To be decided
 
 - **[Questions about the text of the specification](specification-questions.md),** which came up when it was written.
 
-- **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v2 doesn't need to wait for it.
+- **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v1.1 doesn't need to wait for it.

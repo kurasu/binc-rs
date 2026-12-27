@@ -1,6 +1,6 @@
 # SP17: Sources and references
 
-Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v2](binc-v2.md). Format change: two new operations.
+Status: **accepted** by the spec owner on 2026-12-23, as proposed. Part of the [draft of v1.1](binc-v1.1.md). Format change: two new operations.
 Implemented in binc-rs. What became clear while building it is [below](#details-from-building-it).
 
 A document can name other documents as its **sources,** and refer to their nodes. The idea is from the first drafts of binc, which had names for operations such as `AddSource` and `AddNodeFromSource`, but

@@ -34,7 +34,7 @@ From phase 7. **All accepted by the spec owner on 2026-12-22,** and not in the p
 ## Round 3
 
 **Accepted by the spec owner on 2026-12-22:** [SP9](sp9-frozen-operations.md), the operations that are decided. Only v1 is stable. Everything beyond it
-is now the [draft of binc v2](binc-v2.md), which also lists what is still to be decided, and the richer data types for later.
+is now the [draft of binc v1.1](binc-v1.1.md), which also lists what is still to be decided, and the richer data types for later.
 
 ## Round 4
 
@@ -80,7 +80,7 @@ attribute type for references, with the id 86. Implemented.
 ## Round 12
 
 [SP19](sp19-texts.md), texts with formats that several people edit at the same time, with the ids 87 to 90. Paragraphs are nodes. The spec owner answered the questions on 2026-12-26 and 2026-12-27, and then moved it to the
-[draft of binc v3](binc-v3.md), because it takes longer to decide than v2 should wait. Implemented in binc-rs, where it still counts as a part of the v2 draft.
+[draft of binc v1.2](binc-v1.2.md), because it takes longer to decide than v1.1 should wait. Implemented in binc-rs, where it still counts as a part of the v1.1 draft.
 
 ## Round 13
 
@@ -111,7 +111,7 @@ examples in SP1 come from it, and are part of the [conformance suite](../../conf
 
 ## Corrections to the current spec text
 
-Small things noticed on the way. The [draft of the specification of v2](../specification-v2.md) has all of them:
+Small things noticed on the way. The [draft of the specification of v1.1](../specification-v1.1.md) has all of them:
 
 - Varint decoding table: `253` reads bytes 1–3, `254` bytes 1–4 and `255` bytes 1–8. The table counts
   one byte too many in each case.

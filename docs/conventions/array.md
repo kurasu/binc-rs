@@ -99,7 +99,7 @@ Nothing in the format, and nothing of [amounts](../spec-proposals/sp21-amounts.m
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | Is this a convention now? | **Yes.** All of it works today, and it gives arrays a use beyond images. |
-| 2 | UCUM for units, as for amounts? | **Yes,** the same list everywhere |
+| 2 | UCUM for units, as for amounts? | **Yes,** the same list everywhere. If a [unit can be set for any attribute](../spec-proposals/sp21-amounts.md#another-way-a-unit-for-any-attribute), that takes the place of the field `unit` here. So that should be decided first. |
 | 3 | Are factors for packed numbers left out for good? | **Yes.** Otherwise they have to be in the first version. |
 | 4 | Columns as arrays that share axes, and no type of its own for a table? | **Yes.** It also works for several pictures of the same place. |
 

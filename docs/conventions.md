@@ -82,6 +82,8 @@ be managed in one document, and used in many others that only read it. Tools can
 
 - One reference is an attribute, such as `assignee`.
 - For several, there is a node for each, which can have more: `binc.participant` below.
+- What belongs to a thing, but can't be in it, refers to it with [`about`](conventions/about.md).
+- If there is a text for the same thing already, such as the `organization` of a person, the reference is a second field, and [counts only while its name is the same as the text](conventions/about.md#a-reference-next-to-a-text).
 - What can be exchanged with other programs has a `uid`, a text that is unique everywhere. New ones are a UUID, and imported ones keep the one from their calendar or address book. It is only for recognising the same thing
   when it is imported again. A copy that goes its own way gets a new one.
 
@@ -92,6 +94,7 @@ be managed in one document, and used in many others that only read it. Tools can
 | Name of the node | | The title, or the name of a person. So generic tools show something useful. |
 | `uid` | String | See above |
 | `text` | String | A description, plain, with several lines |
+| `about` | Reference | What this belongs to, if it isn't directly in it, see [there](conventions/about.md). Since 2026-12-27. |
 | Tags | | Labels that people choose, such as `urgent`. Never what a program needs to work, so that a label can't change the meaning. |
 | Order of nodes | | The order that people have chosen |
 | Comments | | Those of the format, [SP14](spec-proposals/sp14-comments.md) |

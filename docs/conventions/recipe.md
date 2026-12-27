@@ -95,7 +95,7 @@ Nothing in the format.
 |---|---|---|
 | 1 | Is an amount the text that somebody wrote? | **Yes.** "A pinch" and "2-3" are normal, and nothing has to wait. |
 | 2 | Are steps plain text? | **Yes** |
-| 3 | Does everything that people collect get [`added`](../conventions-ideas.md#what-collections-have-in-common)? | **Yes,** with the reasons that were given for bookmarks |
+| 3 | Is `added` stored, or taken from the history? | **Both:** stored, and from the history [where it is missing](../conventions-ideas.md#when-something-was-added) |
 
 ## Changes
 

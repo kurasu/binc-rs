@@ -1,6 +1,6 @@
 # Ideas for more conventions
 
-Status: **a contemplation** of 2026-12-27, which the spec owner asked for. **Nothing here is decided or built,** and no existing convention was changed. For the first seven, there are drafts. The [questions](#questions-for-the-spec-owner) are at the end.
+Status: **a contemplation** of 2026-12-27, which the spec owner asked for. **Nothing here is decided or built,** except for [`about`](conventions/about.md), which was accepted on the same day. For the first seven, there are drafts. The [questions](#questions-for-the-spec-owner) are at the end.
 
 Which other data could several applications share, beyond [tasks, events, people, bookmarks and folders](conventions.md)?
 
@@ -20,7 +20,7 @@ Which other data could several applications share, beyond [tasks, events, people
 | 3 | [Recipe](conventions/recipe.md) | **Now,** draft | Collected for years, a good standard, and many programs |
 | 4 | [Array with a meaning](conventions/array.md) | **Now,** draft | The format has the numbers. Units and axes are all that is missing to plot them elsewhere. |
 | 5 | [File](conventions/file.md) | **Now,** draft, for small ones | Invoices, warranties, tickets. Large ones follow with v1.2. |
-| 6 | [`about`, and a reference next to a text](conventions/about.md) | **Now,** draft of two rules | 1, 2, 5 and 7 use them |
+| 6 | [`about`, and a reference next to a text](conventions/about.md) | **Accepted,** two rules | 1, 2, 5 and 7 use them |
 | 7 | [Reminder](conventions/reminder.md) | **Now,** draft | The first thing that a second calendar misses |
 | 8 | [Notes and text documents](#8-notes-and-text-documents) | First with v1.2 | The most shared of all, but its form depends on SP19 |
 | 9 | [Books, films and music](#9-books-films-and-music) | Next | What people collect most after the above. Not looked into yet. |
@@ -51,12 +51,33 @@ Bookmarks, contacts, recipes, places and files are used in the same way: added o
 
 | | |
 |---|---|
-| **When it was added** | `added`, so far only for bookmarks, as an exception. The [reasons](conventions/bookmark.md#decisions) for it are the same for all of them: the newest first is how people look for things, an import brings dates that our history doesn't have, and compaction removes the history. **Suggested as a field for all types.** |
+| **When it was added** | `added`, so far only for bookmarks, as an exception. The [reasons](conventions/bookmark.md#decisions) for it are the same for all of them: the newest first is how people look for things, an import brings dates that our history doesn't have, and compaction removes the history. Can the history tell instead? [Only sometimes.](#when-something-was-added) |
 | **Where it is from** | A bookmark in it. Works today. |
 | **Imported again,** without having everything twice | `uid`. Works today. |
 | **Order** | Folders and tags. Works today. |
 | **A small picture** | `icon`, `photo` and `logo`. They are most of the size: 100,000 bookmarks have [15 MB without icons and 126 MB with them](conventions/bookmark.md#what-was-tried). |
 | **What only I think of it** | In a document of one's own. If the collection is shared, [`about`](conventions/about.md) refers to it. |
+
+### When something was added
+
+The spec owner asked whether `added` can be inferred from the time of the operation. **Sometimes,** and so it should be, but not only. Tried on 2026-12-27:
+
+| | What the history knows |
+|---|---|
+| Added with the command line | The time |
+| Added by `binc-todo` or another application that uses `transact` | **Nothing.** The library writes no time unless it is given one. |
+| Imported, or copied to another document | The time of the import, for everything |
+| After old history was removed | One time for everything that is older: that of the last change that was removed. With `--keep-history 1y`, that is every recipe that is older than a year. |
+
+The first gap can be closed in the library. An import has to store the original time in any case. The last one hurts collections most, since they are the data that is kept for longer than its history.
+
+**Suggested:**
+
+- `added` is a field for what people collect: bookmarks, people, places, recipes, files. It takes 16 bytes. A program that adds one writes it.
+- **If it is missing, a program may use the time in the history,** and shows nothing if there is none, or if that is the beginning after old history was removed.
+- Everything else, such as tasks and events, stays with the history alone, as in [rule 7](conventions.md#7-fields-that-several-types-have).
+
+The other way is that removing history keeps the time at which each node was added. Then the field would only be for imports. That would change [SP11](spec-proposals/sp11-compaction.md), and was not worked out.
 
 ## Not drafted yet
 
@@ -165,12 +186,12 @@ Each draft has its own. These are about the whole:
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Which drafts are accepted, and in which order? | **`about` first,** because others use it. Then organization, place and recipe, then array, file and reminder. |
-| 2 | Does `added` become a field for all types? | **Yes** |
+| 1 | Which drafts are accepted, and in which order? | `about` is. Next **organization, place and recipe,** then array, file and reminder. |
+| 2 | Is [`added`](#when-something-was-added) stored for what people collect, and taken from the history where it is missing? | **Yes** |
 | 3 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
 | 4 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
 | 5 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
-| 6 | Is [Set Amount](spec-proposals/sp21-amounts.md) worth an operation in v1.2? | **Yes** |
+| 6 | [Set Amount, or a unit for any attribute](spec-proposals/sp21-amounts.md#another-way-a-unit-for-any-attribute)? | **The unit,** and an exact decimal number when a program for money needs it. To be decided before the array, which has a field for its unit so far. |
 | 7 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |
 
 ## What this is based on

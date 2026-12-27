@@ -1,8 +1,8 @@
-# SP21: Amounts
+# SP21: Amounts and units
 
 Status: **draft** of 2026-12-27, to be decided by the spec owner. Suggested for [v1.2](binc-v1.2.md), so that v1.1 doesn't wait for it. Format change: one new operation. Not implemented.
 
-An exact number with its unit, as one value: 12.50 EUR, 300 g, 21.5 °C.
+An exact number with its unit: 12.50 EUR, 300 g, 21.5 °C. There are two ways: **a value that has both,** which comes first here, or [**a unit for any attribute**](#another-way-a-unit-for-any-attribute), which the spec owner asked about on the same day and which is now suggested.
 
 ## Problem
 
@@ -11,7 +11,7 @@ An exact number with its unit, as one value: 12.50 EUR, 300 g, 21.5 °C.
   [part of a time](sp16-times.md#why-like-this).
 - **As text,** `12.50 EUR` is exact and one value. But no generic tool can sort, add or format it, and each program reads it in its own way: `12,50 €`, `EUR 12.5`.
 
-## Proposal
+## One value with both
 
 ### Set Amount (91)
 
@@ -68,6 +68,49 @@ All set attribute 0 of the root.
 
 A small script made them. `binc` of today opened a file with the first one, said that there is an operation that it doesn't know, and refused to edit it, as [SP8](sp8-operation-ids.md) says.
 
+## Another way: a unit for any attribute
+
+The number stays an ordinary attribute, and an operation of its own says what its unit is.
+
+### Set Unit (167)
+
+| Bytes | Type | Payload |
+|---|---|---|
+| 1+ | varint | Node ID |
+| 1+ | varint | Attribute ID |
+| 1+ | string | unit, or empty for none |
+
+```
+weight = 82.5         Set Float 64   b0 0a 00 00 40 54 a0 00 00 00 00 00
+weight is in kg       Set Unit       58 05 00 00 02 6b 67
+```
+
+- **The unit belongs to the attribute, and not to one value.** Another number keeps it. It is gone when the attribute is removed, or with an empty unit.
+- **It counts for all numbers, and for arrays.** So `values` in kelvin needs nothing else.
+- Invalid only if the node or the attribute doesn't exist. Units are codes as above, and three capital letters are a currency.
+- **The id is one that older programs may ignore** ([SP8](sp8-operation-ids.md)), like those of comments: the nodes and their values are the same without it. They show 82.5 without "kg", which lacks something but isn't wrong, **and can still edit the document.** With `Set Amount`, it is read-only for them.
+- **A program that changes the unit also writes the number,** in the same transaction. Then the later of two edits wins with both, and 100 JPY can't become 100 EUR by accident. Only a program that doesn't know units could still change the number alone.
+
+Tried on 2026-12-27, with a file made by a script: `binc` of today opened it, changed the weight to 83.5, and kept the unit in the file. It refused to remove old history, as it does with everything unknown.
+
+### Compared
+
+| | Set Amount | Set Unit |
+|---|---|---|
+| Numbers from before, such as an `int` or `float 64` | Have to be converted | Get a unit, and stay what they are |
+| Arrays | Need a field by convention | The same operation |
+| Older programs | Read-only, and see nothing | Can edit, and see the number |
+| Exact decimals, 12.50 | Yes | Not by itself, see below |
+| Number and unit always together | Yes, by design | By the rule above |
+| 12.50 EUR | 18 bytes | 20 bytes |
+| Changing the number later | 18 bytes | 12 bytes |
+| In programs | One more kind of value | A second thing next to each value, in undo, comparing, copying, and removing old history |
+
+- **What it doesn't solve is money.** A `float 64` shows 12.50 as 12.5, and 0.1 + 0.2 isn't 0.3. For measurements that doesn't matter. For money, there could be one more type of number, exact and with its digits, but without a unit: `Set Decimal`. It would be useful for other things too, and can come when a program for
+  expenses needs it. Then an amount is two general parts instead of one special one.
+- **A server has to know it before clients use it.** It replaces the ids of new nodes only in operations that it knows ([SP5](sp5-id-allocation.md)).
+- **For a whole attribute name,** such as "`weight` is always kg here", one operation for the document would be enough. But then two currencies in one document need two names, and copying a node loses its unit. Not suggested.
+
 ## Alternatives
 
 - **Text by convention,** `12.50 EUR`. Works today in every version, but tools can't calculate with it. It stays right for what people write in a [recipe](../conventions/recipe.md#amounts): "a pinch".
@@ -85,7 +128,7 @@ A small script made them. `binc` of today opened a file with the first one, said
 
 ## Compatibility
 
-Older programs skip the operation and open the document read-only. No file has to be converted. The id 91 is the next one after those of [SP19](sp19-texts.md), and nothing uses it.
+This is about `Set Amount`. Older programs skip the operation and open the document read-only. No file has to be converted. The id 91 is the next one after those of [SP19](sp19-texts.md), and nothing uses it.
 
 The whole operation for 12.50 EUR takes 18 bytes, next to 14 as text. Nothing about it is serial, and it isn't larger than a time.
 
@@ -93,8 +136,8 @@ The whole operation for 12.50 EUR takes 18 bytes, next to 14 as text. Nothing ab
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Do amounts get a type of attribute? | **Yes,** as times did. Sorting, sums and formatting then work in every tool. |
-| 2 | In v1.2? | **Yes.** Nothing that is planned for v1.1 needs it. |
-| 3 | Money and measurements in one operation, with a kind? | **Yes.** They have the same layout, and new kinds don't make documents read-only. |
+| 1 | One value with both, or a unit for any attribute? | **A unit for any attribute.** It also covers arrays and all numbers that exist, and doesn't lock out older programs. |
+| 2 | Does money get an exact decimal number, as its own type? | **Yes, but later,** with the first program for expenses |
+| 3 | In v1.2? | **Yes.** Older programs may ignore it, so v1.1 doesn't have to wait for it. |
 | 4 | UCUM for units? | **Yes,** by referring to it. Its [license](https://ucum.org/license) allows using it, but not changed copies of its tables. CLDR has names that are easier to read, such as `kilogram`, but longer. |
-| 5 | Are the digits kept? | **Yes** |
+| 5 | Are the digits of a decimal number kept, 12.50 and not 12.5? | **Yes** |

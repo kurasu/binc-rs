@@ -1,6 +1,6 @@
 # References between things: `about`, and a reference next to a text
 
-Status: **draft** of 2026-12-27, to be decided. Two rules for all conventions, which would be added to rules [6](../conventions.md#6-references) and [7](../conventions.md#7-fields-that-several-types-have). Other drafts of that day use them: [place](place.md), [organization](organization.md), [file](file.md) and [reminder](reminder.md).
+Status: **accepted** by the spec owner on 2026-12-27, as proposed. Two rules for all conventions, which belong to rules [6](../conventions.md#6-references) and [7](../conventions.md#7-fields-that-several-types-have). No program has them yet. Drafts of that day use them: [place](place.md), [organization](organization.md), [file](file.md) and [reminder](reminder.md).
 
 ## `about`
 
@@ -32,6 +32,8 @@ schema.org has a property with [the same name and meaning](https://schema.org/ab
 
 The convention has a text already, such as the `location` of an event. Later, the same thing can also be a node, such as a place. Then there are two fields: the text stays what it was, and the reference is new.
 
+These two are in drafts that aren't decided yet:
+
 | Text | Reference to |
 |---|---|
 | `location` of an [event](event.md) | `place`: a [place](place.md) |
@@ -55,9 +57,11 @@ It would also have broken [rule 4](../conventions.md#4-a-convention-only-grows):
 
 Nothing in the format. `binc add` and `binc set` write references in the same document without a name, so they need a way to give one, or what they write doesn't count next to a text.
 
-## Questions
+## Decisions
 
-| # | Question | Recommendation |
+By the spec owner on 2026-12-27:
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | Is there one common field `about`? | **Yes,** before the next types invent their own |
 | 2 | Does `about` count more than where the node is? | **Yes.** Otherwise a reminder about an event could never be in a task, or in a list of my own. |
@@ -65,4 +69,4 @@ Nothing in the format. `binc add` and `binc set` write references in the same do
 
 ## Changes
 
-- 2026-12-27: The first draft
+- 2026-12-27: The first version

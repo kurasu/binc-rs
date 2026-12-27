@@ -314,7 +314,7 @@ ship with it, go through the spec owner: implement them only as proposals on exp
   `binc-repo` by path), `../binc-todo`, `../binc-calendar` and `../binc-text` (applications with GPUI, which use the crates by path; the last one is an editor for texts of SP19) and `../pbinc`
   (Python) are separate repositories. The Python one is
   for the format of v1.1 with the texts of SP19 and the units of SP21, but without the protocol and the conventions. After a change to the format, change it as well, and run it on the vectors:
-  `cd ../pbinc && python3 -m unittest`. The same goes for `../binc-cpp`, `../binc-java` and `../binc-swift`, which cover the same as the Python one. Each README has the command for its tests. `../binc-explorer-swift` is an explorer for files on the Swift one, which has its own code for when events take place: after a change to that in `binc-conventions`, change it as well.
+  `cd ../pbinc && python3 -m unittest`. The same goes for `../binc-cpp`, `../binc-java` and `../binc-swift`, which cover the same as the Python one. Each README has the command for its tests. The Swift one also has the live sync protocol and logins, in `BincSync`, with its own code for shifting edits: after a change to the protocol, `shift.rs`, `Replica` or `accept`, change it as well, and run its tests, which use the server from here. `../binc-explorer-swift` is an explorer on it, which has its own code for when events take place: after a change to that in `binc-conventions`, change it as well.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
   gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.
 - Development happens on `next`; `main` is the PR target.

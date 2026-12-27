@@ -680,13 +680,16 @@ impl Shifts {
                 let result = cross(&mut first, &mut shifts, aliases)
                     .and_then(|()| cross(&mut split, &mut shifts, aliases));
                 // Of two parts, the text is in the last one
-                if let (Ok(()), Some(Operation::MoveText { from, .. })) = (result, split.last()) {
+                if let (Ok(()), Some(Operation::MoveText { from, .. })) = (result, split.last())
+                    && !from.node.is_root()
+                {
                     return Place::After(from.node);
                 }
             }
         }
+        // The root is nobody's sibling
         let follow = |node: NodeId, shift: &Shift| match shift {
-            Shift::Move { from, to, .. } if from.node == node => to.node,
+            Shift::Move { from, to, .. } if from.node == node && !to.node.is_root() => to.node,
             _ => node,
         };
         Place::After(self.list.iter().fold(sibling, follow))
@@ -1329,5 +1332,9 @@ mod tests {
         assert_eq!(first.place(after(1), &[add(3)], &aliases), after(2));
         assert_eq!(first.place(after(4), &[add(3)], &aliases), after(4));
         assert_eq!(first.place(Place::First, &[add(3)], &aliases), Place::First);
+
+        // The text is in the root now, but that has no place among its children
+        let to_root: Shifts = Shift::of(&moves(1, 0, 2, 0, 0)).into_iter().collect();
+        assert_eq!(to_root.place(after(1), &[add(3)], &aliases), after(1));
     }
 }

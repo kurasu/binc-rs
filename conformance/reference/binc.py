@@ -94,6 +94,13 @@ class Reader:
             raise Invalid("the id is an alias")
         return value
 
+    def field(self):
+        """Which text of a node (SP19): 0 is its name, and an attribute is its id + 1"""
+        value = self.varint()
+        if value > FIRST_ALIAS:
+            raise Invalid("the id is an alias")
+        return value
+
     def flag(self):
         value = self.bytes(1)[0]
         if value > 1:
@@ -498,7 +505,7 @@ class Document:
                 raise Invalid("the attribute is not an array")
             array.update(r) if operation == 83 else array.splice(r)
         elif operation == 88:  # Splice Text (SP19)
-            node_id, field, inherit = r.id(), r.varint(), r.varint()
+            node_id, field, inherit = r.id(), r.field(), r.varint()
             start, remove, insert = r.varint(), r.varint(), r.bytes(r.varint())
             insert.decode("utf-8")
             if inherit > 2:
@@ -507,7 +514,7 @@ class Document:
             text.splice(start, remove, insert, inherit)
             self.set_text(node_id, field, text)
         elif operation == 89:  # Format Text (SP19)
-            node_id, field, start, length = r.id(), r.varint(), r.varint(), r.varint()
+            node_id, field, start, length = r.id(), r.field(), r.varint(), r.varint()
             name, kind = r.id(), r.varint()
             value = self.read_format(kind, r) if kind else None
             text = self.text(node_id, field)
@@ -518,9 +525,9 @@ class Document:
                 formats = {k: v for k, v in text.formats[i].items() if k != name}
                 text.formats[i] = formats | {name: value} if value else formats
         elif operation == 90:  # Move Text (SP19)
-            source = r.id(), r.varint()
+            source = r.id(), r.field()
             start, length = r.varint(), r.varint()
-            target = r.id(), r.varint()
+            target = r.id(), r.field()
             at = r.varint()
             if source == target:
                 raise Invalid("a text can't be moved into itself")

@@ -207,7 +207,7 @@ One megabyte of text with 153,760 words, every tenth of them bold (`cargo run --
 - Every pair of edits in three short texts, 12,321 in all, gives the same texts in both orders.
 - The simulator, where eight clients type, split, join and undo with late messages, broken connections, crashes and older copies, passed 15,000 random series. It checks that no letter disappears, that all are in the order in
   which people saw them, and that cursors stay behind the same letter.
-- binc-rs and the Python reader agree on 23 files with texts, of which 19 are invalid.
+- binc-rs and the Python reader agree on 24 files with texts, of which 20 are invalid.
 - **An editor** with headings, lists, links, sections and the cursors of others uses it: the repository `binc-text`. In its test, four people type, format, split, join, move and undo everywhere at once, and end with the same
   document. In a text of 1.6 MB, a key takes 4 ms there, with drawing. About 30 of 8,700 changes were rejected in that test, with the reason that a paragraph was gone or its text replaced.
 

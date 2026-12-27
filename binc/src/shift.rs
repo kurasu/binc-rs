@@ -586,6 +586,10 @@ pub(crate) fn after_own(
     Some(selection)
 }
 
+/// The first id for the nodes of texts that aren't there any more, see `Shifts::before_replaced`. No document has so many
+/// nodes, and aliases come after these.
+pub(crate) const OLD_TEXT: usize = 1 << 30;
+
 /// Several changes that come after each other
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shifts {
@@ -615,6 +619,39 @@ impl Shifts {
             }
             self.list.push(shift);
         }
+    }
+
+    /// These changes for a view that doesn't have them, but shows operations that were made after them. The texts that those
+    /// have replaced or removed are other ones there, so the changes are about the old ones, which get ids from `OLD_TEXT` and
+    /// are added to `old`. What was in another text can still go there, and leave it again.
+    pub fn before_replaced(
+        &self,
+        operations: &[Operation],
+        aliases: &AliasMap,
+        old: &mut BTreeSet<TextId>,
+    ) -> Shifts {
+        let shifts = operations.iter().filter_map(|o| o.shift(aliases));
+        let is_whole = |s: &Shift| matches!(s, Shift::Replace { .. } | Shift::Remove { .. });
+        let whole: Vec<_> = shifts.filter(is_whole).collect();
+        let mut rename = |text: &mut TextId| {
+            if text.node.index() < OLD_TEXT && whole.iter().any(|shift| shift.is_in(*text)) {
+                text.node = NodeId::new(text.node.index() + OLD_TEXT);
+                old.insert(*text);
+            }
+        };
+        let renamed = self.list.iter().map(|shift| {
+            let mut shift = *shift;
+            match &mut shift {
+                Shift::Splice { text, .. } | Shift::Replace { text } => rename(text),
+                Shift::Move { from, to, .. } => {
+                    rename(from);
+                    rename(to);
+                }
+                Shift::Remove { .. } => {}
+            }
+            shift
+        });
+        renamed.collect()
     }
 
     /// Where a new or moved node goes. What was meant to be behind a paragraph is behind the end of its text, which can be in

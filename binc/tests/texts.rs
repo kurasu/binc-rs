@@ -657,3 +657,117 @@ fn removing_the_same_in_an_older_copy() {
         assert_eq!(known, is_possible);
     }
 }
+
+/// The change from before has replaced the whole text, so it is visible at once in the older copy. It knew what others did before,
+/// so that must not move what is typed in the new text, but still what is typed in other paragraphs.
+#[test]
+fn typing_in_a_replaced_text_in_an_older_copy() {
+    let replace = |a: &mut Replica, index: usize| {
+        let node = paragraph(a, index);
+        let text = Text::from("12345678");
+        a.transact(|tx| tx.set_attribute(node, "text", text))
+            .unwrap();
+    };
+    type Edit = fn(&mut Replica);
+    // What others do before the first paragraph is replaced, what is typed in the second one, and the result
+    let cases: [(Edit, usize, &[&str]); 7] = [
+        (|b| type_in(b, 0, 0, "ooo"), 1, &["1234y5678", "ezfgh"]),
+        (|b| type_in(b, 1, 0, "ooo"), 1, &["1234y5678", "oooezfgh"]),
+        // The end of the first one goes to a new one
+        (|b| split(b, 0, 2), 1, &["1234y5678", "cd", "ezfgh"]),
+        // The second one is joined to the first one, so it was replaced as well
+        (|b| join(b, 1), 1, &["1234y5678"]),
+        // The same, but it has left the first one before that
+        (
+            |b| {
+                join(b, 1);
+                b.undo()
+            },
+            1,
+            &["1234y5678", "ezfgh"],
+        ),
+        (
+            |b| {
+                join(b, 1);
+                split(b, 0, 4)
+            },
+            1,
+            &["1234y5678", "ezfgh"],
+        ),
+        (
+            |b| {
+                join(b, 1);
+                split(b, 0, 6)
+            },
+            1,
+            &["1234y5678", "gh"],
+        ),
+    ];
+    for (edit, at, expected) in cases {
+        let (mut server, mut a, mut b) = with_paragraphs(&["abcd", "efgh"]);
+        let older = a.confirmed().clone();
+        edit(&mut b);
+        while b.drafts().len() > 0 {
+            server.accept(&b).unwrap();
+            server.update(&mut b);
+        }
+        server.update(&mut a);
+        replace(&mut a, 0);
+
+        let mut a = Replica::resume(Uuid::from_u128(3), older, a.unconfirmed());
+        assert_eq!(paragraphs(a.nodes()), ["12345678", "efgh"]);
+        type_in(&mut a, 1, at, "z");
+        type_in(&mut a, 0, 4, "y");
+        let attribute = a.nodes().attribute_names.get_index("text").unwrap();
+        let text = TextId::attribute(paragraph(&a, 0), attribute);
+        let cursor = Some(Selection::cursor(TextPosition { text, at: 5 }));
+        a.set_selection(cursor);
+        server.update(&mut a);
+        assert_eq!(paragraphs(a.nodes()), expected);
+        assert_eq!(a.selection(), cursor);
+        // The ids that the old text had in the meantime are gone, also from what isn't possible any more
+        let drafts = format!("{:?}", a.drafts().collect::<Vec<_>>());
+        assert!(!drafts.contains("10737418"), "{drafts}");
+    }
+
+    // A change that is hidden comes before the one that has replaced the text
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+    let older = a.confirmed().clone();
+    type_in(&mut b, 0, 0, "ooo");
+    server.accept(&b).unwrap();
+    server.update(&mut a);
+    type_in(&mut a, 0, 0, "xx");
+    replace(&mut a, 0);
+    let mut a = Replica::resume(Uuid::from_u128(3), older, a.unconfirmed());
+    type_in(&mut a, 0, 4, "y");
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["1234y5678"]);
+    server.accept(&a).unwrap();
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["1234y5678"]);
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["12345678"]);
+}
+
+/// The change from before is hidden, and has removed a paragraph that others had split. All of it is still there in the older
+/// copy, so what is typed in the second part has to go there.
+#[test]
+fn typing_in_a_removed_paragraph_in_an_older_copy() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd", "efgh"]);
+    let older = a.confirmed().clone();
+    split(&mut b, 1, 2);
+    server.accept(&b).unwrap();
+    server.update(&mut a);
+    let (first, second) = (paragraph(&a, 0), paragraph(&a, 1));
+    a.transact(|tx| {
+        tx.splice_text(first, "text", 0, 0, "x", Inherit::None)?;
+        tx.remove_node(second)
+    })
+    .unwrap();
+
+    let mut a = Replica::resume(Uuid::from_u128(3), older, a.unconfirmed());
+    assert_eq!(paragraphs(a.nodes()), ["abcd", "efgh"]);
+    type_in(&mut a, 1, 3, "z");
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["xabcd", "gzh"]);
+}

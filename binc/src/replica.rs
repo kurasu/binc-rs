@@ -6,12 +6,15 @@ use crate::error::Error;
 use crate::hash::{RunningHash, is_checkpoint};
 use crate::journal::{Hash, Journal};
 use crate::moved::Moved;
+use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
 use crate::reverse::{Difference, Step, StepList, forget_positions, merge, shift_steps};
-use crate::shift::{Movable, Shift, Shifts, after_own, cross, cross_transaction, inverse_shifts};
-use crate::text::Selection;
+use crate::shift::{
+    Movable, OLD_TEXT, Shift, Shifts, after_own, cross, cross_transaction, inverse_shifts,
+};
+use crate::text::{Selection, TextId};
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
@@ -313,6 +316,9 @@ pub struct Replica {
     /// Drafts that were hidden, each with one that was made without it, and that can't be taken apart again. For example, both
     /// have removed the same letters. If the first one is not going to happen, the other one can't either.
     entangled: BTreeSet<(Uuid, Uuid)>,
+    /// Texts that a draft in the view has replaced, as they were before that. Only while something is received, see
+    /// `forget_old_texts`.
+    old_texts: BTreeSet<TextId>,
     /// The last edit, if it was typing or removing letters, so that a word can be undone at once
     typing: Option<Operation>,
 }
@@ -341,6 +347,7 @@ impl Replica {
             ahead: None,
             hidden: BTreeSet::new(),
             entangled: BTreeSet::new(),
+            old_texts: BTreeSet::new(),
             pending: vec![],
             selection: None,
             typing: None,
@@ -863,6 +870,14 @@ impl Replica {
                 _ => false,
             };
             if !is_concerned || (shifts.is_empty() && !is_entangled) {
+                // One that knows these changes already can still be in the view, if it has replaced whole texts. The later ones
+                // were made with the new texts.
+                let is_later = draft.known.is_some_and(|known| known >= revisions.end);
+                let is_hidden = draft.info.id.is_some_and(|id| self.hidden.contains(&id));
+                if is_later && !is_hidden && !shifts.is_empty() {
+                    let (operations, old) = (&draft.operations, &mut self.old_texts);
+                    shifts = shifts.before_replaced(operations, &self.aliases, old);
+                }
                 continue;
             }
             let mut moved = shifts.clone();
@@ -1035,6 +1050,7 @@ impl Replica {
             }
         }
         self.shift_by_others(shifts, LATER, &mut lost);
+        self.forget_old_texts(&mut lost);
         self.confirmed.journal = journal;
         if !is_known {
             // Nobody can tell where any position is now
@@ -1118,6 +1134,34 @@ impl Replica {
                 let shifts = shifts.filter_map(|o| o.shift(&self.aliases)).collect();
                 let cause = Cause::Joined(id);
                 lost.extend(self.shift_drafts(shifts, index + 1, cause, 0..known));
+            }
+        }
+    }
+
+    /// What has gone to a text that was replaced afterwards, and is still there, is not possible any more
+    fn forget_old_texts(&mut self, lost: &mut Vec<usize>) {
+        let old = std::mem::take(&mut self.old_texts);
+        if old.is_empty() {
+            return;
+        }
+        let shifts = old.iter().map(|text| Shift::Replace { text: *text });
+        self.shift_by_others(shifts.collect(), LATER, lost);
+        // New nodes can still have places after theirs, and what was given up has them as well
+        let nodes: BTreeSet<_> = old.iter().map(|text| text.node.index()).collect();
+        for draft in &mut self.drafts {
+            for operation in &mut draft.operations {
+                operation.for_each_id(|kind, _, id| {
+                    if kind == IdKind::Node && nodes.contains(id) {
+                        *id -= OLD_TEXT;
+                    }
+                });
+            }
+            for place in &mut draft.places {
+                if let Place::After(node) = place
+                    && nodes.contains(&node.index())
+                {
+                    *node = NodeId::new(node.index() - OLD_TEXT);
+                }
             }
         }
     }
@@ -1325,6 +1369,13 @@ impl Replica {
             if draft.known.is_some() {
                 if is_right && apply_draft(&operations, &draft.places, &mut nodes) {
                     unknown = now;
+                    if !self.moved.is_empty() {
+                        // What it has replaced is in the view, also if a hidden one has changed that before
+                        for operation in &mut operations {
+                            nodes.resolve_operation(operation);
+                            self.moved.check(operation, 0);
+                        }
+                    }
                     continue;
                 }
                 if is_ahead {
@@ -1553,7 +1604,6 @@ fn prepare(
 mod tests {
     use super::*;
     use crate::array::Array;
-    use crate::node_id::NodeId;
     use std::time::Instant;
 
     /// Someone else has removed what most drafts change

@@ -10,7 +10,7 @@ use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
 use crate::reverse::{Difference, Step, StepList, forget_positions, merge, shift_steps};
-use crate::shift::{Shift, Shifts, after_own, cross, cross_transaction, inverse_shifts};
+use crate::shift::{Movable, Shift, Shifts, after_own, cross, cross_transaction, inverse_shifts};
 use crate::text::Selection;
 use crate::transaction::Transaction;
 use sha2::{Digest, Sha256};
@@ -296,6 +296,9 @@ pub struct Replica {
     /// What was known when the drafts were stored that `resume` continues with, while the document is older than that. `None`
     /// if it doesn't matter, because none of them has positions.
     ahead: Option<Ahead>,
+    /// The drafts that the view doesn't have yet, because the document is older than they are. What the user has done since
+    /// `resume` was made without them, until everything is here that they know, see `join_hidden`.
+    hidden: BTreeSet<Uuid>,
     /// The last edit, if it was typing or removing letters, so that a word can be undone at once
     typing: Option<Operation>,
 }
@@ -322,6 +325,7 @@ impl Replica {
             undo: vec![],
             redo: vec![],
             ahead: None,
+            hidden: BTreeSet::new(),
             pending: vec![],
             selection: None,
             typing: None,
@@ -817,19 +821,21 @@ impl Replica {
     }
 
     /// Somebody else has changed texts, which is known from a revision on, or a draft before the one at `from` is not going to
-    /// happen. A draft is given up if nobody knows its positions any more, and the indexes of those are returned.
+    /// happen. A draft is given up if nobody knows its positions any more, and the indexes of those are returned. Only drafts
+    /// change that know one of `revisions`. If that doesn't start at 0, the view is one of those that don't.
     fn shift_drafts(
         &mut self,
         mut shifts: Shifts,
         from: usize,
         given_up: Option<Uuid>,
-        revision: usize,
+        revisions: Range<usize>,
     ) -> Vec<usize> {
         let mut lost = vec![];
         for index in from..self.drafts.len() {
             let draft = &mut self.drafts[index];
             // After `resume`, there can be some that were made with a later document than the one that is here
-            if draft.known.is_none_or(|known| known >= revision) || shifts.is_empty() {
+            let is_concerned = draft.known.is_some_and(|known| revisions.contains(&known));
+            if !is_concerned || shifts.is_empty() {
                 continue;
             }
             let mut moved = shifts.clone();
@@ -846,7 +852,7 @@ impl Replica {
                 lost.extend(self.shift_after(&draft, index + 1));
             }
         }
-        if !shifts.is_empty() || given_up.is_some() {
+        if revisions.start == 0 && (!shifts.is_empty() || given_up.is_some()) {
             self.pending.push(Pending { shifts, given_up });
         }
         lost
@@ -947,7 +953,7 @@ impl Replica {
         let is_ahead = |d: &Draft| d.known.is_some_and(|known| known > start);
         let is_ahead = self.drafts.iter().any(is_ahead);
         for range in journal.transactions_from(start) {
-            let first = range.start;
+            let (first, end) = (range.start, range.end);
             let operations = &journal.operations()[range];
             let mut is_expected = false;
             if let Some(Operation::Transaction { info, .. } | Operation::Snapshot { info }) =
@@ -986,6 +992,9 @@ impl Replica {
                         }
                     }
                 }
+            }
+            if is_known && !self.hidden.is_empty() {
+                self.join_hidden(end, &mut lost);
             }
         }
         self.shift_by_others(shifts, LATER, &mut lost);
@@ -1055,7 +1064,23 @@ impl Replica {
 
     fn shift_by_others(&mut self, shifts: Shifts, revision: usize, lost: &mut Vec<usize>) {
         if !shifts.is_empty() {
-            lost.extend(self.shift_drafts(shifts, 0, None, revision));
+            lost.extend(self.shift_drafts(shifts, 0, None, 0..revision));
+        }
+    }
+
+    /// Everything up to a revision is here. The drafts that were hidden until now come before what the user has done since
+    /// `resume`, but that was made without them.
+    fn join_hidden(&mut self, revision: usize, lost: &mut Vec<usize>) {
+        for index in 0..self.drafts.len() {
+            let draft = &self.drafts[index];
+            if let (Some(id), Some(known)) = (draft.info.id, draft.known)
+                && known <= revision
+                && self.hidden.remove(&id)
+            {
+                let shifts = draft.operations.iter();
+                let shifts = shifts.filter_map(|o| o.shift(&self.aliases)).collect();
+                lost.extend(self.shift_drafts(shifts, index + 1, None, 0..known));
+            }
         }
     }
 
@@ -1152,7 +1177,10 @@ impl Replica {
     /// `apply_pending` still needs how, for the positions of the others.
     fn shift_after(&mut self, draft: &Draft, from: usize) -> Vec<usize> {
         let shifts = inverse_shifts(&draft.operations, &self.aliases);
-        self.shift_drafts(shifts, from, draft.info.id, usize::MAX)
+        // What was made while it was hidden doesn't rely on it
+        let is_hidden = draft.info.id.is_some_and(|id| self.hidden.contains(&id));
+        let first = draft.known.filter(|_| is_hidden).unwrap_or(0);
+        self.shift_drafts(shifts, from, draft.info.id, first..usize::MAX)
     }
 
     /// The same for several, with their indexes. The last one has to go first: the earlier ones have no positions
@@ -1228,6 +1256,7 @@ impl Replica {
         });
         let mut names = vec![];
         let mut unknown = Moved::nothing_known();
+        let was_hidden = std::mem::take(&mut self.hidden);
         for i in 0..self.drafts.len() {
             let draft = &self.drafts[i];
             if draft.is_snapshot {
@@ -1240,19 +1269,23 @@ impl Replica {
             let is_ahead = draft
                 .known
                 .is_some_and(|known| known > self.confirmed.num_operations());
+            // One that was hidden stays that until its time has come, because the user has gone on without it
+            let was_hidden = draft.info.id.is_some_and(|id| was_hidden.contains(&id));
             let mut now = unknown.clone();
             let is_right = !is_ahead
-                || operations.iter().all(|operation| {
-                    let mut operation = operation.clone();
-                    nodes.resolve_operation(&mut operation);
-                    now.check(&operation, 0)
-                });
+                || !was_hidden
+                    && operations.iter().all(|operation| {
+                        let mut operation = operation.clone();
+                        nodes.resolve_operation(&mut operation);
+                        now.check(&operation, 0)
+                    });
             if draft.known.is_some() {
                 if is_right && apply_draft(&operations, &draft.places, &mut nodes) {
                     unknown = now;
                     continue;
                 }
                 if is_ahead {
+                    self.hidden.extend(draft.info.id);
                     for moved in [&mut self.moved, &mut unknown] {
                         draft.note_with(moved, &nodes, &self.aliases, &nodes, Moved::note_all);
                     }

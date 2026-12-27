@@ -35,9 +35,13 @@ impl Server {
 
     /// Send everything that a client doesn't have
     fn update(&self, client: &mut Replica) {
+        self.update_to(client, self.0.num_operations());
+    }
+
+    fn update_to(&self, client: &mut Replica, revision: usize) {
         let journal = &self.0.journal;
         let mut bytes = vec![];
-        let range = client.revision()..journal.len();
+        let range = client.revision()..revision;
         journal.write_operations(range, &mut bytes).unwrap();
         client.receive(&bytes).unwrap();
         client.update_view();
@@ -551,4 +555,62 @@ fn names() {
             .transact(|tx| tx.splice_name(ROOT, 1, 0, "a"))
             .is_err()
     );
+}
+
+/// A program starts again with an older copy, and a change from before that is about a paragraph that isn't there yet. What is
+/// typed until the rest arrives was made without that change, and has to be moved past it.
+#[test]
+fn typing_in_an_older_copy() {
+    // "ab" and "cd" were one paragraph in the older copy. With `is_rejected`, the change from before is given up while a part of
+    // the rest is still missing.
+    for (x, y, is_rejected) in (0..=2)
+        .flat_map(|x| (2..=4).map(move |y| (x, y)))
+        .flat_map(|(x, y)| [(x, y, false), (x, y, true)])
+    {
+        let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+        let older = a.confirmed().clone();
+        split(&mut b, 0, 2);
+        server.accept(&b).unwrap();
+        let split = server.0.num_operations();
+        server.change(|tx| tx.set_name(ROOT, "later"));
+        server.update(&mut a);
+        type_in(&mut a, 1, x, "x");
+
+        let unconfirmed = a.unconfirmed();
+        let mut a = Replica::resume(Uuid::from_u128(3), older, unconfirmed);
+        assert_eq!(paragraphs(a.nodes()), ["abcd"]);
+        type_in(&mut a, 0, y, "y");
+        type_in(&mut a, 0, y + 1, "z");
+        let mut first = String::from("ab");
+        let mut second = String::from("cd");
+        if is_rejected {
+            server.update_to(&mut a, split);
+            a.reject_first();
+            a.update_view();
+        } else {
+            second.insert(x, 'x');
+        }
+        // What is typed where the paragraph was split stays in the first part
+        match y {
+            2 => first.push_str("yz"),
+            _ => {
+                let letter = ["c", "d"][y - 3];
+                let at = second.find(letter).unwrap() + 1;
+                // At the same place, the later one goes in front
+                second.insert_str(at, "yz");
+            }
+        }
+        let expected = [first, second];
+        server.update(&mut a);
+        assert_eq!(paragraphs(a.nodes()), expected, "{x} {y} {is_rejected}");
+        server.accept(&a).unwrap();
+        server.update(&mut a);
+        assert_eq!(a.drafts().len(), 0);
+        assert_eq!(paragraphs(a.nodes()), expected, "{x} {y} {is_rejected}");
+
+        // Only what was typed since can be undone
+        a.undo();
+        let left = expected.map(|text| text.replace("yz", ""));
+        assert_eq!(paragraphs(a.nodes()), left, "{x} {y} {is_rejected}");
+    }
 }

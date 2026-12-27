@@ -254,6 +254,17 @@ struct Pending {
     given_up: Option<Uuid>,
 }
 
+/// Why the drafts after some point have other positions
+#[derive(Debug, Clone, Copy)]
+enum Cause {
+    /// Somebody else has changed texts
+    Others,
+    /// A draft that was hidden, see `Replica::hidden`
+    Joined(Uuid),
+    /// A draft that is not going to happen
+    GivenUp(Option<Uuid>),
+}
+
 /// `Draft::known` for something that the document doesn't have yet
 const LATER: usize = usize::MAX - 1;
 
@@ -299,6 +310,9 @@ pub struct Replica {
     /// The drafts that the view doesn't have yet, because the document is older than they are. What the user has done since
     /// `resume` was made without them, until everything is here that they know, see `join_hidden`.
     hidden: BTreeSet<Uuid>,
+    /// Drafts that were hidden, each with one that was made without it, and that can't be taken apart again. For example, both
+    /// have removed the same letters. If the first one is not going to happen, the other one can't either.
+    entangled: BTreeSet<(Uuid, Uuid)>,
     /// The last edit, if it was typing or removing letters, so that a word can be undone at once
     typing: Option<Operation>,
 }
@@ -326,6 +340,7 @@ impl Replica {
             redo: vec![],
             ahead: None,
             hidden: BTreeSet::new(),
+            entangled: BTreeSet::new(),
             pending: vec![],
             selection: None,
             typing: None,
@@ -478,6 +493,12 @@ impl Replica {
         for i in 0..self.unclear {
             let new = self.next_transaction_id();
             let old = self.drafts[i].info.id.replace(new);
+            if old.is_some_and(|old| self.hidden.remove(&old)) {
+                self.hidden.insert(new);
+            }
+            let entangled = std::mem::take(&mut self.entangled).into_iter();
+            let renamed = |id: Uuid| if Some(id) == old { new } else { id };
+            self.entangled = entangled.map(|(a, b)| (renamed(a), renamed(b))).collect();
             for id in self.undo.iter_mut().flat_map(|entry| &mut entry.drafts) {
                 if Some(*id) == old {
                     *id = new;
@@ -820,14 +841,14 @@ impl Replica {
         self.selection = after_own(selection, shifts.flatten(), is_undo);
     }
 
-    /// Somebody else has changed texts, which is known from a revision on, or a draft before the one at `from` is not going to
-    /// happen. A draft is given up if nobody knows its positions any more, and the indexes of those are returned. Only drafts
-    /// change that know one of `revisions`. If that doesn't start at 0, the view is one of those that don't.
+    /// Correct the positions in the drafts from an index on. A draft is given up if nobody knows its positions any more, and the
+    /// indexes of those are returned. Only drafts change that know one of `revisions`. If that doesn't start at 0, the view
+    /// is one of those that don't.
     fn shift_drafts(
         &mut self,
         mut shifts: Shifts,
         from: usize,
-        given_up: Option<Uuid>,
+        cause: Cause,
         revisions: Range<usize>,
     ) -> Vec<usize> {
         let mut lost = vec![];
@@ -835,13 +856,25 @@ impl Replica {
             let draft = &mut self.drafts[index];
             // After `resume`, there can be some that were made with a later document than the one that is here
             let is_concerned = draft.known.is_some_and(|known| revisions.contains(&known));
-            if !is_concerned || shifts.is_empty() {
+            let is_entangled = match cause {
+                Cause::GivenUp(first) if !self.entangled.is_empty() => first
+                    .zip(draft.info.id)
+                    .is_some_and(|pair| self.entangled.contains(&pair)),
+                _ => false,
+            };
+            if !is_concerned || (shifts.is_empty() && !is_entangled) {
                 continue;
             }
             let mut moved = shifts.clone();
             let (mut operations, mut places) = (draft.operations.clone(), draft.places.clone());
             let result = cross_transaction(&mut operations, &mut places, &mut moved, &self.aliases);
-            if result.is_ok() {
+            if result.is_ok() && !is_entangled {
+                if let Cause::Joined(first) = cause
+                    && let Some(id) = draft.info.id
+                    && !is_reversible(&draft.operations, &operations, &shifts, &self.aliases)
+                {
+                    self.entangled.insert((first, id));
+                }
                 (draft.operations, draft.places) = (operations, places);
                 shifts = moved;
             } else {
@@ -852,6 +885,10 @@ impl Replica {
                 lost.extend(self.shift_after(&draft, index + 1));
             }
         }
+        let given_up = match cause {
+            Cause::GivenUp(id) => id,
+            _ => None,
+        };
         if revisions.start == 0 && (!shifts.is_empty() || given_up.is_some()) {
             self.pending.push(Pending { shifts, given_up });
         }
@@ -1064,7 +1101,7 @@ impl Replica {
 
     fn shift_by_others(&mut self, shifts: Shifts, revision: usize, lost: &mut Vec<usize>) {
         if !shifts.is_empty() {
-            lost.extend(self.shift_drafts(shifts, 0, None, 0..revision));
+            lost.extend(self.shift_drafts(shifts, 0, Cause::Others, 0..revision));
         }
     }
 
@@ -1079,7 +1116,8 @@ impl Replica {
             {
                 let shifts = draft.operations.iter();
                 let shifts = shifts.filter_map(|o| o.shift(&self.aliases)).collect();
-                lost.extend(self.shift_drafts(shifts, index + 1, None, 0..known));
+                let cause = Cause::Joined(id);
+                lost.extend(self.shift_drafts(shifts, index + 1, cause, 0..known));
             }
         }
     }
@@ -1180,7 +1218,8 @@ impl Replica {
         // What was made while it was hidden doesn't rely on it
         let is_hidden = draft.info.id.is_some_and(|id| self.hidden.contains(&id));
         let first = draft.known.filter(|_| is_hidden).unwrap_or(0);
-        self.shift_drafts(shifts, from, draft.info.id, first..usize::MAX)
+        let cause = Cause::GivenUp(draft.info.id);
+        self.shift_drafts(shifts, from, cause, first..usize::MAX)
     }
 
     /// The same for several, with their indexes. The last one has to go first: the earlier ones have no positions
@@ -1257,6 +1296,10 @@ impl Replica {
         let mut names = vec![];
         let mut unknown = Moved::nothing_known();
         let was_hidden = std::mem::take(&mut self.hidden);
+        if !self.entangled.is_empty() {
+            let left: BTreeSet<_> = self.drafts.iter().filter_map(|d| d.info.id).collect();
+            self.entangled.retain(|(first, _)| left.contains(first));
+        }
         for i in 0..self.drafts.len() {
             let draft = &self.drafts[i];
             if draft.is_snapshot {
@@ -1398,6 +1441,26 @@ struct Ahead {
 fn has_positions(operations: &[Operation]) -> bool {
     let mut now = Moved::nothing_known();
     !operations.iter().all(|operation| now.check(operation, 0))
+}
+
+/// Whether operations that were moved past `before` are the old ones again if that is reversed
+fn is_reversible(
+    old: &[Operation],
+    moved: &[Operation],
+    before: &Shifts,
+    aliases: &AliasMap,
+) -> bool {
+    let reversed = before.iter().rev().filter_map(|shift| shift.inverse());
+    let mut again = moved.to_vec();
+    if cross(&mut again, &mut reversed.collect(), aliases).is_err() {
+        return false;
+    }
+    let encoded = |operation: &Operation| {
+        let mut operation = operation.clone();
+        aliases.resolve_all(&mut operation);
+        operation.encode()
+    };
+    old.iter().map(encoded).eq(again.iter().map(encoded))
 }
 
 /// The revisions are those of another history now

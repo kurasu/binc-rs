@@ -562,11 +562,10 @@ fn names() {
 #[test]
 fn typing_in_an_older_copy() {
     // "ab" and "cd" were one paragraph in the older copy. With `is_rejected`, the change from before is given up while a part of
-    // the rest is still missing.
-    for (x, y, is_rejected) in (0..=2)
-        .flat_map(|x| (2..=4).map(move |y| (x, y)))
-        .flat_map(|(x, y)| [(x, y, false), (x, y, true)])
-    {
+    // the rest is still missing. With `is_unclear`, the user wants to send it again, and it gets another id.
+    let places = (0..=2).flat_map(|x| (2..=4).map(move |y| (x, y)));
+    let cases = [(false, false), (false, true), (true, false)];
+    for ((x, y), (is_rejected, is_unclear)) in places.flat_map(|p| cases.map(|c| (p, c))) {
         let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
         let older = a.confirmed().clone();
         split(&mut b, 0, 2);
@@ -576,11 +575,13 @@ fn typing_in_an_older_copy() {
         server.update(&mut a);
         type_in(&mut a, 1, x, "x");
 
-        let unconfirmed = a.unconfirmed();
+        let mut unconfirmed = a.unconfirmed();
+        (unconfirmed.sent, unconfirmed.unclear) = (1, usize::from(is_unclear));
         let mut a = Replica::resume(Uuid::from_u128(3), older, unconfirmed);
         assert_eq!(paragraphs(a.nodes()), ["abcd"]);
         type_in(&mut a, 0, y, "y");
         type_in(&mut a, 0, y + 1, "z");
+        a.send_again();
         let mut first = String::from("ab");
         let mut second = String::from("cd");
         if is_rejected {
@@ -612,5 +613,47 @@ fn typing_in_an_older_copy() {
         a.undo();
         let left = expected.map(|text| text.replace("yz", ""));
         assert_eq!(paragraphs(a.nodes()), left, "{x} {y} {is_rejected}");
+    }
+}
+
+/// The change from before has removed letters, and so has the user in the older copy, without seeing that. If the first one is
+/// rejected, the letters are there again, so the other one must not be accepted as if it had removed them.
+#[test]
+fn removing_the_same_in_an_older_copy() {
+    for is_rejected in [false, true] {
+        let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+        let older = a.confirmed().clone();
+        split(&mut b, 0, 2);
+        server.accept(&b).unwrap();
+        server.update(&mut a);
+        let node = paragraph(&a, 1);
+        let remove = |node: NodeId, start: usize, length: usize| {
+            move |tx: &mut Transaction| {
+                tx.splice_text(node, "text", start, length, "", Inherit::None)
+            }
+        };
+        a.transact(remove(node, 0, 1)).unwrap();
+
+        let unconfirmed = a.unconfirmed();
+        let mut a = Replica::resume(Uuid::from_u128(3), older, unconfirmed);
+        let node = paragraph(&a, 0);
+        a.transact(remove(node, 2, 2)).unwrap();
+        type_in(&mut a, 0, 0, "y");
+        assert_eq!(paragraphs(a.nodes()), ["yab"]);
+        server.update(&mut a);
+        assert_eq!(paragraphs(a.nodes()), ["yab", ""]);
+
+        let mut is_possible = vec![true, true];
+        if is_rejected {
+            a.reject_first();
+            a.update_view();
+            // What has nothing to do with it stays
+            is_possible = vec![false, true];
+            assert_eq!(paragraphs(a.nodes()), ["yab", "cd"]);
+        } else {
+            is_possible.insert(0, true);
+        }
+        let known: Vec<_> = a.drafts().map(|d| d.known.is_some()).collect();
+        assert_eq!(known, is_possible);
     }
 }

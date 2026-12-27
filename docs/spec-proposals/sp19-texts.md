@@ -48,6 +48,9 @@ edit together.
 
 What is behind the last range has no formats.
 
+A range can be empty, and a format can be in the same range twice, where the last one counts. The formats that have no effect for these reasons still have to be valid: their ids can't be too large, and the source of a reference has to
+exist.
+
 ### Splice Text (88)
 
 | Bytes | Type | Payload |
@@ -204,7 +207,7 @@ One megabyte of text with 153,760 words, every tenth of them bold (`cargo run --
 - Every pair of edits in three short texts, 12,321 in all, gives the same texts in both orders.
 - The simulator, where eight clients type, split, join and undo with late messages, broken connections, crashes and older copies, passed 15,000 random series. It checks that no letter disappears, that all are in the order in
   which people saw them, and that cursors stay behind the same letter.
-- binc-rs and the Python reader agree on 20 files with texts, of which 17 are invalid.
+- binc-rs and the Python reader agree on 23 files with texts, of which 19 are invalid.
 - **An editor** with headings, lists, links, sections and the cursors of others uses it: the repository `binc-text`. In its test, four people type, format, split, join, move and undo everywhere at once, and end with the same
   document. In a text of 1.6 MB, a key takes 4 ms there, with drawing. About 30 of 8,700 changes were rejected in that test, with the reason that a paragraph was gone or its text replaced.
 

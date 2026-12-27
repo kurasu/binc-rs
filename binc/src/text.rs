@@ -237,6 +237,9 @@ pub struct Text {
     /// None is empty
     pieces: Vec<Arc<Piece>>,
     length: usize,
+    /// Formats in the operation that have no effect, because their range is empty or because they are replaced in the
+    /// same one. They only exist to be checked, and are never written.
+    unused: Option<Arc<Vec<(usize, AttributeValue)>>>,
 }
 
 impl Text {
@@ -488,7 +491,30 @@ impl Text {
         Ok(result)
     }
 
+    pub(crate) fn add_unused(
+        &mut self,
+        formats: impl IntoIterator<Item = (usize, AttributeValue)>,
+    ) {
+        let mut formats = formats.into_iter().peekable();
+        if formats.peek().is_some() {
+            Arc::make_mut(self.unused.get_or_insert_default()).extend(formats);
+        }
+    }
+
+    /// The formats of all characters, and those that have no effect
+    pub(crate) fn all_formats(&self) -> impl Iterator<Item = (usize, &AttributeValue)> {
+        let unused = self.unused.iter().flat_map(|unused| unused.iter());
+        let used = self.chunks().flat_map(|(_, formats)| formats.iter());
+        used.chain(unused.map(|(id, value)| (*id, value)))
+    }
+
     pub(crate) fn for_each_id(&mut self, mut f: impl FnMut(IdKind, &mut usize)) {
+        for (key, value) in self.unused.iter_mut().flat_map(Arc::make_mut) {
+            f(IdKind::Attribute, key);
+            if let AttributeValue::Reference(reference) = value {
+                reference.for_each_id(&mut f);
+            }
+        }
         for piece in &mut self.pieces {
             if piece.runs.iter().any(|run| !run.formats.is_empty()) {
                 for run in &mut Arc::make_mut(piece).runs {

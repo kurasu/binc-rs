@@ -538,7 +538,12 @@ fn read_text(r: &mut &[u8]) -> io::Result<Text> {
         for _ in 0..r.read_length()? {
             let id = r.read_length()?;
             let kind = r.read_varint()?;
+            let replaced = formats.get(id).cloned();
+            text.add_unused(replaced.map(|value| (id, value)));
             formats.set(id, Some(read_format(kind, r)?));
+        }
+        if length == 0 {
+            text.add_unused(formats.iter().map(|(id, value)| (id, value.clone())));
         }
         let part = string.get(start..end).filter(|part| part.len() == length);
         text.push(

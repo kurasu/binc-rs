@@ -1,0 +1,7 @@
+# The format of an empty range is a reference to a source that does not exist (SP19)
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+f9 03 00 01 79  # name node 0 "y"
+a8 0c 00 02 01 61 01 00 01 03 56 05 00 00  # attribute 2: "a". Format 3 is node 0 in source 5, for an empty range
+f9 03 00 01 78  # name node 0 "x"

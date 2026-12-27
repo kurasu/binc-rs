@@ -123,11 +123,9 @@ impl NodeStore {
                 if text.len() > self.max_array_size {
                     return Err(InvalidOperation::TooLarge);
                 }
-                text.chunks().try_for_each(|(_, formats)| {
-                    formats.iter().try_for_each(|(id, value)| {
-                        self.check_id(id)?;
-                        self.check_format(value)
-                    })
+                text.all_formats().try_for_each(|(id, value)| {
+                    self.check_id(id)?;
+                    self.check_format(value)
                 })
             }
             _ => Ok(()),

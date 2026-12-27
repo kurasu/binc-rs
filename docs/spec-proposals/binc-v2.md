@@ -39,8 +39,10 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 
 **Not in v2:** texts that several people edit ([SP19](sp19-texts.md)). They take longer to decide, so the spec owner moved them to the [draft of v3](binc-v3.md) on 2026-12-27. Their ids, 87 to 90, are not used for anything else in v2.
 
+**References to large media** outside of the document are for [v3](binc-v3.md#to-be-worked-out) as well, since 2026-12-27.
+
 ## To be decided
 
+Nothing that v2 has to wait for.
+
 - **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v2 doesn't need it.
-- **References to large media** outside of the document, for applications that don't want them in the file. That they are not embedded there was decided on 2026-12-22.
-  Still open: what a reference looks like. It should have a hash of the contents.

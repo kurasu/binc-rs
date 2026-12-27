@@ -1,6 +1,6 @@
 # SP21: Units
 
-Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Format change: one new operation. Implemented, with [two rules changed](#changed-while-it-was-built).
+Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Format change: one new operation. Implemented in binc-rs and the libraries for Python, Java, C++ and Swift, with [two rules changed](#changed-while-it-was-built).
 
 An attribute with a number can say what it is measured in: 82.5 kg, 21.5 °C, 12.50 EUR, or an array of temperatures.
 

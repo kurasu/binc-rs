@@ -182,6 +182,7 @@ fn array() -> impl Strategy<Value = Array> {
     let element = prop_oneof![
         3 => Just(ElementType::U8),
         1 => Just(ElementType::F16),
+        1 => Just(ElementType::U24),
         1 => Just(ElementType::I24),
         1 => Just(ElementType::I32),
     ];

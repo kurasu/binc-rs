@@ -1,0 +1,9 @@
+# Unsigned integers with 24 bits, as an attribute and in arrays (SP10)
+
+62 69 6e 63 00 00 00 01  # file header
+ba 05 00 01 7f ff ff  # attribute 1: 8388607
+ba 05 00 02 ff ff fe  # attribute 2: 16777214, which would be -2 with a sign
+ba 05 00 01 00 01 00  # attribute 1 is now 256
+ba 06 00 03 03 00 00 07  # attribute 3: 196608. The byte after it is a field of a later version.
+ad 11 00 04 45 02 01 03 00 09 01 02 03 04 05 06 07 08 09  # attribute 4: 1 row of 3 uint 24
+ac 0d 00 04 45 02 00 01 01 01 00 03 ff ff ff  # row 0, column 1: ffffff

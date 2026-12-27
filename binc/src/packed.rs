@@ -465,6 +465,7 @@ mod tests {
         for element in [
             ElementType::U8,
             ElementType::I16,
+            ElementType::U24,
             ElementType::I24,
             ElementType::F32,
             ElementType::F64,

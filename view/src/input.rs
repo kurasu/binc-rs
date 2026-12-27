@@ -6,7 +6,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 /// The types that can be typed. An image and a binary are the path of a file, and a reference is a node.
-pub const TYPES: &str = "string, bool, uuid, time, reference, u8, u16, u32, u64, i8, i16, i24, i32, i64, f32, f64, \
+pub const TYPES: &str = "string, bool, uuid, time, reference, u8, u16, u24, u32, u64, i8, i16, i24, i32, i64, f32, f64, \
                          image, binary";
 
 /// What a text means
@@ -80,8 +80,8 @@ pub fn type_of(value: &AttributeValue) -> Option<&'static str> {
         AttributeValue::Reference(_) => "reference",
         AttributeValue::U8(_) => "u8",
         AttributeValue::U16(_) => "u16",
-        // Those with 24 bits are only read (SP9)
-        AttributeValue::U24(_) | AttributeValue::U32(_) => "u32",
+        AttributeValue::U24(_) => "u24",
+        AttributeValue::U32(_) => "u32",
         AttributeValue::U64(_) => "u64",
         AttributeValue::I8(_) => "i8",
         AttributeValue::I16(_) => "i16",
@@ -117,6 +117,11 @@ pub fn parse_as(type_name: &str, text: &str) -> Result<Typed, String> {
         },
         "u8" => number::<u8>(text, "a whole number from 0 to 255"),
         "u16" => number::<u16>(text, "a whole number from 0 to 65535"),
+        "u24" => {
+            let value = text.parse().ok().and_then(AttributeValue::uint24);
+            let error = || format!("“{text}” is not a whole number from 0 to 16777215");
+            value.map(Typed::Value).ok_or_else(error)
+        }
         "u32" => number::<u32>(text, "a whole number from 0 to 4294967295"),
         "u64" => number::<u64>(text, "a whole number that is not negative, with 64 bits"),
         "i8" => number::<i8>(text, "a whole number from -128 to 127"),
@@ -194,6 +199,7 @@ mod tests {
             ("http://a:b=c", "http://a:b", "String", "c"),
             ("a:b:f32=1e3", "a:b", "F32", "1000"),
             ("a:i24=-5", "a", "I24", "-5"),
+            ("a:u24=16777215", "a", "U24", "16777215"),
             ("due:time=2027-03-20", "due", "Time", "2027-03-20"),
             ("due=2027-03-20", "due", "String", "2027-03-20"),
             (
@@ -223,6 +229,8 @@ mod tests {
             "minutes=300",
             "a:u8=-1",
             "a:i24=8388608",
+            "a:u24=16777216",
+            "a:u24=-1",
             "a:bool=1",
             "a:time=soon",
             "start=1",

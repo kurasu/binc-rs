@@ -56,7 +56,7 @@ node 0
 - Names of tags come after those of attributes: `tag 1 "urgent"`. A tag of a node is ` tag 1`.
 - After those come the sources (SP17), ordered by id, with the id of the document, the name and the address: `source 1 818f28ae-f280-4315-9786-79a255ae4f2e "People" "people.binc"`.
 - A text (SP19) has its characters in quotes, and then each range that has formats, as its start and length in bytes, with the id and the value of each format: `text "We go" 3+2 3=true`. Neighbours with the same formats are one range.
-- The types of values are `string`, `text`, `bool`, `uuid`, `time`, `reference`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
+- The types of values are `string`, `text`, `bool`, `uuid`, `time`, `reference`, `binary`, `image`, `array`, `u8`, `u16`, `u24`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
   written in lowercase, as `01234567-89ab-cdef-0123-456789abcdef`. Integers are decimal. Floats are their bytes in lowercase
   hexadecimal, such as `f32 3fc00000` for 1.5, because languages print them differently.
 - Data is the number of bytes, also for arrays, followed by the bytes in lowercase hexadecimal, if there are any: `binary 3 00ff10`. If there are more than 64,
@@ -75,8 +75,6 @@ comment 2 node 1 parent 1 time 1767225600000 author "bob" text "Oat milk" edited
 ```
 
 What is 0 or not set is left out, except the node, the author and the text. `resolved` comes before `removed`.
-
-The operation 69, for unsigned 24-bit integers, is not part of the format (SP9).
 
 The largest array in the test files has 2<sup>30</sup> bytes, almost all of them zero. A program may refuse larger ones, but not call them invalid (SP10).
 

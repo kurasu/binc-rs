@@ -11,13 +11,11 @@ pub enum AttributeValue {
     Uuid(uuid::Uuid),
     U8(u8),
     U16(u16),
-    /// Only read, from old files (SP9)
     U24(U24),
     U32(u32),
     U64(u64),
     I8(i8),
     I16(i16),
-    /// Only read, from old files (SP9)
     I24(I24),
     I32(i32),
     I64(i64),
@@ -148,6 +146,12 @@ impl I24Ext for I24 {
 }
 
 impl AttributeValue {
+    /// An unsigned integer with 24 bits, or `None` if it doesn't fit
+    pub fn uint24(value: u32) -> Option<AttributeValue> {
+        let [first, rest @ ..] = value.to_be_bytes();
+        (first == 0).then_some(AttributeValue::U24(rest))
+    }
+
     /// An integer with 24 bits, or `None` if it doesn't fit
     pub fn int24(value: i32) -> Option<AttributeValue> {
         let bytes = value.to_be_bytes();

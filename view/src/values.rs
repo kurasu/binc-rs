@@ -172,6 +172,10 @@ fn element_text(element: ElementType, bytes: &[u8]) -> String {
         ElementType::U64 => number!(u64),
         ElementType::I8 => number!(i8),
         ElementType::I16 => number!(i16),
+        ElementType::U24 => bytes
+            .try_into()
+            .map(|b| AttributeValue::U24(b).to_string())
+            .unwrap_or_default(),
         ElementType::I24 => bytes
             .try_into()
             .map(|b| AttributeValue::I24(b).to_string())

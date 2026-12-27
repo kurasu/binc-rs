@@ -375,7 +375,7 @@ main promise, demonstrated. The first two, notes and issues, were removed with e
   live sync protocol?
 - **Conformance vectors.** Do they live in the spec repository or in binc-rs?
 - **Existing ops.** Decided in [SP9](spec-proposals/sp9-frozen-operations.md): tags, numbers and UUIDs are decided, and
-  unsigned 24-bit integers are only read. Signed ones are in SP10.
+  integers with 24 bits are in SP10.
 - **Logging in** is built as in [login.md](login.md), for any OpenID Connect provider. It still has to be tried with a
   real one.
 - **Conventions for data** that applications share, such as tasks, events and people: see [section 5](#conventions-for-data).

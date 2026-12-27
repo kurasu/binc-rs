@@ -52,8 +52,6 @@ pub enum InvalidOperation {
     SnapshotInTransaction,
     /// This kind of operation can't be added by an application
     NotAnEdit,
-    /// Old files may have this operation, but new ones are not written (SP9)
-    OnlyRead,
     /// The attribute is not an array (SP10)
     NotAnArray,
     NotAText,
@@ -104,7 +102,6 @@ impl Display for InvalidOperation {
             CheckpointInTransaction => write!(f, "a transaction can't contain a checkpoint"),
             SnapshotInTransaction => write!(f, "a transaction can't contain a snapshot"),
             NotAnEdit => write!(f, "this operation can't be added as an edit"),
-            OnlyRead => write!(f, "this operation is only read from old files"),
             NotAnArray => write!(f, "the attribute is not an array"),
             NotAText => write!(f, "the attribute is not a text"),
             SameText => write!(f, "a part of a text can't be moved within it"),

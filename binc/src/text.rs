@@ -96,7 +96,7 @@ fn is_same(a: &AttributeValue, b: &AttributeValue) -> bool {
 /// Whether a character can have a value as a format. Large data doesn't belong there.
 pub fn can_be_format(value: &AttributeValue) -> bool {
     use AttributeValue::*;
-    !matches!(value, U24(_) | Binary(_) | Image(_) | Array(_) | Text(_))
+    !matches!(value, Binary(_) | Image(_) | Array(_) | Text(_))
 }
 
 /// Which formats inserted text gets

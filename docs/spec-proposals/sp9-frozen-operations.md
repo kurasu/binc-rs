@@ -90,7 +90,7 @@ Suggested: freeze these eleven. The next application that needs a date or an amo
 **Leave out 69 and 74, the 24-bit integers.** By accident, they have the length 3 in front of the value, unlike all others:
 `ba 06 00 00 03 00 00 01`. binc-rs keeps reading them, but doesn't write them. Nothing we have uses them.
 
-**Later:** signed ones are back in [SP10](sp10-binary-and-arrays.md), with the same id 74, but without that length. No program has written the old one,
+**Later:** both are back, without that length. The spec owner added the unsigned ones, with the same id 69, on 2026-12-27, see [SP10](sp10-binary-and-arrays.md#set-uint-24-69). The rest of this page is from before. Signed ones came back in [SP10](sp10-binary-and-arrays.md), with the same id 74, but without that length. No program has written the old one,
 so it isn't read any more.
 
 ## D. Not frozen
@@ -99,7 +99,7 @@ so it isn't read any more.
 |---|---|---|
 | 16 | The old `Snapshot` | It has the id 162 now ([SP13](sp13-snapshots.md)). Not read any more. |
 | 49 | The old `Add Comment` | Comments have the ids 163 to 166 now ([SP14](sp14-comments.md)). Not read any more. |
-| 69 | Unsigned 24-bit integers | See above |
+| 69 | Unsigned 24-bit integers | See above. **Part of the format since 2026-12-27.** |
 | 34, 35, 77, 96–111 | Sources, float 16, arrays | Names in the code of binc-rs that nothing reads or writes. 33 was one as well, and is `Set Source` now ([SP17](sp17-references.md)). |
 
 The id 69 should not be used for anything else, since files with it may exist, and it stays readable. No files with 49 are in use, as the spec owner said on 2026-12-22. So
@@ -130,4 +130,4 @@ All as suggested, by the spec owner on 2026-12-22.
 1. **Group A is final,** and v1 is no longer a draft. Suggested: yes. Later corrected: only v1 is, see [above](#what-frozen-means).
 2. **Tags are frozen as they are,** with ids 20, 24 and 25. Suggested: yes.
 3. **The eleven attribute types are frozen.** Suggested: yes.
-4. **24-bit integers are left out.** Later changed: signed ones are back, see above. Suggested: yes. The alternative is to freeze them with the odd length.
+4. **24-bit integers are left out.** Later changed: both are back, see above. Suggested: yes. The alternative is to freeze them with the odd length.

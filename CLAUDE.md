@@ -315,7 +315,7 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - Development happens on `next`; `main` is the PR target.
 - `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
   dependencies on every run.
-- Uint 24 (69) is only read from old files (SP9). `Transaction::apply` refuses it, and only undo restores it. Tags are a set.
+- Tags are a set.
 - Comments change no node, so older programs skip their operations. The server sets the author of new ones for people who have logged in.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.
   A transaction with several ops, or with an author or message, is never merged.

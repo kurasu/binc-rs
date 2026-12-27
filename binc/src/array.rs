@@ -64,6 +64,7 @@ element_types! {
     Bool 8 1 "bool",
     U8 67 1 "u8",
     U16 68 2 "u16",
+    U24 69 3 "u24",
     U32 70 4 "u32",
     U64 71 8 "u64",
     I8 72 1 "i8",
@@ -76,7 +77,7 @@ element_types! {
     F64 79 8 "f64",
 }
 
-/// A type of Rust that can be in an array. There is none for `ElementType::F16`, so use the bytes of those.
+/// A type of Rust that can be in an array. There is none for `ElementType::F16` and `U24`, so use the bytes of those.
 pub trait Element: Copy {
     const TYPE: ElementType;
     fn write(self, bytes: &mut Vec<u8>);
@@ -103,7 +104,7 @@ macro_rules! elements {
 elements!(u8 => U8, u16 => U16, u32 => U32, u64 => U64, i8 => I8, i16 => I16, i32 => I32, i64 => I64,
     f32 => F32, f64 => F64);
 
-/// Big-endian
+/// A signed integer with 24 bits, big-endian
 impl Element for [u8; 3] {
     const TYPE: ElementType = ElementType::I24;
 

@@ -91,7 +91,7 @@ impl<'a> Transaction<'a> {
     pub(crate) fn reverse(nodes: &mut NodeStore, operations: &[Operation]) -> Option<Vec<Step>> {
         let mut transaction = Transaction::new(nodes, true);
         for operation in operations.iter().filter(|o| o.is_edit()) {
-            transaction.apply_edit(operation.clone()).ok()?;
+            transaction.apply(operation.clone()).ok()?;
         }
         transaction.into_parts().1
     }
@@ -220,7 +220,7 @@ impl<'a> Transaction<'a> {
                         return Ok(());
                     }
                 }
-                self.apply_edit(operation)
+                self.apply(operation)
             }
             Step::SetAttribute {
                 node,
@@ -237,7 +237,7 @@ impl<'a> Transaction<'a> {
                 if !is_same_value(content.get_attribute(attribute), from.as_ref()) {
                     return Ok(());
                 }
-                self.apply_edit(match to {
+                self.apply(match to {
                     Some(value) => Operation::SetAttribute {
                         node,
                         attribute,
@@ -248,7 +248,7 @@ impl<'a> Transaction<'a> {
             }
             Step::Keep { .. } => Ok(()),
             Step::Array(step) => match step.operation(self.nodes) {
-                Some(operation) => self.apply_edit(operation),
+                Some(operation) => self.apply(operation),
                 None => Ok(()),
             },
             Step::MoveText {
@@ -257,7 +257,7 @@ impl<'a> Transaction<'a> {
                 length,
                 to,
                 at,
-            } => self.apply_edit(Operation::MoveText {
+            } => self.apply(Operation::MoveText {
                 from,
                 start,
                 length,
@@ -273,7 +273,7 @@ impl<'a> Transaction<'a> {
                 if remove == 0 && insert.is_empty() {
                     return Ok(());
                 }
-                self.apply_edit(Operation::SpliceText {
+                self.apply(Operation::SpliceText {
                     text,
                     start,
                     remove,
@@ -282,7 +282,7 @@ impl<'a> Transaction<'a> {
                 })?;
                 for (range, formats) in insert.runs() {
                     for (format, value) in formats.iter() {
-                        self.apply_edit(Operation::FormatText {
+                        self.apply(Operation::FormatText {
                             text,
                             start: start + range.start,
                             length: range.len(),
@@ -307,7 +307,7 @@ impl<'a> Transaction<'a> {
                 let part = self.nodes.text_part(text, start, length)?;
                 for (range, formats) in part.runs() {
                     if is_same_value(formats.get(format), from.as_ref()) {
-                        self.apply_edit(Operation::FormatText {
+                        self.apply(Operation::FormatText {
                             text,
                             start: start + range.start,
                             length: range.len(),
@@ -326,7 +326,7 @@ impl<'a> Transaction<'a> {
                 if content.tags.contains(&tag) == is_set {
                     return Ok(());
                 }
-                self.apply_edit(match is_set {
+                self.apply(match is_set {
                     true => Operation::SetTag { node, tag },
                     false => Operation::RemoveTag { node, tag },
                 })
@@ -358,7 +358,7 @@ impl<'a> Transaction<'a> {
                         before.any(|id| self.nodes.resolve_comment(*id) == *now)
                     });
                 if is_unchanged {
-                    self.apply_edit(Operation::RemoveNode { id })?;
+                    self.apply(Operation::RemoveNode { id })?;
                 }
                 Ok(())
             }
@@ -372,7 +372,7 @@ impl<'a> Transaction<'a> {
                 {
                     self.apply_at(first, id, &position)?;
                 }
-                operations.try_for_each(|operation| self.apply_edit(operation))
+                operations.try_for_each(|operation| self.apply(operation))
             }
             Step::SetCommentText { id, to, from } => {
                 let now = self.comment(id)?;
@@ -380,7 +380,7 @@ impl<'a> Transaction<'a> {
                     return Ok(());
                 }
                 let (time, text) = to;
-                self.apply_edit(Operation::SetCommentText { id, time, text })
+                self.apply(Operation::SetCommentText { id, time, text })
             }
             Step::ResolveComment { id, is_resolved } => self.resolve_comment(id, is_resolved),
             Step::RemoveComment {
@@ -392,7 +392,7 @@ impl<'a> Transaction<'a> {
                 if now.is_removed == is_removed || (is_removed && now.text != text) {
                     return Ok(());
                 }
-                self.apply_edit(Operation::RemoveComment { id, is_removed })?;
+                self.apply(Operation::RemoveComment { id, is_removed })?;
                 // Others can change the text of a removed comment, which must not be removed with it later
                 if let Some(recording) = &mut self.recording
                     && let Some(steps) = recording.steps.as_mut().and_then(|s| s.last_mut())
@@ -436,7 +436,7 @@ impl<'a> Transaction<'a> {
         self.nodes.resolve_operation(&mut operation);
         let place = position.place(self.nodes, id);
         set_index(&mut operation, place, self.nodes);
-        self.apply_edit(operation)
+        self.apply(operation)
     }
 
     /// The nodes, including the edits made so far
@@ -449,16 +449,8 @@ impl<'a> Transaction<'a> {
         self.operations.is_empty()
     }
 
-    /// Make a single edit. Operations that are only read from old files are refused (SP9).
-    pub fn apply(&mut self, operation: Operation) -> Result<()> {
-        if operation.is_only_read() {
-            return Err(InvalidOperation::OnlyRead.into());
-        }
-        self.apply_edit(operation)
-    }
-
-    /// Like `apply`, but undo may also restore what an old file had
-    fn apply_edit(&mut self, mut operation: Operation) -> Result<()> {
+    /// Make a single edit
+    pub fn apply(&mut self, mut operation: Operation) -> Result<()> {
         self.nodes.resolve_operation(&mut operation);
         if !operation.is_edit() {
             return Err(InvalidOperation::NotAnEdit.into());

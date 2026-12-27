@@ -23,10 +23,11 @@ HEADER = b"binc\0\0\0\1"
 FIRST_ALIAS = 1 << 31  # SP5
 TRANSACTION, CHECKPOINT, SNAPSHOT = 160, 161, 162
 UUID = 66
-# Operation: name, size in bytes, and whether it is signed (SP9, and SP10 for 74). 69 is not part of the format.
+# Operation: name, size in bytes, and whether it is signed (SP9, and SP10 for 69 and 74)
 INTEGERS = {
     67: ("u8", 1, False),
     68: ("u16", 2, False),
+    69: ("u24", 3, False),
     70: ("u32", 4, False),
     71: ("u64", 8, False),
     72: ("i8", 1, True),

@@ -316,14 +316,10 @@ pub enum Operation {
     UnknownOperation { operation: u64, data: Vec<u8> },
 }
 
-/// Old files have unsigned 24-bit values, with a length in front, unlike the other fixed-width values
-fn read_3_bytes<T: Read>(r: &mut T) -> io::Result<[u8; 3]> {
-    r.read_bytes()?.try_into().map_err(|data: Vec<u8>| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Expected 3 bytes, got {}", data.len()),
-        )
-    })
+fn read_3_bytes(r: &mut &[u8]) -> io::Result<[u8; 3]> {
+    let mut value = [0; 3];
+    r.read_exact(&mut value)?;
+    Ok(value)
 }
 
 fn invalid_data(text: &str) -> io::Error {
@@ -447,11 +443,7 @@ fn read_value(operation: u64, r: &mut &[u8]) -> io::Result<AttributeValue> {
         OperationIds::SET_UINT64 => AttributeValue::U64(r.read_u64()?),
         OperationIds::SET_INT8 => AttributeValue::I8(r.read_i8()?),
         OperationIds::SET_INT16 => AttributeValue::I16(r.read_i16()?),
-        OperationIds::SET_INT24 => {
-            let mut value = [0; 3];
-            r.read_exact(&mut value)?;
-            AttributeValue::I24(value)
-        }
+        OperationIds::SET_INT24 => AttributeValue::I24(read_3_bytes(r)?),
         OperationIds::SET_INT32 => AttributeValue::I32(r.read_i32()?),
         OperationIds::SET_INT64 => AttributeValue::I64(r.read_i64()?),
         OperationIds::SET_FLOAT32 => AttributeValue::F32(r.read_f32()?),
@@ -487,7 +479,7 @@ fn write_value<T: Write>(w: &mut T, value: &AttributeValue) -> io::Result<()> {
         AttributeValue::Uuid(u) => w.write_uuid(u),
         AttributeValue::U8(u) => w.write_u8(*u),
         AttributeValue::U16(u) => w.write_u16(*u),
-        AttributeValue::U24(u) => w.write_bytes(u),
+        AttributeValue::U24(u) => w.write_all(u),
         AttributeValue::U32(u) => w.write_u32(*u),
         AttributeValue::U64(u) => w.write_u64(*u),
         AttributeValue::I8(u) => w.write_i8(*u),
@@ -972,12 +964,6 @@ impl Operation {
             Operation::UnknownOperation { operation, .. } => !is_informational(*operation),
             operation => operation.is_edit(),
         }
-    }
-
-    /// Whether this is an edit that is not frozen (SP9). It is read from old files, but applications can't make it.
-    pub(crate) fn is_only_read(&self) -> bool {
-        use AttributeValue::U24;
-        matches!(self, Operation::SetAttribute { value: U24(_), .. })
     }
 
     pub fn read<T: Read>(r: &mut T) -> io::Result<Operation> {

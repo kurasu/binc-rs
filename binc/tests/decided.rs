@@ -3,20 +3,15 @@
 
 use binc::array::{Array, Data, ElementType, Splice};
 use binc::attributes::AttributeValue::{
-    self, Bool, F32, F64, I8, I16, I24, I32, I64, String, U8, U16, U32, U64, Uuid,
+    self, Bool, F32, F64, I8, I16, I24, I32, I64, String, U8, U16, U24, U32, U64, Uuid,
 };
-use binc::attributes::{I24Ext, Image};
+use binc::attributes::{I24Ext, Image, U24Ext};
 use binc::comments::CommentId;
-use binc::document::Document;
-use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::source::{Reference, Source};
 use binc::text::{Formats, Inherit, Text, TextId};
 use binc::time::Time;
-
-/// Ids that are read from old files, but are not part of the format
-const ONLY_READ: [u64; 1] = [69];
 
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
@@ -211,6 +206,7 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             "ac 0e 01 02 43 02 00 02 01 02 00 04 07 08 09 0a",
         ),
         (84, splice, "ab 0b 01 02 43 01 01 00 01 00 02 0b 0c"),
+        (69, set(U24([0xff, 0xff, 0xfe])), "ba 05 01 02 ff ff fe"),
         (74, set(I24([0xff, 0xff, 0xfe])), "b5 05 01 02 ff ff fe"),
         (
             85,
@@ -345,11 +341,6 @@ fn hex(bytes: &[u8]) -> std::string::String {
     bytes.join(" ")
 }
 
-fn from_hex(hex: &str) -> Vec<u8> {
-    let bytes = hex.split_whitespace();
-    bytes.map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
-}
-
 #[test]
 fn decided_operations_keep_their_bytes() {
     for (id, operation, expected) in decided() {
@@ -366,42 +357,11 @@ fn decided_operations_keep_their_bytes() {
 
 /// Decide in SP9 or a later proposal about a new operation
 #[test]
-fn every_operation_is_decided_or_only_read() {
+fn every_operation_is_decided() {
     let mut expected: Vec<u64> = decided().iter().map(|(id, ..)| *id).collect();
-    expected.extend(ONLY_READ);
     expected.sort();
     expected.dedup();
     assert_eq!(Operation::known_ids().collect::<Vec<_>>(), expected);
-}
-
-/// A node with an unsigned 24-bit integer, as binc-rs wrote it before
-const OLD: &str = "62 69 6e 63 00 00 00 01 fe 04 01 00 00 00 ba 06 01 01 03 00 00 07";
-
-#[test]
-fn old_operations_are_only_read() {
-    let node = NodeId::new(1);
-    let old = from_hex(OLD);
-    let mut doc = Document::read(&mut old.as_slice()).unwrap();
-    let count = |doc: &Document| {
-        let node = doc.nodes.get(node).unwrap();
-        node.attributes.len()
-    };
-    assert_eq!(count(&doc), 1);
-
-    let operation = doc.journal.operations()[1].clone();
-    assert!(matches!(
-        doc.apply(operation),
-        Err(Error::Invalid(InvalidOperation::OnlyRead))
-    ));
-    let mut bytes = vec![];
-    doc.write(&mut bytes).unwrap();
-    assert_eq!(bytes, old);
-
-    // Undo gives it back
-    doc.mark_synced();
-    doc.transact(|tx| tx.remove_node(node)).unwrap();
-    doc.undo();
-    assert_eq!(count(&doc), 1);
 }
 
 #[test]
@@ -410,4 +370,9 @@ fn integers_with_24_bits() {
     assert!(matches!(value, I24(v) if v == [0xff, 0xff, 0xfe] && v.to_i32() == -2));
     assert_eq!(value.to_string(), "-2");
     assert!(AttributeValue::int24(1 << 23).is_none());
+
+    let value = AttributeValue::uint24(0xfffffe).unwrap();
+    assert!(matches!(value, U24(v) if v == [0xff, 0xff, 0xfe] && v.to_u32() == 0xfffffe));
+    assert_eq!(value.to_string(), "16777214");
+    assert!(AttributeValue::uint24(1 << 24).is_none());
 }

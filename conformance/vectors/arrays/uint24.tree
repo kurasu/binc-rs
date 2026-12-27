@@ -1,0 +1,5 @@
+node 0
+ set 1 u24 256
+ set 2 u24 16777214
+ set 3 u24 196608
+ set 4 array u24 1x3 9 010203ffffff070809

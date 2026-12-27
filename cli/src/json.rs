@@ -226,8 +226,6 @@ fn parse_object(
             let array = Array::from_bytes(element, &shape, &bytes()?);
             Ok(array.map_err(|e| e.to_string())?.into())
         }
-        // Only read from old files, so it can't be written again (SP9)
-        "u24" => as_type("u32", value),
         _ => as_type(type_name, value),
     }
 }
@@ -500,7 +498,7 @@ mod tests {
             (json!("2027-03-20"), None, "String", "2027-03-20"),
             (json!(u64::MAX), None, "U64", "18446744073709551615"),
             (json!({"type": "u8", "value": 4}), Some("bool"), "U8", "4"),
-            (json!({"type": "u24", "value": 4}), None, "U32", "4"),
+            (json!({"type": "u24", "value": 4}), None, "U24", "4"),
         ] {
             let expected = (kind.to_string(), text.to_string());
             assert_eq!(parse(json.clone(), known), Ok(expected), "{json}");

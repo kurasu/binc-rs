@@ -65,10 +65,10 @@ An image that is being edited is an array. Which attribute that is, and what the
 
 **Element types** have the number of the operation that sets a single value of that type, so there is no second list to remember:
 
-| Number | 8 | 67 | 68 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Type | bool | uint 8 | uint 16 | uint 32 | uint 64 | int 8 | int 16 | int 24 | int 32 | int 64 | float 16 | float 32 | float 64 |
-| Bytes | 1 | 1 | 2 | 4 | 8 | 1 | 2 | 3 | 4 | 8 | 2 | 4 | 8 |
+| Number | 8 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Type | bool | uint 8 | uint 16 | uint 24 | uint 32 | uint 64 | int 8 | int 16 | int 24 | int 32 | int 64 | float 16 | float 32 | float 64 |
+| Bytes | 1 | 1 | 2 | 3 | 4 | 8 | 1 | 2 | 3 | 4 | 8 | 2 | 4 | 8 |
 
 Float 16 (IEEE 754) only exists in arrays. Images and measurements use it.
 
@@ -197,6 +197,12 @@ A reader should stop decompressing as soon as there is more than expected.
 A single integer with 24 bits, so that this type exists on its own as well as in arrays, where it is common for sound. **†** Its id is
 between those of the other integers. binc-rs once had this operation with a length in front of the value, by accident. No program has used it, so there are no files to convert.
 
+### Set Uint 24 (69)
+
+Added by the spec owner on 2026-12-27, for consistency: the unsigned integers now have the same sizes as the signed ones, as single values and as elements of arrays. The layout is that of `Set Int 24`, with an unsigned value.
+
+The id is that of the old operation with a length in front of the value ([SP9](sp9-frozen-operations.md)). Such a file would now be read with a wrong number. No program of ours has written it, and none of the files that we know has it, so nothing is converted.
+
 ## Undo
 
 | Operation | Reversed by |
@@ -277,6 +283,7 @@ every update until they are [compacted](sp11-compaction.md).
 | `ab 09 01 02 43 00 00 01 00 00 00` | remove row 0: now 4 12 9 10 |
 | `ad 0b 01 02 43 03 d0 6c d3 b4 04 00 00` | a transparent image with 1080 × 1920 pixels in RGBA |
 | `b5 05 01 02 ff ff fe` | set attribute 2 of node 1 to −2, with 24 bits |
+| `ba 05 01 02 ff ff fe` | set it to 16777214, as an unsigned integer with 24 bits |
 
 ## Evidence
 

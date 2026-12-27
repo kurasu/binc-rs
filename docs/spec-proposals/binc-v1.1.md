@@ -31,7 +31,7 @@ Until 2026-12-27, v1.1 was called v2, and [v1.2](binc-v1.2.md) was called v3. Ol
 | Document type | [SP7](sp7-document-type.md) | |
 | Tags | [SP9](sp9-frozen-operations.md) | 20, 24, 25 |
 | Numbers and UUIDs as attributes | [SP9](sp9-frozen-operations.md) | 66–68, 70–73, 75, 76, 78, 79 |
-| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits. | [SP10](sp10-binary-and-arrays.md) | 74, 80–84 |
+| Images and binary data as attributes, and arrays with any number of dimensions, where ranges are updated, and rows or columns inserted and removed. Integers with 24 bits, also unsigned ones. | [SP10](sp10-binary-and-arrays.md) | 69, 74, 80–84 |
 | Times as attributes: moments, times on the clock with a time zone, days, and lengths | [SP16](sp16-times.md) | 85 |
 | Other documents as sources, and references to nodes as attributes, in the same document and in sources | [SP17](sp17-references.md) | 33, 86 |
 | Comments, with answers, next to the nodes | [SP14](sp14-comments.md) | 163–166 |

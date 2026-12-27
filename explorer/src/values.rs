@@ -488,7 +488,7 @@ fn parse_element(element: ElementType, size: &[usize], text: &str) -> Result<Arr
                     let value = value.map_err(|_| format!("“{text}” is not true or false"))?;
                     Array::new(size, &vec![value; size.iter().product()])
                 }
-                ElementType::I24 | ElementType::F16 => {
+                ElementType::U24 | ElementType::I24 | ElementType::F16 => {
                     return Err(format!("Elements of the type {} can't be typed here", element.name()));
                 }
             }

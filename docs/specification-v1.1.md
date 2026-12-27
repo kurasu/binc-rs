@@ -191,7 +191,6 @@ Reserved IDs
 
 | Range | Hex                 | Usage           |
 |-------|---------------------|-----------------|
-| 69 | 0x45 | used by an early program |
 | 87–90 | 0x57 – 0x5A | texts in v1.2 |
 | 160–191 | 0xA0 – 0xBF | operations that don't change nodes |
 
@@ -414,6 +413,7 @@ Set an attribute to a value with a fixed size.
 | 66           | Set UUID     | 16                |
 | 67           | Set Uint 8   | 1                 |
 | 68           | Set Uint 16  | 2                 |
+| 69           | Set Uint 24  | 3                 |
 | 70           | Set Uint 32  | 4                 |
 | 71           | Set Uint 64  | 8                 |
 | 72           | Set Int 8    | 1                 |
@@ -692,6 +692,7 @@ The element type is the ID of the operation that sets a single value of that typ
 | 8      | bool     | 1     |
 | 67     | uint 8   | 1     |
 | 68     | uint 16  | 2     |
+| 69     | uint 24  | 3     |
 | 70     | uint 32  | 4     |
 | 71     | uint 64  | 8     |
 | 72     | int 8    | 1     |

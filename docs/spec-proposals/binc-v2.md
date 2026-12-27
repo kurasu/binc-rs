@@ -3,6 +3,8 @@
 Started 2026-12-22. binc v1 is the published specification. Everything we add to it is collected here, as the draft of v2.
 The spec owner decides what goes in, and how. This page is the overview; the details are in the proposals.
 
+**The text of the specification** is drafted in [specification-v2.md](../specification-v2.md), without texts and without the protocol. [Questions about it](specification-questions.md) are for the spec owner.
+
 ## Principles
 
 - **Performance is a high priority,** in the format and in the protocols. No hash or compression may force everything through one serial
@@ -43,6 +45,6 @@ All of them are decided and in use, but only v1 is stable until v2 is published 
 
 ## To be decided
 
-Nothing that v2 has to wait for.
+- **[Questions about the text of the specification](specification-questions.md),** which came up when it was written.
 
-- **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v2 doesn't need it.
+- **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v2 doesn't need to wait for it.

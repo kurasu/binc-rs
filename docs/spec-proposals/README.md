@@ -111,7 +111,7 @@ examples in SP1 come from it, and are part of the [conformance suite](../../conf
 
 ## Corrections to the current spec text
 
-Small things noticed on the way, for whenever the text is next edited:
+Small things noticed on the way. The [draft of the specification of v2](../specification-v2.md) has all of them:
 
 - Varint decoding table: `253` reads bytes 1–3, `254` bytes 1–4 and `255` bytes 1–8. The table counts
   one byte too many in each case.

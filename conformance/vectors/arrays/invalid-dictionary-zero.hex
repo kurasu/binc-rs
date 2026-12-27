@@ -1,0 +1,4 @@
+# A frame has no id of a dictionary, also not 0
+
+62 69 6e 63 00 00 00 01  # file header
+ad 18 00 02 43 01 06 01 11 10 28 b5 2f fd 21 00 06 31 00 00 01 02 03 04 05 06  # set attribute 2 of node 0 to 6 uint 8, in a frame with the dictionary 0

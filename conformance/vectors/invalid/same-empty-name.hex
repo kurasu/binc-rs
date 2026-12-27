@@ -1,0 +1,5 @@
+# Two ids can not have the same name, also if it is empty
+
+62 69 6e 63 00 00 00 01  # file header
+fa 02 01 00  # name type 1 ""
+fa 02 02 00  # name type 2 ""

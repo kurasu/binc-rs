@@ -1,0 +1,4 @@
+# Every byte is valid as a bool, and is kept
+
+62 69 6e 63 00 00 00 01  # file header
+ad 0b 00 02 08 01 04 00 04 00 01 02 ff  # set attribute 2 of node 0 to 4 bools: 00 01 02 ff

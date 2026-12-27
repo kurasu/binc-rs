@@ -59,7 +59,7 @@ node 0
 - The types of values are `string`, `text`, `bool`, `uuid`, `time`, `reference`, `binary`, `image`, `array`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i24`, `i32`, `i64`, `f32` and `f64`. A UUID is
   written in lowercase, as `01234567-89ab-cdef-0123-456789abcdef`. Integers are decimal. Floats are their bytes in lowercase
   hexadecimal, such as `f32 3fc00000` for 1.5, because languages print them differently.
-- Data is the number of bytes, followed by the bytes in lowercase hexadecimal, if there are any: `binary 3 00ff10`. If there are more than 64,
+- Data is the number of bytes, also for arrays, followed by the bytes in lowercase hexadecimal, if there are any: `binary 3 00ff10`. If there are more than 64,
   `sha256` and the hash follow instead: `binary 100 sha256 cd00e2…`.
 - An image has the number of the format before that: `image 1 4 89504e47`. An array has the type of its elements, its size, and
   then all elements: `array u8 2x3 6 010203040506`. The types are those above, and `f16`.
@@ -74,7 +74,7 @@ comment 1 node 1 time 1767225600000 author "ann" text "Milk?" resolved
 comment 2 node 1 parent 1 time 1767225600000 author "bob" text "Oat milk" edited 1767225600000 removed
 ```
 
-What is 0 or not set is left out, except the author and the text.
+What is 0 or not set is left out, except the node, the author and the text. `resolved` comes before `removed`.
 
 The operation 69, for unsigned 24-bit integers, is not part of the format (SP9).
 
@@ -94,7 +94,7 @@ hash 27dfa2be…
 | Line | Meaning |
 |---|---|
 | `problem` | See below |
-| `complete` | `no` if an unknown operation may have changed the document (SP8) |
+| `complete` | `no` if an unknown operation in the part of the file that was used may have changed the document (SP8) |
 | `revision` | The number of operations that were used, including transaction operations |
 | `transactions` | The number of transactions. An operation outside of a transaction counts as one. |
 | `length` | The size in bytes of the part of the file that was used, including the header |

@@ -70,6 +70,17 @@ impl Recent {
         })
     }
 
+    /// A document has another address now
+    pub fn replace(&self, old: &Place, new: &Place) -> io::Result<()> {
+        let is_storable = Place::parse_stored(&new.to_string()).as_ref() == Some(new);
+        self.change(|places| {
+            places.retain(|p| p != old && p != new);
+            if is_storable {
+                places.insert(0, new.clone());
+            }
+        })
+    }
+
     pub fn remove(&self, place: &Place) -> io::Result<()> {
         self.change(|places| places.retain(|p| p != place))
     }

@@ -608,7 +608,6 @@ impl App {
                 match result {
                     Ok(doc) => {
                         self.close_document();
-                        self.remember(&place);
                         let user = self.user(&place);
                         let mut tree = Tree::new(doc, &place.name(), &user, self.sender.clone());
                         tree.is_stored = self.sources.is_stored;
@@ -616,7 +615,11 @@ impl App {
                         if let Some((_, wanted)) = wanted {
                             tree.want(wanted);
                         }
-                        self.document = Some((place, tree));
+                        self.document = Some((place.clone(), tree));
+                        // The server may have said where it is before the tree got its events
+                        if !self.follow_document() {
+                            self.remember(&place);
+                        }
                     }
                     Err(e) => self.cannot_open(&place, e),
                 }

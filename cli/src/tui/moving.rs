@@ -106,25 +106,26 @@ impl App {
         }
     }
 
-    /// The open document may have another address now
-    pub(super) fn follow_document(&mut self) {
+    /// The open document may have another address now. Returns true if that one is remembered.
+    pub(super) fn follow_document(&mut self) -> bool {
         let Some((place, tree)) = &mut self.document else {
-            return;
+            return false;
         };
         let Some(new) = tree.moved_from(place) else {
-            return;
+            return false;
         };
         let old = std::mem::replace(place, new.clone());
         // Its old address leads to the trash, and also to where it is once somebody has put it back
-        if !new.is_deleted() {
-            self.spawn(move |sources| {
-                _ = sources.recent.remove(&old);
-                Event::Listed(
-                    Place::Home,
-                    Place::Home.list(sources).map_err(Problem::from),
-                )
-            });
-            self.remember(&new);
+        if new.is_deleted() {
+            return false;
         }
+        self.spawn(move |sources| {
+            _ = sources.recent.replace(&old, &new);
+            Event::Listed(
+                Place::Home,
+                Place::Home.list(sources).map_err(Problem::from),
+            )
+        });
+        true
     }
 }

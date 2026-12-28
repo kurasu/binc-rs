@@ -2,9 +2,9 @@ name: Rust
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "next" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "next" ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,7 +16,31 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: Check formatting
+      run: cargo fmt --all --check
+    - name: Clippy
+      run: cargo clippy --workspace --all-targets -- -D warnings
+    - name: Clippy for web pages
+      run: |
+        rustup target add wasm32-unknown-unknown
+        cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-view -p binc-conventions -- -D warnings
     - name: Build
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Simulate clients and bad networks
+      run: cargo test --release -p binc-protocol --test simulation -- --nocapture
+      env:
+        BINC_SEEDS: 2000
+    - uses: actions/setup-python@v5
+      with:
+        # Has Zstandard in the standard library
+        python-version: '3.14'
+    - name: Check the Python reference reader
+      run: cargo run -p binc-conformance -- check python3 conformance/reference/binc.py
+    - name: Check the recorded messages with Python
+      run: python3 conformance/reference/protocol.py conformance/vectors/protocol/*.exchange
+    - name: Check the examples of the conventions with Python
+      run: python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc
+    - name: Compare random events with Python
+      run: cargo test -p binc-conventions -- --ignored

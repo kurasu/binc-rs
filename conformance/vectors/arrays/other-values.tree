@@ -1,0 +1,4 @@
+node 0
+ set 1 array u16 1 2 0001
+ node 1
+  set 1 array u8 2 2 0506

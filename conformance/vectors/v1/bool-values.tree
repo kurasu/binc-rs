@@ -1,0 +1,6 @@
+node 0
+ node 1
+  set 1 bool false
+  set 2 bool true
+  set 3 bool true
+  set 4 bool true

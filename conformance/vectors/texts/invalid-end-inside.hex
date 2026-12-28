@@ -1,0 +1,7 @@
+# The end of what is removed must not be inside of a character (SP19)
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+a8 16 00 02 0b 57 65 20 67 c3 b6 20 68 6f 6d 65 02 03 00 03 01 03 08 01  # attribute 2: "We gö home", with format 3 = true for "gö"
+a7 06 00 03 00 03 02 00  # the invalid one
+f9 03 00 01 78  # name node 0 "x"

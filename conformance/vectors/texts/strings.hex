@@ -1,0 +1,15 @@
+# The name of a node and strings are edited like texts, but have no formats (SP19)
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1
+f9 0a 01 08 42 75 79 20 6d 69 6c 6b  # name node 1 "Buy milk"
+a7 0b 01 00 00 04 00 05 6f c3 a4 74 20  # insert "oät " at 4 of the name
+a7 09 01 00 01 00 03 03 47 65 74  # replace "Buy"
+f6 07 01 02 04 6e 6f 74 65  # attribute 2: the string "note"
+a7 07 01 03 02 04 00 01 73  # insert "s" at 4
+fe 04 02 00 00 01  # add node 2
+a7 09 02 00 00 00 00 03 6e 65 77  # insert "new" into the name of node 2, which has none
+a5 07 01 00 09 04 02 00 03  # move 4 bytes at 9 of the name of node 1 to 3 in that of node 2
+a5 07 01 03 00 02 02 03 00  # move 2 bytes at 0 of attribute 2 to node 2, which has no such attribute yet
+a5 07 01 03 00 03 01 00 00  # move the rest to the start of the name of node 1
+a7 06 02 00 00 00 07 00  # remove 7 bytes of the name of node 2, which has none then

@@ -1,0 +1,28 @@
+# The smallest and largest numbers, and special floats (SP9)
+
+62 69 6e 63 00 00 00 01  # file header
+bd 12 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # attribute 1: UUID with only zeros
+bc 03 00 02 00  # attribute 2: smallest uint 8
+bc 03 00 03 ff  # attribute 3: largest uint 8
+bb 04 00 04 00 00  # attribute 4: smallest uint 16
+bb 04 00 05 ff ff  # attribute 5: largest uint 16
+b9 06 00 06 00 00 00 00  # attribute 6: smallest uint 32
+b9 06 00 07 ff ff ff ff  # attribute 7: largest uint 32
+b8 0a 00 08 00 00 00 00 00 00 00 00  # attribute 8: smallest uint 64
+b8 0a 00 09 ff ff ff ff ff ff ff ff  # attribute 9: largest uint 64
+b7 03 00 0a 80  # attribute 10: smallest int 8
+b7 03 00 0b 7f  # attribute 11: largest int 8
+b6 04 00 0c 80 00  # attribute 12: smallest int 16
+b6 04 00 0d 7f ff  # attribute 13: largest int 16
+b4 06 00 0e 80 00 00 00  # attribute 14: smallest int 32
+b4 06 00 0f 7f ff ff ff  # attribute 15: largest int 32
+b3 0a 00 10 80 00 00 00 00 00 00 00  # attribute 16: smallest int 64
+b3 0a 00 11 7f ff ff ff ff ff ff ff  # attribute 17: largest int 64
+b1 06 00 12 80 00 00 00  # attribute 18: float 32: negative zero
+b1 06 00 13 00 00 00 01  # attribute 19: float 32: smallest above zero
+b1 06 00 14 7f 80 00 00  # attribute 20: float 32: infinity
+b1 06 00 15 7f c0 00 01  # attribute 21: float 32: NaN with other bits, which are kept
+b0 0a 00 16 80 00 00 00 00 00 00 00  # attribute 22: float 64: negative zero
+b0 0a 00 17 00 00 00 00 00 00 00 01  # attribute 23: float 64: smallest above zero
+b0 0a 00 18 ff f0 00 00 00 00 00 00  # attribute 24: float 64: negative infinity
+b0 0a 00 19 7f f8 00 00 00 00 00 01  # attribute 25: float 64: NaN with other bits, which are kept

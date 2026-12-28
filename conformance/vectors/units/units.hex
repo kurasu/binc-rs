@@ -1,0 +1,19 @@
+# The units of numbers and arrays (SP21)
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f8 08 01 06 77 65 69 67 68 74  # attribute 1 is called "weight"
+b0 0a 01 01 40 54 a0 00 00 00 00 00  # attribute 1 of node 1: 82.5
+58 05 01 01 02 6b 67  # in kg
+b0 0a 01 01 40 54 e0 00 00 00 00 00  # attribute 1 of node 1: 83.5, which keeps the unit
+b9 06 01 02 00 00 00 64  # attribute 2 of node 1: 100
+58 06 01 02 03 4a 50 59  # in JPY
+58 06 01 02 03 45 55 52  # and now in EUR
+b9 06 01 03 00 00 00 01  # attribute 3 of node 1: 1
+58 05 01 03 02 6b 67  # in kg
+58 03 01 03 00  # and now without a unit
+ad 0a 00 01 43 01 03 00 03 01 02 03  # attribute 1 of node 0: an array with 3 elements
+58 06 00 01 03 43 65 6c  # in Cel
+58 08 00 01 05 c2 b0 22 43 0a  # in a unit that nobody knows, with characters that have to be escaped
+f6 04 00 02 01 78  # attribute 2 of node 0: "x"
+58 05 00 02 02 6b 67  # a unit means nothing for a text, but is kept

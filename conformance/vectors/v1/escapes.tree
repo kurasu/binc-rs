@@ -1,0 +1,4 @@
+attribute 1 "a \"name\""
+node 0
+ node 1 name "quote \" backslash \\ tab \x09 newline \x0a nul \x00 delete \x7f"
+  set 1 string "\x0d\x0a \x1f    end"

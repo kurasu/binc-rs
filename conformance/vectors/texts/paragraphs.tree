@@ -1,0 +1,8 @@
+type 1 "paragraph"
+node 0
+ node 4 type 1
+  set 2 text ""
+ node 1 type 1
+  set 2 text "one "
+ node 2 type 1
+  set 2 text "two, three" 0+5 3=true

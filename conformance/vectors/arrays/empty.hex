@@ -1,0 +1,13 @@
+# Arrays and ranges without elements
+
+62 69 6e 63 00 00 00 01  # file header
+ad 07 00 01 44 01 00 00 00  # an empty list
+ab 0d 00 01 44 00 00 00 02 00 04 00 01 00 02  # insert 1 and 2
+ab 09 00 01 44 00 00 02 00 00 00  # remove them
+ad 09 00 02 43 03 02 00 03 00 00  # a dimension with the size 0
+ac 0c 00 02 43 03 02 00 00 00 03 00 00 00  # an empty range at its end
+ab 0f 00 02 43 01 00 00 01 00 06 01 02 03 04 05 06  # now it has 2 x 1 x 3 elements
+ad 0c 00 03 43 02 00 fe 40 00 00 00 00 00  # the largest dimension
+ab 0d 00 03 43 01 00 fe 40 00 00 00 01 00 00  # and one of size 1
+ac 0c 00 02 43 03 00 02 01 00 00 03 01 00  # an empty range has no blocks when it is compressed
+ac 0d 00 02 43 03 00 02 01 00 00 03 02 01 01  # nor with differences, but there is still a distance

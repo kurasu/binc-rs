@@ -1,0 +1,7 @@
+# A checkpoint can't be inside a transaction, so the transaction is invalid and left out as a whole
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+5f 05 02 00 00 00 00  # transaction of 2 operations
+f9 03 01 01 61  # name node 1 "a"
+5e 20 f3 e7 fa b0 d6 96 72 ad 27 4e e6 ae ea 13 5c 27 eb b3 24 79 b7 76 b4 af f7 7a 26 5b 32 c0 a6 58  # checkpoint

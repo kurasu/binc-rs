@@ -1,0 +1,7 @@
+# Numbers that are written longer than necessary are valid, and kept when copying
+
+62 69 6e 63 00 00 00 01  # file header
+fe 07 fd 00 00 01 00 00 00  # add node 1 to node 0 at index 0, with the id in 4 bytes
+f9 09 fe 00 00 00 01 03 6f 6e 65  # name node 1 "one", with the id in 5 bytes
+f9 0d ff 00 00 00 00 00 00 00 01 03 74 77 6f  # name node 1 "two", with the id in 9 bytes
+f8 fe 00 00 00 03 01 01 61  # name attribute 1 "a", with the size in 5 bytes

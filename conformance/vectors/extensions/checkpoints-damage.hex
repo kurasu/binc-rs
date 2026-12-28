@@ -1,0 +1,11 @@
+# The name was "b" when the second checkpoint was written. The others are right, also the third one: only one piece
+# is damaged.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f9 03 01 01 61  # name node 1 "a"
+5e 20 18 d1 be 32 5a 6c 95 27 4d cc f3 c4 6a ee 14 27 01 42 d9 6d 54 2c c7 d1 c3 65 7c 01 72 74 29 fa  # checkpoint
+f9 03 01 01 78  # name node 1 "x"
+5e 20 fd 8d 97 64 4b 1e 1f 11 7f bd 17 d5 2a 50 b9 06 72 30 5d e6 61 16 2c 0b 4f 9c b7 7a 5b f1 99 fb  # checkpoint, which doesn't match
+f9 03 01 01 63  # name node 1 "c"
+5e 20 a7 b8 d4 2a f8 e3 b1 aa bf 89 e6 f1 ed bc 24 76 ac f7 1b 56 35 69 55 cb db 5c e8 b7 44 1b 98 7e  # checkpoint

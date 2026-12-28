@@ -1,0 +1,8 @@
+attribute 1 "done"
+attribute 2 "note"
+node 0
+ set 2 string "metadata"
+ node 1
+  set 1 string "yes"
+  set 2 string ""
+  set 9 bool false

@@ -1,42 +1,310 @@
+use crate::alias::{Aliases, IdKind, defined_name};
 use crate::attributes::{AttributeStore, AttributeValue};
-use crate::comments::Comments;
+use crate::comments::{Comment, CommentId, Comments};
+use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
+use crate::operation::Operation;
+use crate::source::Source;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub type NodeStore = FlatNodeStore;
+/// The first id that is an alias (SP5). Aliases are never used in a document.
+pub const FIRST_ALIAS: usize = 1 << 31;
 
-#[derive(Default)]
-pub struct FlatNodeStore {
-    nodes: Vec<Node>,
+type Result = std::result::Result<(), InvalidOperation>;
+
+/// The tree of nodes at some revision. It only changes by applying operations, which either succeed or
+/// leave it as it was.
+#[derive(Debug, Clone)]
+pub struct NodeStore {
+    // A map, since an id comes from the file and may be large
+    nodes: BTreeMap<NodeId, Node>,
+    pub(crate) next_node_id: usize,
+    pub(crate) comments: Comments,
+    /// SP17. Two of them are never the same document.
+    pub(crate) sources: BTreeMap<usize, Source>,
+    is_complete: bool,
+    /// The largest number of bytes in an array that this program wants to handle
+    pub(crate) max_array_size: usize,
+    /// Only in a `Replica`. Otherwise aliases are not valid.
+    pub(crate) aliases: Option<Aliases>,
     pub type_names: NameDictionary,
     pub attribute_names: NameDictionary,
     pub tag_names: NameDictionary,
 }
 
-impl FlatNodeStore {
+impl Default for NodeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What some operations changed, to go back to how it was before them
+#[derive(Default)]
+pub(crate) struct Backup {
+    /// The nodes that were changed or removed, or `None` for those that didn't exist
+    nodes: BTreeMap<NodeId, Option<Node>>,
+    /// In the order in which they were defined
+    names: Vec<(IdKind, usize, Option<String>)>,
+    /// Like the nodes
+    comments: BTreeMap<CommentId, Option<Comment>>,
+    sources: BTreeMap<usize, Option<Source>>,
+    /// The aliases of nodes that were removed
+    removed: BTreeSet<NodeId>,
+    /// The next ids of a node and a comment, and whether the document was complete
+    state: Option<(usize, usize, bool)>,
+}
+
+fn check_index(index: usize, count: usize) -> Result {
+    if index <= count {
+        Ok(())
+    } else {
+        Err(InvalidOperation::IndexOutOfRange { index, count })
+    }
+}
+
+impl NodeStore {
     pub fn new() -> NodeStore {
-        let mut nodes = vec![Node::default()];
-        nodes[0].id = NodeId::ROOT_NODE;
-        nodes[0].parent = NodeId::NO_NODE;
+        let root = Node::new(NodeId::ROOT_NODE, 0, None);
         NodeStore {
-            nodes,
+            nodes: BTreeMap::from([(root.id, root)]),
+            next_node_id: 1,
+            comments: Comments::default(),
+            sources: BTreeMap::new(),
+            is_complete: true,
+            max_array_size: usize::MAX,
+            aliases: None,
             type_names: NameDictionary::default(),
             attribute_names: NameDictionary::default(),
             tag_names: NameDictionary::default(),
         }
     }
 
-    pub fn nodes(&self) -> &Vec<Node> {
-        &self.nodes
+    /// All nodes including the root, ordered by id
+    pub fn nodes(&self) -> impl DoubleEndedIterator<Item = &Node> {
+        self.nodes.values()
+    }
+
+    /// The number of nodes, including the root
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.len() == 1
+    }
+
+    pub fn root(&self) -> &Node {
+        self.get(NodeId::ROOT_NODE).expect("the root always exists")
     }
 
     pub fn find_roots(&self) -> &Vec<NodeId> {
-        let x = self.nodes.get(0).expect("Root node should exist");
-        x.children.as_ref()
+        &self.root().children
     }
 
     pub fn exists(&self, id: NodeId) -> bool {
-        self.nodes.get(id.index()).is_some()
+        self.nodes.contains_key(&self.resolve(id))
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&self.resolve(id))
+    }
+
+    /// The id for a new node: the one after the highest that was ever used
+    pub fn next_node_id(&self) -> NodeId {
+        NodeId::new(self.next_id(IdKind::Node))
+    }
+
+    /// Whether `node` is `ancestor`, or somewhere below it
+    pub fn is_in_subtree(&self, node: NodeId, ancestor: NodeId) -> bool {
+        let ancestor = self.resolve(ancestor);
+        let mut next = Some(self.resolve(node));
+        while let Some(id) = next {
+            if id == ancestor {
+                return true;
+            }
+            next = self.get(id).and_then(|n| n.parent);
+        }
+        false
+    }
+
+    /// False if an operation was skipped that this version doesn't know, and that may have changed the
+    /// document (SP8)
+    pub fn is_complete(&self) -> bool {
+        self.is_complete
+    }
+
+    pub(crate) fn set_incomplete(&mut self) {
+        self.is_complete = false;
+    }
+
+    /// Whether something can have this id
+    pub(crate) fn check_id(&self, id: usize) -> Result {
+        // The largest number of 32 bits is not used, so that an implementation can use it for "none"
+        let end = match self.aliases {
+            Some(_) => u32::MAX as usize,
+            None => FIRST_ALIAS,
+        };
+        if id < end {
+            Ok(())
+        } else {
+            Err(InvalidOperation::IdOutOfRange(id))
+        }
+    }
+
+    /// Remember what an operation is about to change. Aliases in it have to be
+    /// replaced already.
+    pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
+        if backup.state.is_none() {
+            backup.state = Some((self.next_node_id, self.comments.next_id, self.is_complete));
+            if let Some(aliases) = &self.aliases {
+                backup.removed.clone_from(&aliases.removed);
+            }
+        }
+        let mut keep = |id: NodeId| {
+            let node = || self.nodes.get(&id).cloned();
+            backup.nodes.entry(id).or_insert_with(node);
+        };
+        match operation {
+            Operation::AddNode { id, parent, .. } => {
+                keep(*id);
+                keep(*parent);
+            }
+            Operation::MoveNode { id, new_parent, .. } => {
+                keep(*id);
+                keep(*new_parent);
+                self.get(*id).and_then(|n| n.parent).map(keep);
+            }
+            Operation::RemoveNode { id } => {
+                self.get(*id).and_then(|n| n.parent).map(&mut keep);
+                let mut below = vec![*id];
+                while let Some(id) = below.pop() {
+                    keep(id);
+                    below.extend(self.get(id).iter().flat_map(|n| &n.children));
+                }
+            }
+            Operation::SetType { node, .. }
+            | Operation::SetName { node, .. }
+            | Operation::SetAttribute { node, .. }
+            | Operation::SetArray { node, .. }
+            | Operation::UpdateArray { node, .. }
+            | Operation::SpliceArray { node, .. }
+            | Operation::RemoveAttribute { node, .. }
+            | Operation::SetUnit { node, .. }
+            | Operation::SetTag { node, .. }
+            | Operation::RemoveTag { node, .. } => keep(*node),
+            Operation::SpliceText { text, .. } | Operation::FormatText { text, .. } => {
+                keep(text.node);
+            }
+            Operation::MoveText { from, to, .. } => {
+                keep(from.node);
+                keep(to.node);
+            }
+            Operation::AddComment { id, .. }
+            | Operation::SetCommentText { id, .. }
+            | Operation::ResolveComment { id, .. }
+            | Operation::RemoveComment { id, .. } => {
+                let comment = || self.comment(*id).cloned();
+                backup.comments.entry(*id).or_insert_with(comment);
+            }
+            Operation::DefineTypeName { .. }
+            | Operation::DefineAttributeName { .. }
+            | Operation::DefineTagName { .. } => {
+                if let Some((kind, id, _)) = defined_name(operation) {
+                    let old = self.names(kind).and_then(|n| n.get(id));
+                    backup.names.push((kind, id, old.map(str::to_string)));
+                }
+            }
+            Operation::SetSource { id, .. } => {
+                let source = || self.sources.get(id).cloned();
+                backup.sources.entry(*id).or_insert_with(source);
+            }
+            Operation::Transaction { .. }
+            | Operation::Checkpoint { .. }
+            | Operation::Snapshot { .. }
+            | Operation::UnknownOperation { .. } => {}
+        }
+    }
+
+    /// Go back to how everything was before the operations of the backup
+    pub(crate) fn restore(&mut self, backup: Backup) {
+        for (id, node) in backup.nodes {
+            match node {
+                Some(node) => _ = self.nodes.insert(id, node),
+                None => _ = self.nodes.remove(&id),
+            }
+        }
+        for (id, comment) in backup.comments {
+            self.comments.restore(id, comment);
+        }
+        for (id, source) in backup.sources {
+            match source {
+                Some(source) => _ = self.sources.insert(id, source),
+                None => _ = self.sources.remove(&id),
+            }
+        }
+        for (kind, id, name) in backup.names.into_iter().rev() {
+            let names = match kind {
+                IdKind::Node | IdKind::Comment | IdKind::Source => continue,
+                IdKind::Type => &mut self.type_names,
+                IdKind::Attribute => &mut self.attribute_names,
+                IdKind::Tag => &mut self.tag_names,
+            };
+            names.restore(id, name);
+        }
+        if let Some((next_node_id, next_comment_id, is_complete)) = backup.state {
+            self.comments.next_id = next_comment_id;
+            self.next_node_id = next_node_id;
+            self.is_complete = is_complete;
+            if let Some(aliases) = &mut self.aliases {
+                aliases.removed = backup.removed;
+            }
+        }
+    }
+
+    pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
+        let key = self.attribute_names.get_index(attribute)?;
+        self.get(node)?.get_string_attribute(key)
+    }
+
+    /// The name of a type, or a description if it has none
+    pub fn type_name(&self, id: Option<usize>) -> String {
+        let Some(id) = id else {
+            return "None".to_string();
+        };
+        let name = self.type_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Type #{id}"))
+    }
+
+    pub fn attribute_name(&self, id: usize) -> String {
+        let name = self.attribute_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Attribute #{id}"))
+    }
+
+    pub fn tag_name(&self, id: usize) -> String {
+        let name = self.tag_names.get(id).map(str::to_string);
+        name.unwrap_or_else(|| format!("Tag #{id}"))
+    }
+
+    /// Don't use an id for something new again
+    pub(crate) fn mark_used(&mut self, kind: IdKind, id: usize) {
+        if id >= FIRST_ALIAS {
+            if let Some(aliases) = &mut self.aliases {
+                let next = &mut aliases.next[kind as usize];
+                *next = (id + 1).max(*next);
+            }
+        } else if kind == IdKind::Node {
+            self.next_node_id = self.next_node_id.max(id + 1);
+        }
+    }
+
+    pub(crate) fn node_mut(
+        &mut self,
+        id: NodeId,
+    ) -> std::result::Result<&mut Node, InvalidOperation> {
+        self.nodes
+            .get_mut(&id)
+            .ok_or(InvalidOperation::NodeNotFound(id))
     }
 
     pub(crate) fn add(
@@ -45,137 +313,134 @@ impl FlatNodeStore {
         type_id: usize,
         parent: NodeId,
         index_in_parent: usize,
-    ) {
-        self.add_with_type(id, type_id, parent, index_in_parent);
+    ) -> Result {
+        self.check_id(id.index())?;
+        self.check_id(type_id)?;
+        if id.is_root() {
+            return Err(InvalidOperation::RootNode);
+        }
+        if self.exists(id) {
+            return Err(InvalidOperation::NodeExists(id));
+        }
+        let siblings = &mut self.node_mut(parent)?.children;
+        check_index(index_in_parent, siblings.len())?;
+
+        siblings.insert(index_in_parent, id);
+        self.nodes.insert(id, Node::new(id, type_id, Some(parent)));
+        self.mark_used(IdKind::Node, id.index());
+        Ok(())
     }
 
-    pub(crate) fn add_with_type(
+    /// Remove a node and everything below it
+    pub(crate) fn remove(&mut self, id: NodeId) -> Result {
+        let node = self.get(id).ok_or(InvalidOperation::NodeNotFound(id))?;
+        let parent = node.parent.ok_or(InvalidOperation::RootNode)?;
+        self.node_mut(parent)?.children.retain(|child| *child != id);
+
+        // Not recursive, since the tree can be deeper than the stack
+        let mut to_remove = vec![id];
+        while let Some(id) = to_remove.pop() {
+            if let Some(node) = self.nodes.remove(&id) {
+                to_remove.extend(node.children);
+            }
+            if let Some(aliases) = &mut self.aliases
+                && id.index() >= FIRST_ALIAS
+            {
+                aliases.removed.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    /// The index is the position of the node after the move: the node is first removed from its old
+    /// parent, and then inserted.
+    pub(crate) fn move_node(
         &mut self,
         id: NodeId,
-        node_type: usize,
-        parent: NodeId,
-        index_in_parent: usize,
-    ) {
-        let i = id.index();
-        let p = parent.index();
-
-        if i >= self.nodes.len() {
-            self.nodes.resize_with(i + 1, || Node::default());
+        new_parent: NodeId,
+        index_in_new_parent: usize,
+    ) -> Result {
+        let node = self.get(id).ok_or(InvalidOperation::NodeNotFound(id))?;
+        let old_parent = node.parent.ok_or(InvalidOperation::RootNode)?;
+        let target = self
+            .get(new_parent)
+            .ok_or(InvalidOperation::NodeNotFound(new_parent))?;
+        if self.is_in_subtree(new_parent, id) {
+            return Err(InvalidOperation::MoveIntoItself(id));
         }
+        let count = target.children.len() - usize::from(old_parent == new_parent);
+        check_index(index_in_new_parent, count)?;
 
-        self.nodes[i] = Node::new_with_id(id, node_type, parent);
-        self.nodes[p].children.insert(index_in_parent, id.clone());
-    }
-
-    pub(crate) fn delete_recursive(&mut self, id: NodeId) {
-        let i = id.index();
-        for c in self.nodes[i].children.clone() {
-            self.delete_recursive(c);
-        }
-        let p = self.nodes[i].parent.index();
-
-        let position = self.nodes[p].get_child_index(id).expect("Node not found");
-        self.nodes[p].children.remove(position);
-        self.nodes[i] = Node::default();
-    }
-
-    pub(crate) fn move_node(&mut self, id: NodeId, new_parent: NodeId, index_in_new_parent: usize) {
-        let i = id.index();
-        let p1 = self.nodes[i].parent.index();
-        let p2 = new_parent.index();
-
-        let old_index = self.nodes[p1]
+        self.node_mut(old_parent)?
             .children
-            .iter()
-            .position(|x| *x == id)
-            .unwrap();
-        self.nodes[p1].children.remove(old_index);
+            .retain(|child| *child != id);
+        self.node_mut(new_parent)?
+            .children
+            .insert(index_in_new_parent, id);
+        self.node_mut(id)?.parent = Some(new_parent);
+        Ok(())
+    }
 
-        let insert_index = if p1 == p2 && index_in_new_parent > old_index {
-            index_in_new_parent - 1
-        } else {
-            index_in_new_parent
+    pub(crate) fn define_name(&mut self, kind: IdKind, id: usize, name: &str) -> Result {
+        self.check_id(id)?;
+        let names = match kind {
+            IdKind::Node | IdKind::Comment | IdKind::Source => {
+                unreachable!("these are not defined by name")
+            }
+            IdKind::Type if id == 0 => return Err(InvalidOperation::UndefinedTypeName),
+            IdKind::Type => &mut self.type_names,
+            IdKind::Attribute => &mut self.attribute_names,
+            IdKind::Tag => &mut self.tag_names,
         };
-
-        self.nodes[p1].children.retain(|x| *x != id);
-        self.nodes[p2].children.insert(insert_index, id.clone());
-        self.nodes[i].parent = new_parent.clone();
-    }
-
-    pub fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(id.index())
-    }
-
-    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.nodes.get_mut(id.index())
-    }
-
-    pub(crate) fn define_type_name(&mut self, index: usize, name: &str) {
-        self.type_names.insert(index, name);
-    }
-
-    pub(crate) fn define_tag_name(&mut self, index: usize, name: &str) {
-        self.tag_names.insert(index, name);
-    }
-
-    pub(crate) fn define_attribute_name(&mut self, index: usize, name: &str) {
-        self.attribute_names.insert(index, name);
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.nodes.len()
+        match names.get_index(name) {
+            Some(other) if other != id => Err(InvalidOperation::DuplicateName {
+                name: name.to_string(),
+                id: other,
+            }),
+            _ => {
+                names.insert(id, name);
+                self.mark_used(kind, id);
+                Ok(())
+            }
+        }
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Node {
     pub id: NodeId,
     pub name: Option<String>,
+    /// The type, or `None` if it is undefined
     pub type_id: Option<usize>,
-    pub parent: NodeId,
+    /// The parent, or `None` for the root
+    pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub attributes: AttributeStore,
-    pub comments: Comments,
+    /// Each one only once. The order has no meaning.
     pub tags: Vec<usize>,
 }
 
-impl Default for Node {
-    fn default() -> Self {
-        Node {
-            id: NodeId::NO_NODE,
-            parent: NodeId::NO_NODE,
+impl Node {
+    fn new(id: NodeId, type_id: usize, parent: Option<NodeId>) -> Node {
+        let mut node = Node {
+            id,
+            parent,
             name: None,
             type_id: None,
             children: vec![],
             attributes: AttributeStore::default(),
-            comments: Comments::default(),
             tags: vec![],
-        }
-    }
-}
-
-impl Node {
-    pub fn new_with_id(id: NodeId, type_id: usize, parent: NodeId) -> Node {
-        Node {
-            id,
-            parent,
-            name: None,
-            type_id: Some(type_id),
-            children: vec![],
-            attributes: AttributeStore::default(),
-            comments: Comments::default(),
-            tags: vec![],
-        }
+        };
+        node.set_type(type_id);
+        node
     }
 
-    /*pub fn set_attribute<T>(&mut self, key: String, value: T) {
-        self.attributes.insert(key, Box::new(value));
-    }*/
-
-    pub fn set_type(&mut self, id: usize) {
-        self.type_id = Some(id);
+    /// Type 0 is the undefined type
+    pub(crate) fn set_type(&mut self, id: usize) {
+        self.type_id = (id != 0).then_some(id);
     }
 
-    pub fn set_name(&mut self, label: &str) {
+    pub(crate) fn set_name(&mut self, label: &str) {
         self.name = if label.is_empty() {
             None
         } else {
@@ -183,11 +448,13 @@ impl Node {
         };
     }
 
-    pub fn set_tag(&mut self, tag: usize) {
-        self.tags.push(tag);
+    pub(crate) fn set_tag(&mut self, tag: usize) {
+        if !self.tags.contains(&tag) {
+            self.tags.push(tag);
+        }
     }
 
-    pub fn clear_tag(&mut self, tag: usize) {
+    pub(crate) fn clear_tag(&mut self, tag: usize) {
         self.tags.retain(|x| *x != tag);
     }
 
@@ -199,7 +466,7 @@ impl Node {
         self.type_id
     }
 
-    pub fn set_attribute(&mut self, key: usize, value: AttributeValue) {
+    pub(crate) fn set_attribute(&mut self, key: usize, value: AttributeValue) {
         self.attributes.set(key, value);
     }
 
@@ -207,12 +474,10 @@ impl Node {
         self.attributes.get(key)
     }
 
-    pub fn set_string_attribute(&mut self, key: usize, value: &String) {
-        self.set_attribute(key, AttributeValue::String(value.clone()));
-    }
-
-    pub fn set_bool_attribute(&mut self, key: usize, value: bool) {
-        self.set_attribute(key, AttributeValue::Bool(value));
+    /// What a number or the elements of an array are measured in (SP21): a code of UCUM such as `kg`, or of ISO 4217 for
+    /// money. It is as it was stored, and means nothing if the attribute has [another value](AttributeValue::can_have_unit).
+    pub fn get_unit(&self, key: usize) -> Option<&str> {
+        self.attributes.unit(key).map(|unit| &**unit)
     }
 
     pub fn get_string_attribute(&self, key: usize) -> Option<&str> {
@@ -224,99 +489,103 @@ impl Node {
 
     pub fn get_bool_attribute(&self, key: usize) -> Option<bool> {
         match self.attributes.get(key) {
-            Some(AttributeValue::Bool(s)) => Some(s.clone()),
+            Some(AttributeValue::Bool(s)) => Some(*s),
             _ => None,
         }
-    }
-
-    pub(crate) fn get_child_index(&self, id: NodeId) -> Option<usize> {
-        self.children.iter().position(|x| *x == id)
-    }
-
-    pub(crate) fn add_comment(&mut self, comment: &str, author: &str, response_to: usize) {
-        self.comments.add_comment(comment, author, response_to);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use InvalidOperation::*;
 
-    #[test]
-    fn test_create_node_store() {
-        let store = FlatNodeStore::new();
-        assert_eq!(store.nodes[0].parent, NodeId::NO_NODE);
-        assert_eq!(store.nodes[0].id, NodeId::ROOT_NODE);
-        assert_eq!(store.len(), 1);
+    const ROOT: NodeId = NodeId::ROOT_NODE;
+
+    fn n(id: usize) -> NodeId {
+        NodeId::new(id)
+    }
+
+    /// 1, 2 and 3 in the root, and 4 in 1
+    fn example() -> NodeStore {
+        let mut store = NodeStore::new();
+        for (id, parent, index) in [(1, ROOT, 0), (2, ROOT, 1), (3, ROOT, 2), (4, n(1), 0)] {
+            store.add(n(id), 0, parent, index).unwrap();
+        }
+        store
     }
 
     #[test]
-    fn test_insert_and_get_node() {
-        let mut store = FlatNodeStore::new();
-        let node_id = NodeId::new(1);
-        store.add(node_id, 0, NodeId::ROOT_NODE, 0);
-        assert!(store.get(node_id).is_some());
-        assert!(store.get(node_id).expect("Node not found").parent == NodeId::ROOT_NODE);
-        assert!(store.get(node_id).expect("Node not found").id == node_id);
+    fn add_and_remove() {
+        let mut store = example();
+        assert_eq!(store.len(), 5);
+        assert_eq!(store.get(n(4)).unwrap().parent, Some(n(1)));
+        assert_eq!(store.root().parent, None);
+
+        store.remove(n(1)).unwrap();
+        assert_eq!(store.find_roots(), &[n(2), n(3)]);
+        assert!(!store.exists(n(4)));
+        assert_eq!(store.next_node_id(), n(5));
+
+        // The id of a removed node can be used again
+        store.add(n(1), 7, n(2), 0).unwrap();
+        assert_eq!(store.get(n(1)).unwrap().type_id, Some(7));
     }
 
     #[test]
-    fn test_set_and_get_attribute() {
-        let mut node = Node::new_with_id(NodeId::new(1), 0, NodeId::ROOT_NODE);
-        let key = 1;
-        node.set_string_attribute(key, &"value".to_string());
-        assert_eq!(node.get_string_attribute(key), Some("value"));
+    fn move_within_parent() {
+        let mut store = example();
+        for (index, expected) in [(1, [2, 1, 3]), (2, [2, 3, 1]), (0, [1, 2, 3])] {
+            store.move_node(n(1), ROOT, index).unwrap();
+            assert_eq!(store.find_roots(), &expected.map(n));
+        }
     }
 
     #[test]
-    fn test_find_roots() {
-        let mut store = FlatNodeStore::new();
-        let root_node = Node::new_with_id(NodeId::new(1), 0, NodeId::ROOT_NODE);
-        store.nodes.push(root_node);
-        let roots = store.find_roots();
-        assert_eq!(roots.len(), 0);
-        let node_id = NodeId::new(1);
-        store.add(node_id, 0, NodeId::ROOT_NODE, 0);
-        let roots = store.find_roots();
-        assert_eq!(roots.len(), 1);
-        assert!(roots[0] == node_id);
+    fn invalid_operations_change_nothing() {
+        let mut store = example();
+        store.define_name(IdKind::Type, 1, "a").unwrap();
+        let before = format!("{store:?}");
+        let out_of_range = |index, count| Err(IndexOutOfRange { index, count });
+
+        assert_eq!(store.add(ROOT, 0, n(1), 0), Err(RootNode));
+        assert_eq!(store.add(n(2), 0, ROOT, 0), Err(NodeExists(n(2))));
+        assert_eq!(store.add(n(5), 0, n(9), 0), Err(NodeNotFound(n(9))));
+        assert_eq!(store.add(n(5), 0, ROOT, 4), out_of_range(4, 3));
+        assert_eq!(
+            store.add(n(FIRST_ALIAS), 0, ROOT, 0),
+            Err(IdOutOfRange(FIRST_ALIAS))
+        );
+        assert_eq!(store.remove(ROOT), Err(RootNode));
+        assert_eq!(store.remove(n(9)), Err(NodeNotFound(n(9))));
+        assert_eq!(store.move_node(ROOT, n(1), 0), Err(RootNode));
+        assert_eq!(store.move_node(n(1), n(1), 0), Err(MoveIntoItself(n(1))));
+        assert_eq!(store.move_node(n(1), n(4), 0), Err(MoveIntoItself(n(1))));
+        assert_eq!(store.move_node(n(1), n(9), 0), Err(NodeNotFound(n(9))));
+        assert_eq!(store.move_node(n(1), ROOT, 3), out_of_range(3, 2));
+        assert_eq!(store.move_node(n(4), ROOT, 4), out_of_range(4, 3));
+        assert_eq!(
+            store.define_name(IdKind::Type, 0, "b"),
+            Err(UndefinedTypeName)
+        );
+        assert_eq!(
+            store.define_name(IdKind::Type, 2, "a"),
+            Err(DuplicateName {
+                name: "a".to_string(),
+                id: 1
+            })
+        );
+
+        assert_eq!(format!("{store:?}"), before);
     }
 
     #[test]
-    fn test_delete() {
-        let mut store = FlatNodeStore::new();
-        let id1 = NodeId::new(1);
-        let id2 = NodeId::new(2);
-        store.add(id1, 0, NodeId::ROOT_NODE, 0);
-        store.add(id2, 0, id1, 0);
-        assert_eq!(store.get(id1).unwrap().parent, NodeId::ROOT_NODE);
-        assert_eq!(store.get(id2).unwrap().parent, id1);
-        store.delete_recursive(id2);
-        assert_eq!(store.nodes.len(), 3);
-        assert_eq!(store.find_roots().len(), 1)
-    }
-
-    #[test]
-    fn test_delete_recursive() {
-        let mut store = FlatNodeStore::new();
-        let id1 = NodeId::new(1);
-        let id2 = NodeId::new(2);
-        store.add(id1, 0, NodeId::ROOT_NODE, 0);
-        store.add(id2, 0, id1, 0);
-        store.delete_recursive(id1);
-        assert_eq!(store.nodes.len(), 3);
-        assert_eq!(store.find_roots().len(), 0)
-    }
-
-    #[test]
-    fn test_move_node() {
-        let mut store = FlatNodeStore::new();
-        let id1 = NodeId::new(1);
-        let id2 = NodeId::new(2);
-        let id3 = NodeId::new(3);
-        store.add(id1, 0, NodeId::ROOT_NODE, 0);
-        store.add(id2, 0, NodeId::ROOT_NODE, 1);
-        store.add(id3, 0, NodeId::ROOT_NODE, 2);
-        store.move_node(id1, NodeId::ROOT_NODE, 3);
+    fn deep_trees_do_not_overflow_the_stack() {
+        let mut store = NodeStore::new();
+        for id in 1..200_000 {
+            store.add(n(id), 0, n(id - 1), 0).unwrap();
+        }
+        store.remove(n(1)).unwrap();
+        assert!(store.is_empty());
     }
 }

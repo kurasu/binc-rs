@@ -1,0 +1,5 @@
+# The bytes are what is tested
+*.binc binary
+*.hex text eol=lf
+*.tree text eol=lf
+*.info text eol=lf

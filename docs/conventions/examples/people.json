@@ -1,0 +1,33 @@
+{
+  "people": [
+    {
+      "node": 2,
+      "name": "Walter Sobchak",
+      "uid": "2f1c1c1e-5a0b-4a57-8a55-6f7d6a1d9a10",
+      "organization": "Example Events",
+      "birthday": "1980-05-01",
+      "contacts": [
+        { "kind": "email", "value": "walter@example.com", "label": "work" },
+        { "kind": "phone", "value": "+1 555 0100" },
+        { "kind": "address", "value": "1 Example Street\nExampletown", "label": "home" },
+        { "kind": "url", "value": "https://example.com/walter" }
+      ]
+    },
+    {
+      "node": 7,
+      "name": "Tom Reed",
+      "birthday": "--08-17",
+      "photo": { "format": "PNG", "bytes": 69 }
+    },
+    { "node": 8, "name": "Ines Costa" },
+    {
+      "node": 9,
+      "name": "Priya Nair",
+      "contacts": [{ "kind": "chat", "value": "@priya" }]
+    }
+  ],
+  "tasks": [],
+  "events": [],
+  "bookmarks": [],
+  "folders": []
+}

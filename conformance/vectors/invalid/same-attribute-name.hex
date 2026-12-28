@@ -1,0 +1,9 @@
+# Two ids can not have the same name
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+fe 04 02 00 01 00  # add node 2 to node 1 at index 0
+f8 03 01 01 61  # name attribute 1 "a"
+f8 03 02 01 61  # name attribute 2 "a"
+f9 0d 01 0b 6e 6f 74 20 72 65 61 63 68 65 64  # name node 1 "not reached"

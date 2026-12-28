@@ -1,0 +1,18 @@
+Bread 1 open
+Milk 2 done
+Porto 2027-03-20 800
+Lisbon
+Lisbon
+transaction Plan the trip Ann
+snapshot Version 1 nobody
+node 99 doesn't exist
+Lisbon
+"Take" link
+" the "
+"night train" strong
+" there"
+1075 1920 3 128
+Ann Which hotel? resolved
+Ben The one near the station open
+in use
+Bread Milk

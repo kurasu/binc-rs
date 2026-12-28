@@ -1,0 +1,5 @@
+# A unit is a string, so it has to be UTF-8 (SP21)
+
+62 69 6e 63 00 00 00 01  # file header
+bc 03 00 01 01  # attribute 1 of the root: 1
+58 04 00 01 01 ff  # not UTF-8

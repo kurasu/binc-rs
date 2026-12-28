@@ -1,0 +1,4 @@
+attribute 1 "a"
+node 0
+ node 1
+  set 2 string "x"

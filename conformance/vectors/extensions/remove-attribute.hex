@@ -1,0 +1,12 @@
+# Removing an attribute (SP2). It is fine if the node has none, or has lost it already.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f8 03 01 01 61  # name attribute 1 "a"
+f7 03 01 01 01  # set attribute 1 of node 1 to the bool 01
+f6 04 01 02 01 78  # set attribute 2 of node 1 to "x"
+f6 04 00 02 01 79  # set attribute 2 of node 0 to "y"
+f5 02 01 01  # remove attribute 1 of node 1
+f5 02 01 01  # remove it again
+f5 02 01 03  # remove attribute 3 of node 1, which it never had
+f5 02 00 02  # remove attribute 2 of the root

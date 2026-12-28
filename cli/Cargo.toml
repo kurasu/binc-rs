@@ -1,8 +1,33 @@
 [package]
-name = "cli"
+name = "binc-cli"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 binc = { path = "../binc" }
-clap = { version = "4.5.28", features = ["derive"] }
+binc-login = { path = "../login" }
+binc-repo = { path = "../repo" }
+binc-view = { path = "../view" }
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ratatui = "0.30"
+ratatui-textarea = "0.9"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1.18.1", features = ["serde"] }
+whoami = "1.3"
+
+[dev-dependencies]
+binc-server = { path = "../server" }
+fake-provider = { path = "../fake-provider" }
+reqwest = { version = "0.12.24", default-features = false, features = ["blocking"] }
+
+[[bin]]
+name = "binc"
+path = "src/main.rs"
+# The library has the same name
+doc = false

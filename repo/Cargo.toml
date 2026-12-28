@@ -1,0 +1,21 @@
+[package]
+name = "binc-repo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+binc = { path = "../binc" }
+binc-protocol = { path = "../protocol", features = ["transport"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "sync"] }
+uuid = { version = "1.18.1", features = ["v4"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+gloo-timers = { version = "0.3", features = ["futures"] }
+uuid = { version = "1.18.1", features = ["js"] }
+wasm-bindgen-futures = "0.4"
+web-time = "1"

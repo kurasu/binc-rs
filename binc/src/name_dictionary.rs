@@ -1,39 +1,115 @@
-use std::cmp::max;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-#[derive(Default)]
+/// Names of types, attributes or tags. Two ids never have the same name.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NameDictionary {
-    names: Vec<Option<String>>,
+    // A map, since an id comes from the file and may be large
+    names: BTreeMap<usize, Arc<str>>,
+    ids: BTreeMap<Arc<str>, usize>,
 }
 
 impl NameDictionary {
-    pub(crate) fn get_or_create_index(&self, name: &str) -> (usize, bool) {
-        match self.get_index(name) {
-            Some(index) => (index, true),
-            None => {
-                let next_id = max(self.names.len(), 1);
-                (next_id, false)
-            }
-        }
-    }
-}
-
-impl NameDictionary {
-    pub fn insert(&mut self, index: usize, name: &str) {
-        if index >= self.names.len() {
-            self.names.resize(index + 1, None);
-        }
-        self.names[index] = Some(name.to_string());
+    pub(crate) fn insert(&mut self, id: usize, name: &str) {
+        self.remove(id);
+        let name: Arc<str> = name.into();
+        self.names.insert(id, name.clone());
+        self.ids.insert(name, id);
     }
 
-    pub fn get(&self, index: usize) -> Option<&str> {
-        self.names.get(index).and_then(|x| x.as_deref())
+    fn remove(&mut self, id: usize) {
+        // The name may belong to another id by now
+        if let Some(name) = self.names.remove(&id)
+            && self.ids.get(&name) == Some(&id)
+        {
+            self.ids.remove(&name);
+        }
+    }
+
+    /// Go back to an earlier name, or none
+    pub(crate) fn restore(&mut self, id: usize, name: Option<String>) {
+        match name {
+            Some(name) => self.insert(id, &name),
+            None => self.remove(id),
+        }
+    }
+
+    pub fn get(&self, id: usize) -> Option<&str> {
+        self.names.get(&id).map(|name| &**name)
     }
 
     pub fn get_index(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|x| x.as_deref() == Some(name))
+        self.ids.get(name).copied()
+    }
+
+    /// Ids and names, ordered by id
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.names.iter().map(|(id, name)| (*id, &**name))
+    }
+
+    /// The id after the highest one in use
+    pub(crate) fn next_id(&self, first: usize) -> usize {
+        self.names
+            .last_key_value()
+            .map_or(first, |(id, _)| (id + 1).max(first))
     }
 
     pub fn len(&self) -> usize {
         self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_follow_names() {
+        let mut names = NameDictionary::default();
+        names.insert(5, "a");
+        names.insert(7, "b");
+        assert_eq!(names.get_index("a"), Some(5));
+
+        names.insert(5, "c");
+        assert_eq!(
+            (names.get_index("a"), names.get_index("c")),
+            (None, Some(5))
+        );
+        // The old name is free for another id
+        names.insert(7, "a");
+        assert_eq!(
+            (names.get_index("a"), names.get_index("b")),
+            (Some(7), None)
+        );
+
+        names.restore(7, Some("b".into()));
+        names.restore(5, Some("a".into()));
+        assert_eq!(
+            (names.get_index("a"), names.get_index("b")),
+            (Some(5), Some(7))
+        );
+        names.restore(7, None);
+        assert_eq!(
+            (names.get_index("b"), names.get(7), names.len()),
+            (None, None, 1)
+        );
+    }
+
+    /// While a backup is restored, two ids can have the same name for a moment
+    #[test]
+    fn in_any_order() {
+        let mut names = NameDictionary::default();
+        names.insert(1, "b");
+        names.insert(2, "a");
+        names.restore(1, Some("a".into()));
+        names.restore(2, None);
+        assert_eq!(
+            (names.get_index("a"), names.get_index("b")),
+            (Some(1), None)
+        );
     }
 }

@@ -1,0 +1,7 @@
+# There are only 2 bytes for 24 bits
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+b5 05 00 01 00 00 01  # attribute 1: 1
+b5 04 00 01 00 02  # 2 bytes
+f9 03 00 01 78  # name node 0 "x"

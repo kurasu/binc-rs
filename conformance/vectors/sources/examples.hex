@@ -1,0 +1,14 @@
+# Sources, and references to nodes of them and of this document (SP17)
+
+62 69 6e 63 00 00 00 01  # file header
+de 24 01 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 06 50 65 6f 70 6c 65 0b 70 65 6f 70 6c 65 2e 62 69 6e 63  # source 1: "People" at people.binc
+de 13 02 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 00  # source 2 has no name or address
+fe 04 01 00 00 00  # add node 1
+fe 04 02 00 00 01  # add node 2
+a9 13 01 00 01 02 0e 57 61 6c 74 65 72 20 53 6f 62 63 68 61 6b  # attribute 0 of node 1: node 2 of source 1, "Walter Sobchak"
+a9 05 01 01 00 02 00  # attribute 1 of node 1: node 2 of this document
+a9 0a 01 02 02 00 05 41 20 22 62 22  # attribute 2 of node 1: all of source 2, with a name in quotes
+a9 0a 00 03 00 09 05 4c 61 74 65 72  # attribute 3 of the root: node 9, which doesn't exist
+fd 01 02  # remove node 2, which stays in the reference
+de 38 01 81 8f 28 ae f2 80 43 15 97 86 79 a2 55 ae 4f 2e 0a 41 6c 6c 20 70 65 6f 70 6c 65 1b 2e 2e 2f 70 65 6f 70 6c 65 2f 61 6c 6c 25 32 30 70 65 6f 70 6c 65 2e 62 69 6e 63  # source 1 has another name and address
+a9 0a 01 02 01 03 05 44 6f 6e 6e 79  # attribute 2 of node 1 has another value

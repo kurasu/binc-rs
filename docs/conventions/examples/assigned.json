@@ -1,0 +1,43 @@
+{
+  "people": [{ "node": 1, "name": "Lena Fischer" }],
+  "tasks": [
+    {
+      "node": 3,
+      "name": "Order drinks",
+      "status": "needs-action",
+      "assignee": { "name": "Lena Fischer", "node": 1 }
+    },
+    {
+      "node": 4,
+      "name": "Pack the books",
+      "status": "needs-action",
+      "assignee": { "name": "Walter Sobchak", "node": 2, "document": "people.binc" }
+    },
+    { "node": 5, "name": "Cancel the lease", "status": "needs-action", "assignee": { "name": "Karl" } },
+    { "node": 6, "name": "Return the keys", "status": "needs-action", "assignee": { "name": "" } },
+    { "node": 7, "name": "Drive the van", "status": "needs-action", "assignee": { "name": "Marco" } },
+    { "node": 8, "name": "Water the plants", "status": "needs-action" },
+    {
+      "node": 9,
+      "name": "Carry the desks",
+      "status": "needs-action",
+      "assignee": { "name": "Walter Sobchak", "node": 2, "document": "people.binc" },
+      "participants": [
+        {
+          "name": "Tom",
+          "person": { "name": "Tom Reed", "node": 7, "document": "people.binc" },
+          "reply": "accepted"
+        },
+        {
+          "name": "Lena Fischer",
+          "person": { "name": "Lena Fischer", "node": 1 },
+          "reply": "declined"
+        },
+        { "name": "A neighbour" }
+      ]
+    }
+  ],
+  "events": [],
+  "bookmarks": [],
+  "folders": []
+}

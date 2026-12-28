@@ -1,0 +1,10 @@
+# The checkpoint does not match, because the name was "a" when it was written.
+# Nothing is ignored, but the reader reports the damage.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+5f 05 02 00 00 00 00  # transaction of 2 operations
+f9 03 01 01 62  # name node 1 "b"
+f7 03 01 01 01  # set attribute 1 of node 1 to the bool 01
+5e 20 f6 ef 52 7f c0 05 fd 2c da a7 73 35 25 f2 34 2e 6e 86 08 75 f3 c5 91 48 46 7d a8 0f 84 22 7e bc  # checkpoint
+fd 01 01  # remove node 1

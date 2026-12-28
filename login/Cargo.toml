@@ -1,0 +1,38 @@
+[package]
+name = "binc-login"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.22"
+binc-repo = { path = "../repo" }
+log = "0.4.25"
+reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "sync"] }
+url = "2"
+uuid = { version = "1.18.1", features = ["v4"] }
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chacha20poly1305 = "0.11"
+dirs = "6"
+keyring = "4"
+tokio = { version = "1", features = ["rt", "time"] }
+webbrowser = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+uuid = { version = "1.18.1", features = ["js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["BroadcastChannel", "Document", "HtmlElement", "Location", "MessageEvent", "Window"] }
+
+[dev-dependencies]
+binc = { path = "../binc" }
+binc-server = { path = "../server" }
+fake-provider = { path = "../fake-provider" }
+reqwest = { version = "0.12.24", default-features = false, features = ["blocking"] }

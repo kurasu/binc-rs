@@ -1,0 +1,10 @@
+# One time of every kind (SP16)
+
+62 69 6e 63 00 00 00 01  # file header
+aa 0c 00 01 01 00 00 01 a3 05 b1 42 80 00  # attribute 1: the moment 2027-01-11 17:00 UTC
+aa 19 00 02 02 00 00 01 a3 05 e8 31 00 0d 45 75 72 6f 70 65 2f 42 65 72 6c 69 6e  # attribute 2: 18:00 on that day in Berlin
+aa 0c 00 03 02 00 00 01 a3 05 e8 31 00 00  # attribute 3: 18:00 on that day on every clock
+aa 0c 00 04 03 00 00 00 00 00 00 51 a1 00  # attribute 4: the day 2027-03-20
+aa 0c 00 05 04 00 00 00 00 00 00 2b 46 00  # attribute 5: 1 May in every year
+aa 0c 00 06 05 00 00 00 00 00 52 65 c0 00  # attribute 6: 1 hour 30 minutes
+aa 0c 00 07 06 00 00 00 00 00 00 00 02 00  # attribute 7: 2 days

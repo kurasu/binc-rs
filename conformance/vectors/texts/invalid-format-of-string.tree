@@ -1,0 +1,3 @@
+node 0
+ set 2 text "We gö home" 3+3 3=true
+ set 3 string "abc"

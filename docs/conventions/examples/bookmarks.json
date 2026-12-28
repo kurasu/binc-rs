@@ -1,0 +1,57 @@
+{
+  "people": [{ "node": 15, "name": "Nora Lind", "links": [16] }],
+  "tasks": [
+    {
+      "node": 8,
+      "name": "Book a cabin",
+      "status": "needs-action",
+      "due": "2027-02-01",
+      "links": [9, 10]
+    }
+  ],
+  "events": [
+    {
+      "node": 13,
+      "name": "Concert",
+      "status": "confirmed",
+      "start": "2027-02-20",
+      "links": [14],
+      "times": [{ "start": "2027-02-20", "last": "2027-02-20" }]
+    }
+  ],
+  "bookmarks": [
+    {
+      "node": 2,
+      "name": "Soup of the day",
+      "url": "https://example.com/soup?day=monday&for=2#salt",
+      "text": "Half the salt is enough.\nBetter on the second day.",
+      "added": "2023-11-14T22:13:21Z",
+      "icon": { "format": "PNG", "bytes": 69 },
+      "tags": ["autumn", "quick"]
+    },
+    { "node": 4, "name": "", "url": "https://example.net/bücher" },
+    { "node": 5, "name": "What goes with bread", "url": "https://example.com/soup?day=monday&for=2#salt" },
+    {
+      "node": 9,
+      "name": "Cabins with a view",
+      "url": "https://example.net/cabins?beds=4",
+      "added": "2026-12-21T09:30:00Z"
+    },
+    { "node": 10, "name": "The form", "url": "https://example.net/form" },
+    { "node": 12, "name": "Map of the paths", "url": "https://example.org/maps#north" },
+    { "node": 14, "name": "Who is playing", "url": "https://example.org/concert" },
+    { "node": 16, "name": "Pictures of last year", "url": "https://example.com/nora" },
+    { "node": 18, "name": "Roses", "url": "https://example.com/roses" },
+    { "node": 19, "name": "A script", "url": "javascript:alert(1)" },
+    { "node": 20, "name": "A file", "url": "file:///etc/hosts" },
+    { "node": 21, "name": "Write to Walter", "url": "mailto:walter@example.com" },
+    { "node": 22, "name": "The plan", "url": "binc://localhost/plans/party.binc" },
+    { "node": 23, "name": "Without a scheme", "url": "example.com/soup" },
+    { "node": 24, "name": "Nothing to open" },
+    { "node": 25, "name": "Unknown values" }
+  ],
+  "folders": [
+    { "node": 1, "name": "Cooking", "text": "Only what somebody has tried", "tags": ["home"] },
+    { "node": 6, "name": "Empty" }
+  ]
+}

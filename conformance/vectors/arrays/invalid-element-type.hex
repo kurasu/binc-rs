@@ -1,0 +1,7 @@
+# There are no arrays of UUIDs, so the type 66 does not exist
+# The operations before it are used, and those after it are not.
+
+62 69 6e 63 00 00 00 01  # file header
+ad 0e 00 01 43 02 02 03 00 06 01 02 03 04 05 06  # 2 rows of 3 uint 8
+ad 0a 00 01 42 01 01 00 03 01 02 03  # set elements of type 66
+f9 03 00 01 78  # name node 0 "x"

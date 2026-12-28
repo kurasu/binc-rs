@@ -1,0 +1,5 @@
+# The file ends after the id of an operation
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+fe  # the start of an operation

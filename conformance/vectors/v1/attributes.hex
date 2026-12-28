@@ -1,0 +1,14 @@
+# Later values replace earlier ones, also of another type. An attribute does not need a name.
+# Attributes of the root are the metadata of the document.
+
+62 69 6e 63 00 00 00 01  # file header
+f8 06 01 04 64 6f 6e 65  # name attribute 1 "done"
+f8 06 02 04 6e 6f 74 65  # name attribute 2 "note"
+f6 0b 00 02 08 6d 65 74 61 64 61 74 61  # set attribute 2 of node 0 to "metadata"
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f7 03 01 01 01  # set attribute 1 of node 1 to the bool 01
+f6 07 01 02 04 74 65 78 74  # set attribute 2 of node 1 to "text"
+f6 03 01 02 00  # set attribute 2 of node 1 to ""
+f6 0a 01 09 07 6e 6f 20 6e 61 6d 65  # set attribute 9 of node 1 to "no name"
+f7 03 01 09 00  # set attribute 9 of node 1 to the bool 00
+f6 06 01 01 03 79 65 73  # set attribute 1 of node 1 to "yes"

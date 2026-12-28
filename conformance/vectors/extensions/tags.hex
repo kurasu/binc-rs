@@ -1,0 +1,17 @@
+# Tags (SP9). They are a set, so it is fine to set one twice, or to remove one that is not there.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+eb 03 00 01 61  # name tag 0 "a"
+eb 03 01 01 62  # name tag 1 "b"
+f8 03 00 01 61  # name attribute 0 "a", which is not the same as the tag
+e7 02 01 03  # set tag 3 on node 1, which has no name
+e7 02 01 01  # set tag 1 on node 1
+e7 02 01 00  # set tag 0 on node 1
+e7 02 01 01  # set tag 1 on node 1 again
+e7 02 00 01  # set tag 1 on the root
+e6 02 01 00  # remove tag 0 from node 1
+e6 02 01 00  # remove it again
+e6 02 00 05  # remove tag 5 from the root, which it never had
+eb 03 01 01 63  # rename tag 1 to "c"
+eb 03 02 01 62  # name tag 2 "b", which is free now

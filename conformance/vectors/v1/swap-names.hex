@@ -1,0 +1,8 @@
+# A name can be used by another id once it is free
+
+62 69 6e 63 00 00 00 01  # file header
+f8 03 01 01 61  # name attribute 1 "a"
+f8 03 02 01 62  # name attribute 2 "b"
+f8 03 01 01 63  # name attribute 1 "c"
+f8 03 02 01 61  # name attribute 2 "a"
+f8 03 01 01 62  # name attribute 1 "b"

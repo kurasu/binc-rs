@@ -1,0 +1,12 @@
+# Kinds and zones that a program doesn't know are valid, and kept (SP16)
+
+62 69 6e 63 00 00 00 01  # file header
+aa 0c 00 01 00 00 00 00 00 00 00 00 01 00  # attribute 1: kind 0
+aa 0d 00 02 07 ff ff ff ff ff ff ff fb 01 41  # attribute 2: kind 7, with a zone
+aa 0d 00 03 cd 60 7f ff ff ff ff ff ff ff 00  # attribute 3: kind 300
+aa 14 00 04 02 00 00 00 00 00 00 00 00 08 4d 61 72 73 2f c3 84 0a  # attribute 4: a time on the clock in a zone that doesn't exist
+aa 0c 00 05 03 00 00 00 00 00 00 51 a1 00  # attribute 5: a day
+f7 03 00 05 01  # attribute 5 is now a bool
+f7 03 00 06 01  # attribute 6: a bool
+aa 0c 00 06 06 00 00 00 00 00 00 00 01 00  # attribute 6 is now a length in days
+aa 0e 00 07 03 00 00 00 00 00 00 51 a1 00 01 02  # attribute 7: a day, with fields from a later version

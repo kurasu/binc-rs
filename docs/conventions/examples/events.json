@@ -1,0 +1,151 @@
+{
+  "people": [],
+  "tasks": [
+    { "node": 5, "name": "Print the plan", "status": "needs-action" },
+    { "node": 19, "name": "Set up the tent", "status": "needs-action" }
+  ],
+  "events": [
+    {
+      "node": 2,
+      "name": "Planning",
+      "status": "confirmed",
+      "uid": "9b0d7c1a-3d5e-4f0e-8f5b-1c2d3e4f5a02",
+      "text": "Bring your ideas.\nAnd a pen.",
+      "start": "2026-03-12T18:00:00[Europe/Berlin]",
+      "duration": "PT1H30M",
+      "location": "Room 1",
+      "participants": [
+        {
+          "name": "Tom",
+          "person": { "name": "Tom Reed", "node": 7, "document": "people.binc" },
+          "reply": "accepted"
+        },
+        { "name": "Somebody from the venue" }
+      ],
+      "tags": ["important"],
+      "times": [
+        {
+          "start": "2026-03-12T18:00:00[Europe/Berlin]",
+          "end": "2026-03-12T19:30:00[Europe/Berlin]",
+          "moment": "2026-03-12T17:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 6,
+      "name": "Party",
+      "status": "confirmed",
+      "start": "2026-03-28T19:00:00[Europe/Berlin]",
+      "duration": "PT8H",
+      "times": [
+        {
+          "start": "2026-03-28T19:00:00[Europe/Berlin]",
+          "end": "2026-03-29T04:00:00[Europe/Berlin]",
+          "moment": "2026-03-28T18:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 7,
+      "name": "Rent a van",
+      "status": "confirmed",
+      "start": "2026-03-28T09:00:00[Europe/Berlin]",
+      "duration": "P1D",
+      "times": [
+        {
+          "start": "2026-03-28T09:00:00[Europe/Berlin]",
+          "end": "2026-03-29T09:00:00[Europe/Berlin]",
+          "moment": "2026-03-28T08:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 8,
+      "name": "Company trip",
+      "status": "tentative",
+      "start": "2026-06-12",
+      "duration": "P3D",
+      "times": [{ "start": "2026-06-12", "last": "2026-06-14" }]
+    },
+    {
+      "node": 9,
+      "name": "Open day",
+      "status": "confirmed",
+      "start": "2026-06-20",
+      "times": [{ "start": "2026-06-20", "last": "2026-06-20" }]
+    },
+    {
+      "node": 10,
+      "name": "Wake-up call",
+      "status": "confirmed",
+      "start": "2026-03-29T07:00:00",
+      "times": [{ "start": "2026-03-29T07:00:00" }]
+    },
+    {
+      "node": 11,
+      "name": "Video call",
+      "status": "confirmed",
+      "start": "2026-03-20T15:00:00[America/New_York]",
+      "duration": "PT1H",
+      "times": [
+        {
+          "start": "2026-03-20T15:00:00[America/New_York]",
+          "end": "2026-03-20T16:00:00[America/New_York]",
+          "moment": "2026-03-20T19:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 12,
+      "name": "Call the station",
+      "status": "confirmed",
+      "start": "2026-04-01T12:00:00[Example/Nowhere]",
+      "duration": "PT1H",
+      "times": [
+        {
+          "start": "2026-04-01T12:00:00[Example/Nowhere]",
+          "end": "2026-04-01T13:00:00[Example/Nowhere]"
+        }
+      ]
+    },
+    {
+      "node": 13,
+      "name": "Concert",
+      "status": "cancelled",
+      "start": "2026-05-02T20:00:00[Europe/Berlin]",
+      "times": [{ "start": "2026-05-02T20:00:00[Europe/Berlin]", "moment": "2026-05-02T18:00:00Z" }]
+    },
+    {
+      "node": 14,
+      "name": "Market",
+      "status": "postponed",
+      "start": "2026-05-09",
+      "times": [{ "start": "2026-05-09", "last": "2026-05-09" }]
+    },
+    { "node": 15, "name": "Webinar", "status": "confirmed" },
+    { "node": 16, "name": "Fireworks", "status": "confirmed" },
+    {
+      "node": 18,
+      "name": "Picnic",
+      "status": "confirmed",
+      "start": "2026-07-04",
+      "times": [{ "start": "2026-07-04", "last": "2026-07-04" }]
+    },
+    {
+      "node": 20,
+      "name": "Delivery",
+      "status": "confirmed",
+      "start": "2026-03-27T08:00:00[Europe/Berlin]",
+      "duration": "PT30M",
+      "times": [
+        {
+          "start": "2026-03-27T08:00:00[Europe/Berlin]",
+          "end": "2026-03-27T08:30:00[Europe/Berlin]",
+          "moment": "2026-03-27T07:00:00Z"
+        }
+      ]
+    }
+  ],
+  "bookmarks": [],
+  "folders": []
+}

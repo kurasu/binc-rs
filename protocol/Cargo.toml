@@ -1,0 +1,29 @@
+[package]
+name = "binc-protocol"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Real connections: for the server and clients with tokio, or for clients in a browser. Everything else works
+# without I/O.
+transport = [
+    "dep:futures-util",
+    "dep:gloo-net",
+    "dep:socket2",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+]
+
+[dependencies]
+binc = { path = "../binc" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"], optional = true }
+log = "0.4.25"
+uuid = "1.18.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+socket2 = { version = "0.6", features = ["all"], optional = true }
+tokio = { version = "1", features = ["io-util", "net", "time"], optional = true }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"], optional = true }

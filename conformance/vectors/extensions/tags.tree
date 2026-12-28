@@ -1,0 +1,9 @@
+attribute 0 "a"
+tag 0 "a"
+tag 1 "c"
+tag 2 "b"
+node 0
+ tag 1
+ node 1
+  tag 1
+  tag 3

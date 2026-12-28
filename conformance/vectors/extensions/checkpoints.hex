@@ -1,0 +1,11 @@
+# Each checkpoint has the hash of the operations since the one before, which includes that one. So does the hash at the
+# end of the file.
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f9 03 01 01 61  # name node 1 "a"
+5e 20 18 d1 be 32 5a 6c 95 27 4d cc f3 c4 6a ee 14 27 01 42 d9 6d 54 2c c7 d1 c3 65 7c 01 72 74 29 fa  # checkpoint: the hash of everything before, with the header
+f9 03 01 01 62  # name node 1 "b"
+5e 20 fd 8d 97 64 4b 1e 1f 11 7f bd 17 d5 2a 50 b9 06 72 30 5d e6 61 16 2c 0b 4f 9c b7 7a 5b f1 99 fb  # checkpoint: the hash of the last checkpoint and the name
+5e 20 30 b8 7e 1c 2d 8e 7f c3 90 b0 70 2f 04 24 47 69 1c 4b a4 ca ab 97 f4 40 85 3e 31 d9 42 f1 49 92  # checkpoint: the hash of the last checkpoint
+f9 03 01 01 63  # name node 1 "c"

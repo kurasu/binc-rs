@@ -1,0 +1,16 @@
+# The smallest and largest numbers of every encoding, up to the largest valid id
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 cc 00 00 00  # add node 204 to node 0 at index 0
+fe 05 cd 01 00 00 01  # add node 205 to node 0 at index 1
+fe 05 ce 00 00 00 02  # add node 460 to node 0 at index 2
+fe 05 ce 01 00 00 03  # add node 461 to node 0 at index 3
+fe 05 ec ff 00 00 04  # add node 8395 to node 0 at index 4
+fe 06 ed 00 00 00 00 05  # add node 8396 to node 0 at index 5
+fe 06 ed ff ff 00 00 06  # add node 73931 to node 0 at index 6
+fe 06 ee 00 00 00 00 07  # add node 73932 to node 0 at index 7
+fe 06 fc ff ff 00 00 08  # add node 1056971 to node 0 at index 8
+fe 07 fd 10 20 cc 00 00 09  # add node 1056972 to node 0 at index 9
+fe 07 fd ff ff ff 00 00 0a  # add node 16777215 to node 0 at index 10
+fe 08 fe 01 00 00 00 00 00 0b  # add node 16777216 to node 0 at index 11
+fe 08 fe 7f ff ff ff 00 00 0c  # add node 2147483647 to node 0 at index 12

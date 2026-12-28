@@ -1,0 +1,5 @@
+node 0
+ set 1 u8 1
+ set 2 u8 3
+ set 3 u8 4
+ unit 3 "kg"

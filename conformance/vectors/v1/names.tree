@@ -1,0 +1,4 @@
+node 0
+ node 1 name "second"
+ node 2
+ node 3 name "Einkäufe 🛒 日本語"

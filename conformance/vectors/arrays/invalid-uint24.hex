@@ -1,0 +1,5 @@
+# There are only 2 bytes for 24 bits
+
+62 69 6e 63 00 00 00 01  # file header
+ba 04 00 01 01 02  # attribute 1
+f9 03 00 01 78  # name node 0 "x"

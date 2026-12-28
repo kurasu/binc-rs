@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Finds the people, tasks, events, bookmarks and folders in a document, as docs/conventions describes them:
+
+    conventions.py show <file>        print them as JSON
+    conventions.py check <file>...    compare them with the .json files next to the documents
+
+It uses the reader in binc.py, and was written from the text, not from the program that makes the example files.
+"""
+
+import json
+import re
+import sys
+import uuid
+from datetime import datetime, timedelta
+from itertools import islice, takewhile
+from pathlib import Path
+from urllib.parse import unquote as decode
+
+from binc import File
+from repeating import Rule, UnknownRule, moment, zone_named
+
+MOMENT, CLOCK, DAY, YEARLY, LENGTH, DAYS = 1, 2, 3, 4, 5, 6  # SP16
+EPOCH = datetime(1970, 1, 1)
+FORMATS = {1: "PNG", 2: "JPEG", 3: "GIF", 4: "WebP"}  # SP10
+
+
+def unquote(text):
+    """The opposite of `quote` in binc.py"""
+    return re.sub(r"\\(x..|.)", lambda m: chr(int(m[1][1:], 16)) if len(m[1]) > 1 else m[1], text[1:-1])
+
+
+def time_text(kind, value, zone):
+    """The text in SP16"""
+    if kind == DAYS:
+        return f"P{value}D"
+    if kind == LENGTH:
+        seconds, ms = divmod(value, 1000)
+        parts = ((seconds // 3600, "H"), (seconds // 60 % 60, "M"), (seconds % 60, "S"))
+        if ms:
+            raise NotImplementedError("parts of a second")
+        return "PT" + "".join(f"{n}{unit}" for n, unit in parts if n)
+    if kind in (DAY, YEARLY):
+        day = EPOCH + timedelta(days=value)
+        return f"{day:%Y-%m-%d}" if kind == DAY else f"--{day:%m-%d}"
+    time = EPOCH + timedelta(milliseconds=value)
+    end = "Z" if kind == MOMENT else f"[{zone}]" if zone else ""
+    return time.isoformat() + end
+
+
+def planned(time):
+    """A day or a time on the clock as a datetime"""
+    kind, value, _ = time
+    return EPOCH + (timedelta(days=value) if kind == DAY else timedelta(milliseconds=value))
+
+
+def planned_text(kind, time, zone):
+    unit = timedelta(days=1) if kind == DAY else timedelta(milliseconds=1)
+    return time_text(kind, (time - EPOCH) // unit, zone)
+
+
+class Conventions:
+    def __init__(self, path):
+        self.path = path
+        self.document = File(path.read_bytes()).document
+        self.names = {name: i for i, name in self.document.attributes.items()}
+
+    def type(self, node):
+        return self.document.types.get(node.type_id)
+
+    def value(self, node, name, kind):
+        """The text of an attribute. One of another kind is unknown, so it is as if it was missing."""
+        found, value = node.attributes.get(self.names.get(name), (None, None))
+        return value if found == kind else None
+
+    def string(self, node, name):
+        return self.value(node, name, "string")
+
+    def raw_time(self, node, name, *kinds):
+        """The kind, the number and the zone"""
+        value = self.value(node, name, "time")
+        if value is None:
+            return None
+        kind, number, *zone = value.split(" ", 2)
+        return (int(kind), int(number), unquote(zone[0]) if zone else "") if int(kind) in kinds else None
+
+    def time(self, node, name, *kinds):
+        value = self.raw_time(node, name, *kinds)
+        return value and time_text(*value)
+
+    def reference(self, node, name):
+        value = self.value(node, name, "reference")
+        if value is None:
+            return None
+        source, target, *old = value.split(" ", 2)
+        source, target = int(source), int(target)
+        result = {"name": unquote(old[0]) if old else ""}
+        document, address = self.source(source) if source else (self.document, None)
+        if document and target in document.nodes:
+            result = {"name": document.nodes[target].name, "node": target}
+            if address:
+                result["document"] = address
+        return result
+
+    def source(self, source):
+        """Another document, if it can be read and is the right one (SP17). Only files in the same folder."""
+        expected, _, address = self.document.sources[source]
+        path = self.path.parent / decode(address)
+        if "/" in address or not path.exists():
+            return None, None
+        other = Conventions(path)
+        found = other.string(other.document.nodes[0], "binc.id")
+        is_same = found is not None and uuid.UUID(found).bytes == expected
+        return (other.document, address) if is_same else (None, None)
+
+    def children(self, node, kind):
+        children = (self.document.nodes[c] for c in node.children)
+        return [c for c in children if self.type(c) == kind]
+
+    def image(self, node, name):
+        image = self.value(node, name, "image")
+        if image is None:
+            return None
+        image_format, size = map(int, image.split(" ")[:2])
+        return {"format": FORMATS.get(image_format, "unknown"), "bytes": size}
+
+    def links(self, node):
+        """The ids of the bookmarks directly in something else"""
+        return [c for c in node.children if self.type(self.document.nodes[c]) == "binc.bookmark"]
+
+    def bookmark(self, node_id, node):
+        return clean(
+            node=node_id,
+            name=node.name,
+            url=self.string(node, "url"),
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            added=self.time(node, "added", MOMENT),
+            icon=self.image(node, "icon"),
+            tags=self.tags(node),
+        )
+
+    def folder(self, node_id, node):
+        text = self.string(node, "text")
+        return clean(node=node_id, name=node.name, text=text, tags=self.tags(node))
+
+    def person(self, node_id, node):
+        return clean(
+            node=node_id,
+            name=node.name,
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            organization=self.string(node, "organization"),
+            birthday=self.time(node, "birthday", DAY, YEARLY),
+            photo=self.image(node, "photo"),
+            contacts=[
+                clean(**{name: self.string(c, name) for name in ("kind", "value", "label")})
+                for c in self.children(node, "binc.contact")
+            ],
+            links=self.links(node),
+            tags=self.tags(node),
+        )
+
+    def task(self, node_id, node):
+        status = self.string(node, "status") or "needs-action"
+        return clean(
+            node=node_id,
+            name=node.name,
+            status=status,
+            completed=self.time(node, "completed", MOMENT) if status == "completed" else None,
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            start=self.time(node, "start", CLOCK, DAY),
+            due=self.time(node, "due", CLOCK, DAY),
+            assignee=self.reference(node, "assignee"),
+            participants=self.participants(node),
+            links=self.links(node),
+            tags=self.tags(node),
+        )
+
+    def participants(self, node, *changes):
+        """Those in a task or an event. One in a change of it replaces the same person."""
+
+        def who(p):
+            person = self.value(p, "person", "reference")
+            return person.split(" ", 2)[:2] if person else p.name
+
+        def show(p):
+            return clean(name=p.name, person=self.reference(p, "person"), reply=self.string(p, "reply"))
+
+        found = [(who(p), show(p)) for p in self.children(node, "binc.participant")]
+        for change in changes:
+            for p in self.children(change, "binc.participant"):
+                same = next((i for i, (other, _) in enumerate(found) if other == who(p)), len(found))
+                found[same : same + 1] = [(who(p), show(p))]
+        return [participant for _, participant in found]
+
+    def duration(self, node, start):
+        """What fits to the start: only days for a day, and more than nothing"""
+        kinds = (DAYS,) if start[0] == DAY else (DAYS, LENGTH)
+        found = self.raw_time(node, "duration", *kinds)
+        return found if found and found[1] > 0 else None
+
+    def event(self, node_id, node):
+        start = self.raw_time(node, "start", CLOCK, DAY)
+        duration = start and self.duration(node, start)
+        return clean(
+            node=node_id,
+            name=node.name,
+            status=self.string(node, "status") or "confirmed",
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            start=start and time_text(*start),
+            duration=duration and time_text(*duration),
+            location=self.string(node, "location"),
+            repeat=self.string(node, "repeat"),
+            participants=self.participants(node),
+            links=self.links(node),
+            tags=self.tags(node),
+            times=start and list(islice(self.times(node, start), 10)),
+        )
+
+    def times(self, node, start):
+        """When it takes place. There can be no end."""
+        kind, _, zone = start
+        changes = {}
+        for change in self.children(node, "binc.event.change"):
+            of = self.raw_time(change, "of", kind)
+            if of:
+                changes.setdefault(planned(of), []).append(change)
+        try:
+            times = Rule(self.string(node, "repeat") or "", planned(start), kind == DAY, zone).times()
+        except UnknownRule:
+            times = iter([planned(start)])
+        # Those of the rule, and in between those that only have a change
+        extra = sorted(changes)
+        for time in times:
+            for of in takewhile(lambda of: of < time, list(extra)):
+                extra.remove(of)
+                yield from self.one_time(node, start, of, changes[of])
+            if time in extra:
+                extra.remove(time)
+            yield from self.one_time(node, start, time, changes.get(time, []))
+        for of in extra:
+            yield from self.one_time(node, start, of, changes[of])
+
+    def one_time(self, node, start, of, changes):
+        def last(find):
+            return next((value for c in reversed(changes) if (value := find(c)) is not None), None)
+
+        if last(lambda c: self.string(c, "status") or None) == "cancelled":
+            return
+        moved = last(lambda c: self.raw_time(c, "start", CLOCK, DAY))
+        kind, _, zone = moved or start
+        time = planned(moved) if moved else of
+        duration = last(lambda c: self.duration(c, (kind,))) or self.duration(node, (kind,))
+        when, end, in_utc, tz = time, None, None, zone_named(zone)
+        if tz:
+            in_utc = moment(time, tz)
+            when = in_utc.astimezone(tz).replace(tzinfo=None, fold=0)
+        if duration and duration[0] == DAYS:
+            end = time + timedelta(days=duration[1])
+            end = moment(end, tz).astimezone(tz).replace(tzinfo=None, fold=0) if tz else end
+        elif duration:
+            length = timedelta(milliseconds=duration[1])
+            end = (in_utc + length).astimezone(tz).replace(tzinfo=None, fold=0) if tz else time + length
+        same = lambda name: last(lambda c: self.string(c, name))
+        result = clean(
+            of=planned_text(start[0], of, start[2]),
+            start=planned_text(kind, when, zone),
+            last=planned_text(DAY, (end or time + timedelta(1)) - timedelta(1), "") if kind == DAY else None,
+            end=planned_text(kind, end, zone) if end and kind == CLOCK else None,
+            moment=in_utc and in_utc.replace(tzinfo=None).isoformat() + "Z",
+            name=last(lambda c: c.name or None),
+            status=last(lambda c: self.string(c, "status") or None),
+            location=same("location"),
+            text=same("text"),
+            participants=people if (people := self.participants(node, *changes)) != self.participants(node) else None,
+        )
+        if result["of"] == result["start"]:
+            del result["of"]
+        yield result
+
+    def tags(self, node):
+        return sorted(self.document.tags[t] for t in node.tags)
+
+    def find(self):
+        """Everything, wherever it is. Tasks go into the nearest one above them."""
+        result = {"people": [], "tasks": [], "events": [], "bookmarks": [], "folders": []}
+        waiting = [(0, result)]
+        while waiting:
+            node_id, above = waiting.pop()
+            node = self.document.nodes[node_id]
+            if self.type(node) == "binc.person":
+                result["people"].append(self.person(node_id, node))
+            elif self.type(node) == "binc.task":
+                task = self.task(node_id, node)
+                above.setdefault("tasks", []).append(task)
+                above = task
+            elif self.type(node) == "binc.event":
+                result["events"].append(self.event(node_id, node))
+            elif self.type(node) == "binc.bookmark":
+                result["bookmarks"].append(self.bookmark(node_id, node))
+            elif self.type(node) == "binc.folder":
+                result["folders"].append(self.folder(node_id, node))
+            waiting += [(child, above) for child in reversed(node.children)]
+        return result
+
+
+def clean(**fields):
+    """Leave out what is missing"""
+    return {name: value for name, value in fields.items() if value is not None and value != []}
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] not in ("show", "check"):
+        raise SystemExit(__doc__)
+    failed = 0
+    for path in map(Path, sys.argv[2:]):
+        found = Conventions(path).find()
+        if sys.argv[1] == "show":
+            print(json.dumps(found, indent=2, ensure_ascii=False))
+        elif found == json.loads(path.with_suffix(".json").read_text("utf-8")):
+            print(f"{path}: ok")
+        else:
+            failed += 1
+            print(f"{path}: FAILED, found {json.dumps(found, indent=2, ensure_ascii=False)}")
+    raise SystemExit(failed > 0)
+
+
+if __name__ == "__main__":
+    main()

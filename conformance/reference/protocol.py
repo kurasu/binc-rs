@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Checks the recorded messages in vectors/protocol, without binc-rs.
+
+    protocol.py <file.exchange>...
+
+It decodes every message of the server as the protocol describes it, follows each open document from the
+`Appended` messages with the hash after each one, and compares the result with the file that is stored.
+"""
+
+import sys
+
+from binc import CHECKPOINT, SNAPSHOT, HEADER, TRANSACTION, File, Reader
+from blake3 import blake3
+
+
+def boolean(r):
+    value = r.bytes(1)[0]
+    assert value in (0, 1), "not a bool"
+    return bool(value)
+
+
+def varints(r):
+    return [r.varint() for _ in range(r.varint())]
+
+
+def data(r):
+    return r.bytes(r.varint())
+
+
+def later(field):
+    """A field that older versions don't send"""
+    return lambda r: field(r) if r.position < len(r.data) else None
+
+
+def optional(size):
+    def read(r):
+        value = data(r)
+        assert len(value) in (0, size), "wrong size"
+        return value
+
+    return read
+
+
+def entries(r):
+    """Whether each is a directory, its name, and its details (SP15): (size, time) and (kind, id, type)"""
+    names = [(boolean(r), r.string()) for _ in range(r.varint())]
+    details = later(number)(r) or 0
+    files = [(r.varint(), r.varint()) if details & 1 else None for _ in names]
+    kinds = [kind(r) if details & 2 else None for _ in names]
+    return [(*name, file, k) for name, file, k in zip(names, files, kinds)]
+
+
+def kind(r):
+    number = r.varint()
+    return (number, uuid(r), r.string()) if number == 1 else (number,)
+
+
+number, string, uuid, digest = Reader.varint, Reader.string, optional(16), optional(32)
+CLIENT = {
+    1: ("Connect", number, number, string, string, uuid, number),
+    2: ("List", string, later(number)),
+    3: ("Create", string, data),
+    4: ("Open", string, uuid, number, digest),
+    5: ("Submit", number, data, varints, later(number)),
+    6: ("Close", number),
+    7: ("Present", number, string, varints),
+    8: ("Move", string, uuid, string),
+    9: ("Delete", string, uuid),
+}
+SERVER = {
+    65: ("Connected", number, string, number, varints),
+    66: ("Listing", entries),
+    67: ("Done",),
+    68: ("Opened", number, uuid, number, number),
+    69: ("Appended", number, number, digest, data),
+    70: ("Accepted", number, boolean, string),
+    71: ("Error", number, string, later(lambda r: r.bytes(len(r.data) - r.position))),
+    72: ("Person", number, number, boolean, string, varints),
+    73: ("Moved", number, string),
+}
+CLOSING = {1, 2, 3, 4}
+
+
+def decode(types, message):
+    """Returns the name, the request id and the fields"""
+    r = Reader(message)
+    kind, request = r.varint(), r.varint()
+    if kind not in types:
+        return "unknown", request, []
+    name, *fields = types[kind]
+    return name, request, [field(r) for field in fields]
+
+
+def split(operations):
+    """Each operation as the bytes of its whole, and its number"""
+    r = Reader(operations)
+    while r.position < len(operations):
+        start = r.position
+        operation = r.varint(invert=0xFF)
+        content = Reader(data(r))
+        yield operation, operations[start : r.position], content
+
+
+class Copy:
+    """What a client has of a document"""
+
+    def __init__(self, operations):
+        self.operations = []
+        self.piece = HEADER  # what the hash covers (SP12)
+        self.append(b"".join(operations))
+
+    def append(self, operations):
+        for number, operation, _ in split(operations):
+            self.operations.append(operation)
+            if number == CHECKPOINT:
+                self.piece = b""
+            self.piece += operation
+
+    def hash(self):
+        return blake3(self.piece)
+
+
+def transactions(operations):
+    """The operations of each transaction, by its id"""
+    result = {}
+    for number, _, content in split(operations):
+        if number == TRANSACTION:
+            content.varint()
+            current = result.setdefault(data(content), [])
+        elif number == SNAPSHOT:
+            result.setdefault(data(content), []).append(number)
+        elif number != CHECKPOINT:
+            current.append(number)
+    return result
+
+
+def move(files, old, new):
+    """Give a file, or everything below a directory, another path, or remove it if that is empty"""
+    for file in [f for f in files if f == old or f.startswith(old + "/")]:
+        content = files.pop(file)
+        if new:
+            files[new + file[len(old) :]] = content
+
+
+def check(path):
+    before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
+    submitted, appended, ended = {}, {}, set()
+    present, people = {}, {}
+    for line in open(path, encoding="utf-8"):
+        words = line.split("#")[0].split()
+        if not words:
+            continue
+        first, second, *rest = words
+        content = bytes.fromhex("".join(rest))
+        if first in ("file", "stored"):
+            (before if first == "file" else after)[second] = content
+        elif second == ">":
+            assert first not in ended, "a message after the end"
+            try:
+                name, request, fields = decode(CLIENT, content)
+            except Exception:
+                name, request, fields = "malformed", 0, []
+            requests[first, request] = name, fields
+        elif second == "closed":
+            assert last[first][0] == "Error" and last[first][2][0] in CLOSING, "closed without a reason"
+            ended.add(first)
+        else:
+            name, request, fields = last[first] = decode(SERVER, content)
+            asked = requests.get((first, request), ("", []))
+            if name == "Opened":
+                channel, _, start, current = fields
+                file = asked[1][0]
+                known = documents.get(file, before.get(file))
+                stored = [o for _, o, _ in split(File(known).data[8 : File(known).length])]
+                copy = copies[first, channel] = Copy(stored[:start])
+                assert start in (0, asked[1][2]), "an unexpected start"
+                assert start == 0 or copy.hash() == asked[1][3], "a start with another hash"
+                assert current == len(stored), "wrong current revision"
+                copy.file = file
+            elif name == "Appended":
+                channel, revision, expected, operations = fields
+                copy = copies[first, channel]
+                assert copy.file, "a change of a document that is gone"
+                copy.append(operations)
+                assert len(copy.operations) == revision, "wrong revision"
+                assert copy.hash() == expected, "wrong hash"
+                documents[copy.file] = HEADER + b"".join(copy.operations)
+                appended.update(transactions(operations))
+            elif name == "Accepted":
+                assert asked[0] == "Submit"
+                sent = list(transactions(asked[1][1]).items())
+                count, rejected, _ = fields
+                assert rejected == (count < len(sent)), "nothing about some transactions"
+                for i, (identity, operations) in enumerate(sent):
+                    same = appended.get(identity) == operations
+                    assert same == (i < count), "accepted, but not appended, or the other way round"
+            elif name == "Person":
+                channel, person, is_here, *presence = fields
+                key = first, channel, person
+                assert request == 0 and (is_here or key in people), "someone unknown left"
+                if is_here:
+                    people[key] = presence
+                else:
+                    del people[key]
+            elif name == "Moved":
+                channel, new = fields
+                copy = copies[first, channel]
+                # The server tells everybody before it answers, so the first one tells what happened to the file
+                if copy.file in documents or copy.file in before:
+                    documents.setdefault(copy.file, before.pop(copy.file, None))
+                    move(documents, copy.file, new)
+                copy.file = new
+            elif name == "Listing":
+                assert asked[0] == "List"
+            elif name == "Done":
+                assert asked[0] in ("Create", "Close", "Present", "Move", "Delete")
+                if asked[0] == "Move":
+                    # If nobody has the file open
+                    move(before, asked[1][0], asked[1][2])
+                    move(documents, asked[1][0], asked[1][2])
+                if asked[0] == "Delete" and asked[1][0].startswith(".trash"):
+                    move(before, asked[1][0], "")
+                    move(documents, asked[1][0], "")
+                if asked[0] == "Present":
+                    present[first, asked[1][0]] = asked[1][1:]
+                if asked[0] == "Create":
+                    documents[asked[1][0]] = HEADER + asked[1][1]
+    for first, channel, _ in people:
+        assert (first, channel) in present, "heard about others without telling anything"
+    for file, content in after.items():
+        assert content == documents.get(file, before.get(file)), "not what the clients have"
+        if file in documents:
+            assert File(content).problem == "none", "the stored file has a problem"
+    assert set(before) | set(documents) == set(after), "other files are stored"
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    for path in sys.argv[1:]:
+        try:
+            check(path)
+        except Exception as e:
+            raise SystemExit(f"{path}: {type(e).__name__}: {e}")
+    print(f"{len(sys.argv) - 1} passed")
+
+
+if __name__ == "__main__":
+    main()

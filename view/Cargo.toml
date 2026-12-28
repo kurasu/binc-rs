@@ -1,0 +1,11 @@
+[package]
+name = "binc-view"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+binc = { path = "../binc" }
+binc-repo = { path = "../repo" }
+uuid = "1.18.1"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+xml = "0.8.20"

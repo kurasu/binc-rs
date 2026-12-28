@@ -1,0 +1,6 @@
+# The id of an attribute can't be an alias in a file (SP5, SP21), even if nothing would happen
+
+62 69 6e 63 00 00 00 01  # file header
+bc 03 00 01 01  # attribute 1 of the root: 1
+58 09 00 fe 80 00 00 00 02 6b 67  # the invalid one: attribute 2^31
+bc 03 00 01 02  # attribute 1 of the root: 2

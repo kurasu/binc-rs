@@ -1,0 +1,7 @@
+# The example in SP1
+
+62 69 6e 63 00 00 00 01  # file header
+5f 25 02 10 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ff 00 00 01 9b 76 da a8 00 03 61 6e  # transaction of 2 operations
+6e 05 66 69 72 73 74
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+f9 03 01 01 41  # name node 1 "A"

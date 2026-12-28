@@ -1,0 +1,15 @@
+[package]
+name = "fake-provider"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An OpenID Connect provider for tests, which lets everyone in without a password"
+
+[dependencies]
+base64 = "0.22"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+p256 = { version = "0.13", features = ["pkcs8"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+uuid = { version = "1.18.1", features = ["v4"] }

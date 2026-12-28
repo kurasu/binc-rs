@@ -1,0 +1,13 @@
+# A node takes its children with it
+
+62 69 6e 63 00 00 00 01  # file header
+fe 04 01 00 00 00  # add node 1 to node 0 at index 0
+fe 04 02 00 00 01  # add node 2 to node 0 at index 1
+fe 04 03 00 00 02  # add node 3 to node 0 at index 2
+fe 04 04 00 00 03  # add node 4 to node 0 at index 3
+fe 04 05 00 01 00  # add node 5 to node 1 at index 0
+fe 04 06 00 05 00  # add node 6 to node 5 at index 0
+fc 03 05 02 00  # move node 5 to node 2 at index 0
+fc 03 03 05 01  # move node 3 to node 5 at index 1
+fc 03 02 00 02  # move node 2 to node 0 at index 2
+fc 03 06 00 00  # move node 6 to node 0 at index 0

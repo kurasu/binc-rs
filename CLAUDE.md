@@ -72,7 +72,7 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
 - `summary.rs` — `Summary`: the type and id of a document, read without the rest of the file, for lists (SP15). `Summaries` remembers them.
 - `dump.rs` — the text dumps defined in `conformance/README.md`.
-- `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid.
+- `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid. `rescue` also leaves out everything from the first damage on, for `binc repair`. Opening a file never does that.
 - `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
   and tags. Maps, not vectors, because ids come from the file.
 - `comments.rs` — `Comment` and `CommentId` (SP14), in one list next to the nodes, from which nothing is ever taken out: a comment is marked as

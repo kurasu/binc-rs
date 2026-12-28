@@ -12,7 +12,7 @@ use binc::moved::Moved;
 use binc::node_id::NodeId;
 use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
-use binc::repair::repair;
+use binc::repair::{repair, rescue};
 use binc::source::{Reference, Source};
 use binc::summary::Summary;
 use binc::text::{Field, Formats, Inherit, Text, TextId};
@@ -1044,6 +1044,10 @@ proptest! {
             let bytes = save(&repaired.document);
             prop_assert!(Document::read(&mut bytes.as_slice()).is_ok());
         }
+        if let Ok(rescued) = rescue(&mut file.as_slice()) {
+            let bytes = save(&rescued.document);
+            prop_assert!(Document::read(&mut bytes.as_slice()).is_ok());
+        }
     }
 
     /// Damaged input may be rejected, but must never panic.
@@ -1053,6 +1057,7 @@ proptest! {
         file.extend(bytes);
         let _ = Document::load(&mut file.as_slice());
         let _ = repair(&mut file.as_slice());
+        let _ = rescue(&mut file.as_slice());
         prop_assert!(Summary::read(std::io::Cursor::new(file)).unwrap().is_some());
     }
 }

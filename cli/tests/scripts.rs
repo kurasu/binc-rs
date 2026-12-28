@@ -353,6 +353,7 @@ fn a_script_with_a_file() {
     // A damaged file is shown as far as possible, and not changed
     let path = s.folder.join("a.binc");
     let mut bytes = std::fs::read(&path).unwrap();
+    // It can start anywhere, because the name of the user is in the file
     let middle = bytes.len() / 2;
     bytes[middle..].fill(0xFF);
     std::fs::write(&path, &bytes).unwrap();
@@ -367,7 +368,12 @@ fn a_script_with_a_file() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     // The rest can be saved to another file
-    s.run(&["repair", "a.binc", "repaired.binc"]).text();
+    let ran = s.run(&["repair", "a.binc", "repaired.binc"]);
+    let text = ran.text();
+    assert!(
+        text.contains("Left out everything") || text.contains("incomplete change"),
+        "{text}"
+    );
     s.run(&["add", "repaired.binc", "--name=New"]).text();
     std::fs::write(&path, "text").unwrap();
     assert_eq!(

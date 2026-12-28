@@ -3,7 +3,7 @@ use binc::error::{Error, InvalidOperation, Problem};
 use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
-use binc::repair::repair;
+use binc::repair::{repair, rescue};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 const HEADER: &[u8] = b"binc\0\0\0\x01";
@@ -311,6 +311,44 @@ fn a_checkpoint_detects_damage() {
     };
     assert_eq!(load(&bytes).1, Some(problem));
     assert!(repair(&mut bytes.as_slice()).is_err());
+    assert!(rescue(&mut bytes.as_slice()).is_err());
+}
+
+/// Wherever the damage starts, what is before it can be saved, and `repair` never leaves it out unnoticed
+#[test]
+fn what_is_before_damage_is_rescued() {
+    let (mut doc, ids) = document_with_root_children(3);
+    doc.transact(|tx| {
+        tx.set_name(ids[0], "first")?;
+        tx.set_name(ids[1], "second")
+    })
+    .unwrap();
+    let file = save(&doc);
+    for start in 8..file.len() {
+        // The second is what an operation can't have, although it can be read
+        for damage in [0xFF, 0x00] {
+            let mut bytes = file.clone();
+            bytes[start..].fill(damage);
+            let rescued = rescue(&mut bytes.as_slice()).unwrap();
+            let loaded = Document::load(&mut bytes.as_slice()).unwrap();
+            let saved = save(&rescued.document);
+            assert_eq!(saved, save(&loaded.document));
+            assert!(Document::read(&mut saved.as_slice()).is_ok());
+            assert_eq!(rescued.changes.is_empty(), loaded.problem.is_none());
+            if matches!(loaded.problem, Some(Problem::Invalid { .. })) {
+                assert!(repair(&mut bytes.as_slice()).is_err());
+            }
+        }
+    }
+    // The fixes for files from earlier versions are made as well
+    let mut old = RUST_BEFORE_SP6.to_vec();
+    let end = old.len();
+    old[end - 3..].fill(0xFF);
+    let rescued = rescue(&mut old.as_slice()).unwrap();
+    assert!(
+        rescued.changes[0].starts_with("Left out") || rescued.changes[0].starts_with("Removed")
+    );
+    assert!(rescued.changes.len() > 1, "{:?}", rescued.changes);
 }
 
 #[test]

@@ -381,7 +381,8 @@ enum Commands {
     /// Check a file for problems
     Check { path: String },
 
-    /// Rewrite a file from an earlier version that is no longer valid. The original is not changed.
+    /// Rewrite a file from an earlier version that is no longer valid, or what is before the damage in a damaged one.
+    /// The original is not changed.
     Repair { path: String, output: String },
 
     /// Remove the old history of a file. It gets smaller, and what was removed from the document is really gone. The

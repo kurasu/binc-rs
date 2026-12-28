@@ -360,7 +360,7 @@ Known limits:
 - If the connection breaks after an edit was sent, the program connects again, for up to 15 seconds, and finds out whether the server has it. So an edit is never made twice. If that
   fails, the exit code is 8.
 - Commands wait up to 3 seconds for a file that is open in another program, so several of them can run at the same time.
-- A file with a damaged end is not edited, since saving would remove what is after the damage. `repair` writes the rest to another file.
+- A file with a damaged end is not edited, since saving would remove what is after the damage. `repair` writes what is before the damage to another file, and says what it has left out. It refuses if a checkpoint doesn't match, because then nobody knows where the damage is.
 - `edit` and `import` never read other files, whatever the JSON says. Only arguments such as `photo:image=a.jpg` do. The one exception is a reference such as `People#/Walter Sobchak` in `edit`, for which the source is read. It has to be
   in the document already, not only in the same JSON.
 - A source that is elsewhere needs a yes. Adding it with `binc source` is one, and otherwise `binc source plan.binc --allow People`. The full-screen program has the same answers, which are in `binc/documents/sources`.

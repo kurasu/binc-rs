@@ -9,7 +9,7 @@ use crate::values::now;
 use binc::document::Document;
 use binc::error::Problem;
 use binc::node_id::NodeId;
-use binc::repair::repair;
+use binc::repair::{repair, rescue};
 use binc_repo::{DocHandle, DocumentUrl, Keep};
 use serde_json::json;
 use std::fs::{File, OpenOptions};
@@ -139,7 +139,7 @@ impl Context {
     pub fn repair(&self, path: &str, output: &str) -> Result<()> {
         let at = |path: &str, e| Failure::from(e).at(path);
         let mut file = File::open(path).map_err(|e| at(path, e))?;
-        let repaired = repair(&mut file).map_err(|e| Failure::from(e).at(path))?;
+        let repaired = rescue(&mut file).map_err(|e| Failure::from(e).at(path))?;
         // Never overwrites a file
         let file = OpenOptions::new().write(true).create_new(true).open(output);
         repaired
@@ -201,6 +201,13 @@ impl Context {
             }
             if is_repairable {
                 self.out.line("The repair command can fix this file")?;
+            } else if matches!(
+                loaded.problem,
+                Some(Problem::Invalid { .. } | Problem::Torn)
+            ) {
+                let text =
+                    "The repair command can write what is before the problem to another file";
+                self.out.line(text)?;
             }
         }
         match problem {

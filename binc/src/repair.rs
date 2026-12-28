@@ -1,7 +1,7 @@
 //! Earlier versions of binc-rs wrote files that are invalid under the rules in SP6. This rewrites them.
 
 use crate::document::Document;
-use crate::error::{Error, Problem};
+use crate::error::{Error, InvalidOperation, Problem};
 use crate::journal::Journal;
 use crate::name_dictionary::NameDictionary;
 use crate::node_store::NodeStore;
@@ -24,13 +24,31 @@ pub struct Repaired {
 ///
 /// Fails if the file has any other problem, except for an incomplete last change.
 pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
+    repair_with(r, false)
+}
+
+/// Like `repair`, but if there is damage, leave out everything from the change with it on. That can be most of the
+/// file, so write the result to another one. `changes` says what is missing.
+///
+/// Still fails if a checkpoint doesn't match, because then nobody knows where the damage is.
+pub fn rescue<T: Read>(r: &mut T) -> Result<Repaired, Error> {
+    repair_with(r, true)
+}
+
+fn repair_with<T: Read>(r: &mut T, is_rescue: bool) -> Result<Repaired, Error> {
     let (mut journal, problem) = Journal::load(r)?;
-    let mut changes = vec![];
-    match problem {
-        None => {}
-        Some(Problem::Torn) => changes.push("Removed an incomplete change at the end".to_string()),
+    // Each with its revision
+    let mut changes: Vec<(usize, String)> = vec![];
+    let left_out = |problem: &Problem, journal: &Journal| {
+        let start = journal.len() + 1;
+        format!("Left out everything from operation {start} on, because {problem}")
+    };
+    let mut missing = match problem {
+        None => None,
+        Some(Problem::Torn) => Some("Removed an incomplete change at the end".to_string()),
+        Some(problem) if is_rescue => Some(left_out(&problem, &journal)),
         Some(problem) => return Err(problem.into()),
-    }
+    };
     // Don't hide damage by writing new checkpoints
     if let Some(revision) = journal.find_wrong_checkpoint(0) {
         return Err(Problem::Checkpoint { revision }.into());
@@ -94,22 +112,36 @@ pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
         }
 
         let revision = index + 1;
-        fixed
-            .apply(&mut nodes)
-            .map_err(|reason| Problem::Invalid { revision, reason })?;
+        if let Err(reason) = fixed.apply(&mut nodes) {
+            let problem = Problem::Invalid {
+                revision,
+                reason: reason.clone(),
+            };
+            // An array that is too large for this program is not damage
+            if !is_rescue || reason == InvalidOperation::TooLarge {
+                return Err(problem.into());
+            }
+            journal.truncate(journal.previous_boundary(revision));
+            changes.retain(|(revision, _)| *revision <= journal.len());
+            missing = Some(left_out(&problem, &journal));
+            break;
+        }
         let is_checkpoint = matches!(fixed, Operation::Checkpoint { .. });
         if change.is_some() || (is_checkpoint && is_changed) {
             journal.replace(index, fixed);
         }
         if let Some(change) = change {
-            changes.push(format!("Operation {revision}: {change}"));
+            changes.push((revision, format!("Operation {revision}: {change}")));
             is_changed = true;
         }
     }
 
     Ok(Repaired {
         document: Document::new(journal)?,
-        changes,
+        changes: missing
+            .into_iter()
+            .chain(changes.into_iter().map(|(_, change)| change))
+            .collect(),
     })
 }
 

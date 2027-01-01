@@ -840,39 +840,46 @@ impl Explorer {
         let store = self.store(cx);
         let mut result = vec![];
         let theme = cx.global::<Theme>().clone();
-        let line = |text: SharedString, buttons: Vec<AnyElement>, cx: &App| {
-            let copied = text.to_string();
-            let copy = icon_button(
-                SharedString::from(format!("copy {text}")),
-                Icon::Copy,
-                "Copy the text",
-                cx,
-            )
-            .mark(|| "copy message".to_string())
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            });
-            div()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.panel)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme.warning)
-                        .child(text),
+        let line_with =
+            |text: SharedString, detail: Option<String>, buttons: Vec<AnyElement>, cx: &App| {
+                let copied = match &detail {
+                    Some(detail) => format!("{text} ({detail})"),
+                    None => text.to_string(),
+                };
+                let copy = icon_button(
+                    SharedString::from(format!("copy {text}")),
+                    Icon::Copy,
+                    "Copy the text",
+                    cx,
                 )
-                .child(copy)
-                .children(buttons)
-                .into_any_element()
-        };
+                .mark(|| "copy message".to_string())
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                });
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel)
+                    .child(
+                        div()
+                            .id(text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.warning)
+                            .when_some(detail, |line, detail| line.tooltip(tooltip(detail)))
+                            .child(text),
+                    )
+                    .child(copy)
+                    .children(buttons)
+                    .into_any_element()
+            };
+        let line = |text, buttons, cx: &App| line_with(text, None, buttons, cx);
         let button = |name: &'static str,
                       act: fn(&mut Self, &mut Window, &mut Context<Self>),
                       cx: &mut Context<Self>| {
@@ -973,7 +980,7 @@ impl Explorer {
                 }
                 _ => vec![],
             };
-            result.push(line(status.text.into(), buttons, cx));
+            result.push(line_with(status.text.into(), status.detail, buttons, cx));
         }
         if is_in_trash {
             let text = "Somebody has deleted this document. It is in the trash of the server.";

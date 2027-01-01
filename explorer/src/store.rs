@@ -1,6 +1,7 @@
 //! The document of a window, and what is shown of it. Nothing here draws.
 
 use crate::places::Place;
+use crate::reasons::{in_words, of_error};
 use crate::services::{Services, now};
 use binc::document::Document;
 use binc::node_id::NodeId;
@@ -163,6 +164,8 @@ impl EventEmitter<StoreEvent> for Store {}
 /// The state of a document on a server
 pub struct Status {
     pub text: String,
+    /// What the system says, for those who can use it
+    pub detail: Option<String>,
     pub server: ServerStatus,
 }
 
@@ -362,7 +365,10 @@ impl Store {
                         store.follow(Some(place), cx);
                         store.go_to_wanted(node, cx);
                     }
-                    Err(e) => store.failed = Some((place, e.to_string())),
+                    Err(e) => {
+                        let reason = of_error(&place.to_string(), &e);
+                        store.failed = Some((place, reason));
+                    }
                 }
                 cx.notify();
             });
@@ -483,7 +489,10 @@ impl Store {
                         store.waiting_upload = Some(url.clone());
                         store.log_in(url, *info, cx);
                     }
-                    Err(e) => store.tell(format!("The document can't be uploaded: {e}"), cx),
+                    Err(e) => {
+                        let reason = of_error(&place.to_string(), &e);
+                        store.tell(format!("The document can't be uploaded: {reason}"), cx);
+                    }
                 }
                 cx.notify();
             });
@@ -965,7 +974,7 @@ impl Store {
         let text = match &status {
             ServerStatus::Opening => format!("Opening…{unsent}"),
             ServerStatus::Live => String::new(),
-            ServerStatus::Offline(reason) => format!("Offline: {reason}.{unsent}"),
+            ServerStatus::Offline(reason) => in_words(url, reason) + &unsent,
             ServerStatus::Failed(_) if self.is_gone() => {
                 "Somebody has removed this document from the server for good. What you see is your copy, with everything \
                  that you did."
@@ -974,8 +983,13 @@ impl Store {
             ServerStatus::Failed(reason) => format!("The document can't be opened: {reason}"),
             ServerStatus::LoginNeeded(info) => login_question(url, info) + &unsent,
         };
+        let detail = match &status {
+            ServerStatus::Offline(reason) => Some(reason.clone()),
+            _ => None,
+        };
         Some(Status {
             text,
+            detail,
             server: status,
         })
     }
@@ -1133,7 +1147,7 @@ impl Store {
             Some(Err(Error::SourceElsewhere { was_refused, .. })) => {
                 (None, SourceState::Elsewhere { was_refused })
             }
-            Some(Err(e)) => (None, SourceState::Failed(e.to_string())),
+            Some(Err(e)) => (None, SourceState::Failed(of_error(&place, &e))),
             None => (None, SourceState::Opening),
         };
         let mut source = LinkedSource {
@@ -1199,9 +1213,10 @@ impl LinkedSource {
             Ok(view) if is_blank(&view) => match handle.location() {
                 Location::Server { status, .. } => match status {
                     ServerStatus::Opening | ServerStatus::Live => SourceState::Opening,
-                    ServerStatus::Offline(reason) | ServerStatus::Failed(reason) => {
-                        SourceState::Failed(reason)
+                    ServerStatus::Offline(reason) => {
+                        SourceState::Failed(in_words(&self.place, &reason))
                     }
+                    ServerStatus::Failed(reason) => SourceState::Failed(reason),
                     ServerStatus::LoginNeeded(info) => SourceState::LoginNeeded(info),
                 },
                 _ => SourceState::Opening,
@@ -1210,7 +1225,11 @@ impl LinkedSource {
             Err(Error::LoginNeeded(info)) => SourceState::LoginNeeded(info),
             Err(Error::NotReceived) => match handle.location() {
                 Location::Server {
-                    status: ServerStatus::Offline(reason) | ServerStatus::Failed(reason),
+                    status: ServerStatus::Offline(reason),
+                    ..
+                } => SourceState::Failed(in_words(&self.place, &reason)),
+                Location::Server {
+                    status: ServerStatus::Failed(reason),
                     ..
                 } => SourceState::Failed(reason),
                 Location::Server {
@@ -1219,7 +1238,7 @@ impl LinkedSource {
                 } => SourceState::LoginNeeded(info),
                 _ => SourceState::Opening,
             },
-            Err(e) => SourceState::Failed(e.to_string()),
+            Err(e) => SourceState::Failed(of_error(&self.place, &e)),
         };
     }
 }

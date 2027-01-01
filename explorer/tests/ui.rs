@@ -1492,11 +1492,19 @@ fn servers() {
     test.wait("the end of the connection", |store| {
         store
             .status()
-            .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::Offline(_)))
+            .is_some_and(|s| s.text.starts_with("No program answers at 127.0.0.1."))
     });
     test.click("node 8");
     test.fill("field name", "Hire two bands");
     test.picture("offline");
+    test.click("copy message");
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.unwrap().contains("Connection refused"));
+    other.keys("cmd-k");
+    other.fill("input Address", &url);
+    other.click("accept");
+    other.wait_for("problem");
+    other.picture("no server");
     assert!(!test.read(Store::would_lose_changes));
     let server = binc_server::start(config).unwrap();
     test.click("notice Try again");

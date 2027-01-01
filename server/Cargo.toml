@@ -2,6 +2,9 @@
 name = "binc-server"
 version = "0.1.0"
 edition = "2024"
+description = "Let any number of clients edit the binc documents in a directory at the same time"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [dependencies]
 binc = { path = "../binc" }

@@ -2,6 +2,9 @@
 name = "binc-view"
 version = "0.1.0"
 edition = "2024"
+description = "What programs that show binc documents have in common"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [dependencies]
 binc = { path = "../binc" }

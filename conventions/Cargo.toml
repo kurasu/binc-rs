@@ -2,6 +2,9 @@
 name = "binc-conventions"
 version = "0.1.0"
 edition = "2024"
+description = "What applications share about tasks, events, people and bookmarks in binc documents"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [dependencies]
 binc = { path = "../binc" }

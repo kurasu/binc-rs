@@ -2,6 +2,9 @@
 name = "binc-protocol"
 version = "0.1.0"
 edition = "2024"
+description = "The live sync protocol for binc documents: messages, client and server"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [features]
 # Real connections: for the server and clients with tokio, or for clients in a browser. Everything else works

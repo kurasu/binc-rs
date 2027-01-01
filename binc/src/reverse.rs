@@ -54,13 +54,16 @@ pub(crate) enum Step {
         remove: usize,
         insert: Text,
     },
-    /// Move characters back to where they came from, with what others have typed there since
+    /// Move characters back to where they came from, with what others have typed there since. It is left out if they would go past
+    /// the text of a paragraph that wasn't in between then.
     MoveText {
         from: TextId,
         start: usize,
         length: usize,
         to: TextId,
         at: usize,
+        /// Whether there was text in between already, see `has_text_between`
+        had_text_between: bool,
     },
     /// Text should have been moved back, but that isn't possible any more. So the node where it is keeps it, and is not
     /// removed: others may have typed something there that isn't known here yet. The other node isn't added again without it.
@@ -140,6 +143,7 @@ impl Movable for Step {
                 length,
                 to,
                 at,
+                ..
             } => Shift::Move {
                 from: *from,
                 start: *start,
@@ -198,7 +202,9 @@ impl Movable for Step {
                     });
                 parts.collect()
             }
-            Step::MoveText { .. } => {
+            Step::MoveText {
+                had_text_between, ..
+            } => {
                 let parts = parts.into_iter().filter_map(|(shift, _)| match shift {
                     Shift::Move {
                         from,
@@ -212,6 +218,7 @@ impl Movable for Step {
                         length,
                         to,
                         at,
+                        had_text_between,
                     }),
                     _ => None,
                 });
@@ -776,6 +783,7 @@ pub(crate) fn reverse(
                 length: *length,
                 to: *from,
                 at: *start,
+                had_text_between: has_text_between(after, *to, *from),
             };
             let created = match to.field {
                 Field::Attribute(attribute) if !was_there => Some(attribute),
@@ -1010,6 +1018,26 @@ impl Before {
             _ => Before::Nothing,
         })
     }
+}
+
+/// Whether the second text is in a later paragraph than the first one, and there is text in one between them. Names don't
+/// follow each other like that.
+pub(crate) fn has_text_between(nodes: &NodeStore, first: TextId, second: TextId) -> bool {
+    let (from, to) = (nodes.resolve(first.node), nodes.resolve(second.node));
+    let parent = |id: NodeId| nodes.get(id).and_then(|node| node.parent);
+    if first.field == Field::Name || parent(from) != parent(to) {
+        return false;
+    }
+    let siblings = parent(from).and_then(|id| nodes.get(id));
+    let siblings = siblings.iter().flat_map(|node| &node.children);
+    let mut later = siblings.skip_while(|id| **id != from).skip(1);
+    let has_text = |node: NodeId| TextId { node, ..first }.len_in(nodes) > Some(0);
+    let mut found = false;
+    later.any(|id| {
+        let is_end = *id == to;
+        found |= !is_end && has_text(*id);
+        is_end
+    }) && found
 }
 
 /// Whether what an operation has set is still the same

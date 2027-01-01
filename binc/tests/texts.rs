@@ -1098,3 +1098,49 @@ fn undo_of_a_split_of_a_new_paragraph() {
     a.undo();
     assert_eq!(paragraphs(a.nodes()), ["", "abcd"]);
 }
+
+/// Somebody has named a new paragraph, so it stays without text when the split is undone. Then the text that it had is split
+/// again at another place. What is left of it in the first paragraph can't go past the rest with redo.
+#[test]
+fn redo_of_a_split_after_another_one() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+    split(&mut a, 0, 2);
+    exchange(&mut server, &mut a, &mut b);
+    let second = paragraph(&b, 1);
+    b.transact(|tx| tx.set_name(second, "name")).unwrap();
+    exchange(&mut server, &mut b, &mut a);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd"]);
+    // Nothing is in between, so this is possible
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cd"]);
+    a.undo();
+    exchange(&mut server, &mut a, &mut b);
+
+    split(&mut b, 0, 3);
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abc", "d"]);
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abc", "d", ""]);
+    b.undo();
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", ""]);
+}
+
+/// Text that was moved past others comes back to where it was
+#[test]
+fn undo_of_moving_text_past_other_paragraphs() {
+    let (_, mut a, _) = with_paragraphs(&["ab", "cd", "ef"]);
+    let (first, last) = (paragraph(&a, 0), paragraph(&a, 2));
+    a.transact(|tx| tx.move_text(last, "text", 0, 2, first, 2))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(paragraphs(a.nodes()), ["abef", "cd", ""]);
+        a.undo();
+        assert_eq!(paragraphs(a.nodes()), ["ab", "cd", "ef"]);
+        a.redo();
+    }
+    a.transact(|tx| tx.move_text(first, "text", 0, 2, last, 0))
+        .unwrap();
+    a.undo();
+    a.redo();
+    assert_eq!(paragraphs(a.nodes()), ["ef", "cd", "ab"]);
+}

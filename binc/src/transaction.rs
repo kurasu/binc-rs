@@ -10,8 +10,8 @@ use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
 use crate::reverse::{
-    ArrayStep, Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
-    is_still_set, reverse,
+    ArrayStep, Before, Position, Step, changed_node, comments_on, has_same_content,
+    has_text_between, is_same_value, is_still_set, reverse,
 };
 use crate::source::Source;
 use crate::text::{Formats, Inherit, Selection, Text, TextId};
@@ -317,13 +317,20 @@ impl<'a> Transaction<'a> {
                 length,
                 to,
                 at,
-            } => self.apply(Operation::MoveText {
-                from,
-                start,
-                length,
-                to,
-                at,
-            }),
+                had_text_between,
+            } => {
+                // Others have put a paragraph there since, maybe with text that was behind this one. The order would change.
+                if !had_text_between && has_text_between(self.nodes, from, to) {
+                    return Ok(());
+                }
+                self.apply(Operation::MoveText {
+                    from,
+                    start,
+                    length,
+                    to,
+                    at,
+                })
+            }
             Step::SpliceText {
                 text,
                 start,

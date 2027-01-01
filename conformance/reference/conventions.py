@@ -8,7 +8,9 @@ It uses the reader in binc.py, and was written from the text, not from the progr
 """
 
 import json
+import math
 import re
+import struct
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -16,12 +18,16 @@ from itertools import islice, takewhile
 from pathlib import Path
 from urllib.parse import unquote as decode
 
-from binc import File
+from binc import ELEMENTS, FLOATS, INTEGERS, File
 from repeating import Rule, UnknownRule, moment, zone_named
 
 MOMENT, CLOCK, DAY, YEARLY, LENGTH, DAYS = 1, 2, 3, 4, 5, 6  # SP16
 EPOCH = datetime(1970, 1, 1)
 VIEWER = "Europe/Berlin"  # The time zone of whoever is reminded
+INTEGER_TYPES = {name for name, _, _ in INTEGERS.values()}
+FLOAT_TYPES = {name for name, _ in FLOATS.values()}
+# The units that are times and always as long: seconds with a prefix, and others (UCUM)
+TIME_UNIT = r"(Y|Z|E|P|T|G|M|k|h|da|d|c|m|u|n|p|f|a|z|y)?s|min|h|d|wk"
 FORMATS = {1: "PNG", 2: "JPEG", 3: "GIF", 4: "WebP"}  # SP10
 
 
@@ -73,6 +79,16 @@ def is_position(text):
     return all(value == "wgs84" for name, _, value in others if name == "crs")
 
 
+def elements(array):
+    """Some elements of an array as numbers, and NaN as None"""
+    kind, size = ELEMENTS[array.element]
+    parts = (array.elements[i : i + size] for i in range(0, len(array.elements), size))
+    if kind in ("f16", "f32", "f64"):
+        numbers = (struct.unpack({2: ">e", 4: ">f", 8: ">d"}[size], part)[0] for part in parts)
+        return (None if math.isnan(n) else n for n in numbers)
+    return (int.from_bytes(part, "big", signed=kind.startswith("i")) for part in parts)
+
+
 class Conventions:
     def __init__(self, path):
         self.path = path
@@ -101,6 +117,18 @@ class Conventions:
     def time(self, node, name, *kinds):
         value = self.raw_time(node, name, *kinds)
         return value and time_text(*value)
+
+    def number(self, node, name):
+        """A number and its unit (SP21)"""
+        kind, value = node.attributes.get(self.names.get(name), (None, None))
+        if kind in INTEGER_TYPES:
+            return int(value), self.unit(node, name)
+        if kind in FLOAT_TYPES:
+            return struct.unpack(">f" if kind == "f32" else ">d", bytes.fromhex(value))[0], self.unit(node, name)
+        return None
+
+    def unit(self, node, name):
+        return node.units.get(self.names.get(name)) or None
 
     def reference(self, node, name):
         value = self.value(node, name, "reference")
@@ -300,6 +328,56 @@ class Conventions:
                 else:
                     yield (in_utc or moment(time, tz)) + timedelta(milliseconds=number)
 
+    def array(self, node_id, node):
+        values, missing = self.value(node, "values", "array"), self.number(node, "missing")
+        axes = []
+        if values:
+            first = [None if missing and n == missing[0] else n for n in islice(elements(values), 10)]
+            shown = {"type": ELEMENTS[values.element][0], "size": values.sizes, "first": first}
+            unit = self.unit(node, "values")
+            shown.update({"unit": unit} if unit else {})
+            # Those of the array itself, and then those of the arrays around it
+            nodes = {}
+            around = node
+            while self.type(around) == "binc.array":
+                for axis in self.children(around, "binc.array.axis"):
+                    dimension = self.number(axis, "dimension")
+                    if dimension:
+                        nodes.setdefault(dimension[0], axis)
+                around = self.document.nodes[around.parent]
+            axes = [self.axis(nodes.get(i), size) for i, size in enumerate(values.sizes)]
+        return clean(**self.common(node_id, node), values=shown if values else None, axes=axes)
+
+    def axis(self, node, size):
+        """The first positions of a dimension, and what they mean"""
+        plain = {"positions": list(range(min(size, 10)))}
+        if node is None:
+            return plain
+        plain["name"] = node.name
+        labels = [label.name for label in self.children(node, "binc.array.label")]
+        values, unit = self.value(node, "values", "array"), None
+        has = lambda name: self.names.get(name) in node.attributes
+        if has("values"):
+            if not values or values.sizes != [size]:
+                return plain
+            distances, unit = list(islice(elements(values), 10)), self.unit(node, "values")
+        else:
+            step = self.number(node, "step") if has("step") else (1, None)
+            if step is None or step[0] == 0 or not math.isfinite(step[0]):
+                return plain
+            distances, unit = [i * step[0] for i in range(min(size, 10))], step[1]
+        if labels and len(labels) != size:
+            return plain
+        start, begin = self.number(node, "start"), self.time(node, "start", MOMENT)
+        if begin:
+            if not re.fullmatch(TIME_UNIT, unit or ""):
+                return plain
+        elif has("start"):
+            if start is None or start[1] != unit:
+                return plain
+            distances = [None if d is None else d + start[0] for d in distances]
+        return clean(name=node.name, start=begin, unit=unit, labels=labels[:10], positions=distances)
+
     def person(self, node_id, node):
         organization, member_of = self.next_to_text(node, "organization", "member-of")
         return clean(
@@ -469,12 +547,16 @@ class Conventions:
             "binc.recipe": (result, "recipes"),
             "binc.file": (result, "files"),
             "binc.reminder": (result, "reminders"),
+            "binc.array": (result, "arrays"),
         }
         waiting = [(0, top)]
         while waiting:
             node_id, above = waiting.pop()
             node = self.document.nodes[node_id]
             kind = self.type(node)
+            if kind != "binc.array" and node_id != 0:
+                # Only those directly in another one are its parts
+                above = {**above, "binc.array": (result, "arrays")}
             if kind in above:
                 around, field = above[kind]
                 if kind == "binc.recipe.part":
@@ -486,7 +568,7 @@ class Conventions:
                 around.setdefault(field, []).append(found)
                 if kind == "binc.task":
                     above = {**above, kind: (found, "tasks")}
-                elif kind in ("binc.organization", "binc.place"):
+                elif kind in ("binc.organization", "binc.place", "binc.array"):
                     above = {**above, kind: (found, "parts")}
                 elif kind in ("binc.recipe", "binc.recipe.part"):
                     parts = {"ingredient": "ingredients", "step": "steps", "recipe.part": "parts"}

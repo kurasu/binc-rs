@@ -130,6 +130,7 @@ Each has its own page, with [example files](conventions/examples):
 - [`binc.place`](conventions/place.md), such as where an event is. Since 2027-01-01.
 - [`binc.file`](conventions/file.md), a small file that is kept with something. Since 2027-01-01.
 - [`binc.reminder`](conventions/reminder.md), when to be told about an event or a task. Since 2027-01-01.
+- [`binc.array`](conventions/array.md), numbers with their units and axes. **Needs v1.2 of the format,** unlike all others. Since 2027-01-01.
 - [`binc.recipe`](conventions/recipe.md), with `binc.ingredient`, `binc.step` and `binc.recipe.part`. Since 2027-01-01.
 
 ### Not now
@@ -149,7 +150,7 @@ Rights are for whole documents. So what not everybody may see has to be in anoth
 
 As text, with **example files** next to it: a document, and what a program should find in it. There is no language for schemas, as decided in SP7.
 
-There is one page for each convention, with its own list of changes. They don't belong to binc v1.1, so that neither has to wait for the other.
+There is one page for each convention, with its own list of changes. They don't belong to binc v1.1, so that neither has to wait for the other. Only [arrays](conventions/array.md) need v1.2.
 
 ### Example files
 
@@ -168,13 +169,14 @@ They are in [`conventions/examples`](conventions/examples). For each `.binc` fil
 - Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in. Organizations and places have those in them in `parts`, and a recipe has `ingredients`, `steps` and `parts`.
 - If a text and a reference are [next to each other](conventions/about.md#a-reference-next-to-a-text), the reference is only there if it counts.
 - Files and reminders have what they belong to in [`about`](conventions/about.md), also if they are directly in it. `times` of a reminder are the moments for the first ten times of an event, for the clock of `Europe/Berlin`.
-- `organizations`, `places`, `recipes`, `files` and `reminders` are missing if there are none, since they are newer than the first files.
+- What the fields of arrays mean is [on their page](conventions/array.md#examples).
+- `organizations`, `places`, `recipes`, `files`, `reminders` and `arrays` are missing if there are none, since they are newer than the first files.
 - All bookmarks are in `bookmarks`, wherever they are. A task, an event or a person has the ids of those directly in it in `links`.
 - `folders` has those of type `binc.folder`, without what is in them.
 
 A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
 
-`conformance/reference/conventions.py` finds the same, in about 520 lines of Python, and `repeating.py` next to it has the rules for repeating:
+`conformance/reference/conventions.py` finds the same, in about 600 lines of Python, and `repeating.py` next to it has the rules for repeating:
 
 ```bash
 python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc

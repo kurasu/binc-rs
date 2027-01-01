@@ -2,6 +2,7 @@
 //! next to them.
 
 use crate::{Result, parse_hex};
+use binc::array::Array;
 use binc::attributes::{AttributeValue, Image};
 use binc::document::Document;
 use binc::error::Error;
@@ -28,6 +29,9 @@ const INGREDIENT: &str = "binc.ingredient";
 const STEP: &str = "binc.step";
 const FILE: &str = "binc.file";
 const REMINDER: &str = "binc.reminder";
+const ARRAY: &str = "binc.array";
+const AXIS: &str = "binc.array.axis";
+const LABEL: &str = "binc.array.label";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
@@ -42,6 +46,7 @@ const PLACES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b09");
 const RECIPES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0a");
 const FILES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0b");
 const REMINDERS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0c");
+const ARRAYS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0d");
 const NOWHERE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b04");
 
 /// One brown pixel
@@ -900,6 +905,115 @@ fn reminders() -> Result<Document> {
     })
 }
 
+/// It has units (SP21), so programs for v1.1 only read the rest of it
+fn arrays() -> Result<Document> {
+    type Numbers<'a> = (Array, &'a str);
+    fn array(
+        tx: &mut Transaction,
+        parent: NodeId,
+        name: &str,
+        (values, unit): Numbers,
+    ) -> Edit<NodeId> {
+        let id = add(tx, parent, ARRAY, name, &[])?;
+        tx.set_attribute_with_unit(id, "values", values, unit)?;
+        Ok(id)
+    }
+    /// The attributes have a value and a unit
+    fn axis(
+        tx: &mut Transaction,
+        parent: NodeId,
+        name: &str,
+        dimension: u8,
+        attributes: &[(&str, AttributeValue, &str)],
+    ) -> Edit<NodeId> {
+        let id = add(tx, parent, AXIS, name, &[("dimension", dimension.into())])?;
+        for (attribute, value, unit) in attributes {
+            match unit.is_empty() {
+                true => tx.set_attribute(id, attribute, value.clone())?,
+                false => tx.set_attribute_with_unit(id, attribute, value.clone(), unit)?,
+            }
+        }
+        Ok(id)
+    }
+    let photo = Image::new(parse_hex(PHOTO)?).ok_or("not an image")?;
+    let temperature = Array::new(&[4], &[21.5f32, 21.25, f32::NAN, 21.0])?;
+    let humidity = Array::new(&[4], &[40u8, 41, 255, 42])?;
+    let door = Array::new(&[3], &[false, true, true])?;
+    let pressure = Array::new(&[2], &[1013i16, -999])?;
+    let pixels: Vec<u8> = (0..12).collect();
+    let pixels = Array::new(&[2, 2, 3], &pixels)?;
+    let pulse = Array::new(&[3], &[90i32, 120, 150])?;
+    let distances = Array::new(&[3], &[0.5f64, 2.0, 5.0])?;
+    let second = Array::new(&[2], &[95i32, 130])?;
+    let pair = Array::new(&[2], &[1i64, -2])?;
+    document(ARRAYS, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let begin = time("2026-12-27T10:00:00Z");
+        // A table, with one array for each column
+        let about = [
+            ("text", "With the sensor on the shelf".into()),
+            ("added", begin.clone()),
+        ];
+        let office = add(tx, root, ARRAY, "Office", &about)?;
+        let seconds = [("start", begin.clone(), ""), ("step", 10u8.into(), "s")];
+        axis(tx, office, "Time", 0, &seconds)?;
+        array(tx, office, "Temperature", (temperature, "Cel"))?;
+        let humidity = array(tx, office, "Humidity", (humidity, "%"))?;
+        tx.set_attribute(humidity, "missing", 255u8)?;
+        // One is shorter, and one has an axis of its own
+        array(tx, office, "Door is open", (door, ""))?;
+        let pressure = array(tx, office, "Pressure", (pressure, "hPa"))?;
+        tx.set_attribute(pressure, "missing", -999.0)?;
+        let later = time("2026-12-27T10:05:00Z");
+        let minutes = [("start", later, ""), ("step", 0.5.into(), "min")];
+        axis(tx, pressure, "Later", 0, &minutes)?;
+
+        // The order of the axes means nothing
+        let picture = array(tx, root, "Picture", (pixels, ""))?;
+        let width = [("start", 10u8.into(), "mm"), ("step", (-0.5).into(), "mm")];
+        axis(tx, picture, "Width", 1, &width)?;
+        axis(tx, picture, "Height", 0, &[("step", 0.25.into(), "mm")])?;
+        let color = axis(tx, picture, "Color", 2, &[])?;
+        for name in ["red", "green", "blue"] {
+            add(tx, color, LABEL, name, &[])?;
+        }
+
+        // Positions that aren't at the same distance, and too few numbers for them in the second array
+        let run = array(tx, root, "Pulse", (pulse, "/min"))?;
+        axis(
+            tx,
+            run,
+            "Distance",
+            0,
+            &[("values", distances.into(), "km")],
+        )?;
+        array(tx, run, "Pulse, second time", (second, "/min"))?;
+
+        // A moment and a length, two different units, no distance at all, and too few labels
+        let wrong = [("start", begin, ""), ("step", 1u8.into(), "m")];
+        let one = array(tx, root, "Unknown unit", (pair.clone(), ""))?;
+        axis(tx, one, "Way", 0, &wrong)?;
+        // Only the first one for a dimension counts, and there is no sixth dimension
+        axis(tx, one, "Way, again", 0, &[("step", 2u8.into(), "m")])?;
+        axis(tx, one, "Nothing", 5, &[])?;
+        let wrong = [("start", 1u8.into(), "km"), ("step", 1u8.into(), "m")];
+        let two = array(tx, root, "Two units", (pair.clone(), ""))?;
+        axis(tx, two, "Way", 0, &wrong)?;
+        let three = array(tx, root, "No distance", (pair.clone(), ""))?;
+        axis(tx, three, "Way", 0, &[("step", 0u8.into(), "m")])?;
+        let four = array(tx, root, "One label", (pair.clone(), ""))?;
+        let side = axis(tx, four, "Side", 0, &[])?;
+        add(tx, side, LABEL, "left", &[])?;
+
+        // In a folder, it has nothing to do with the array around that
+        let others = add(tx, two, FOLDER, "Others", &[])?;
+        array(tx, others, "Without axes", (pair, "kg"))?;
+        add(tx, root, ARRAY, "No array", &[("values", photo.into())])?;
+        add(tx, root, "array", "Not an array for others", &[])?;
+        Ok(())
+    })
+}
+
 /// All example files, with their contents
 pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/conventions/examples");
@@ -916,6 +1030,7 @@ pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
         ("recipes.binc", recipes()?),
         ("files.binc", small_files()?),
         ("reminders.binc", reminders()?),
+        ("arrays.binc", arrays()?),
     ] {
         let mut bytes = vec![];
         document.write(&mut bytes)?;

@@ -5,6 +5,7 @@ use binc::summary::Summary;
 use binc_protocol::frame;
 use binc_protocol::message::{Entry, FileInfo, Kind, ServerMessage};
 use binc_protocol::moves::{Deleted, Moves, TRASH, after_move, is_below};
+use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Server, Storage};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -62,7 +63,7 @@ impl Exchange {
 }
 
 #[derive(Default)]
-struct Memory(Files, Moves);
+struct Memory(Files, Moves, People);
 
 impl Memory {
     fn entries(&self, path: &str) -> io::Result<Vec<Entry>> {
@@ -173,6 +174,15 @@ impl Storage for Memory {
         &self.1
     }
 
+    fn people(&self) -> &People {
+        &self.2
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        self.2.add(id, name);
+        Ok(())
+    }
+
     fn trash(&mut self) -> io::Result<Vec<String>> {
         let entries = self.entries(TRASH).unwrap_or_default();
         Ok(entries.into_iter().map(|e| e.name).collect())
@@ -182,7 +192,7 @@ impl Storage for Memory {
 /// Let the server of binc-rs answer the messages of the clients. Returns everything that happens, and the
 /// files afterwards.
 pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
-    let storage = Memory(exchange.before.clone(), Moves::default());
+    let storage = Memory(exchange.before.clone(), Moves::default(), People::default());
     let mut server = Server::new(storage, "test", TOKEN, MAX_MESSAGE);
     let mut connections: BTreeMap<u64, ConnectionId> = BTreeMap::new();
     let mut steps = vec![];

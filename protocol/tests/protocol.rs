@@ -17,6 +17,7 @@ use binc_protocol::message::{
     Presence, RemoteError, ServerMessage,
 };
 use binc_protocol::moves::{Moves, after_move, is_below};
+use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::collections::BTreeMap;
 use std::io;
@@ -25,7 +26,7 @@ use uuid::Uuid;
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
 #[derive(Default)]
-struct Memory(BTreeMap<String, Vec<u8>>, Moves);
+struct Memory(BTreeMap<String, Vec<u8>>, Moves, People);
 
 impl Memory {
     fn below(&self, path: &str) -> Vec<String> {
@@ -70,6 +71,14 @@ impl Storage for Recorder<'_> {
         unreachable!()
     }
     fn moves(&self) -> &Moves {
+        unreachable!()
+    }
+
+    fn people(&self) -> &People {
+        unreachable!()
+    }
+
+    fn add_name(&mut self, _: &str, _: &str) -> io::Result<()> {
         unreachable!()
     }
     fn trash(&mut self) -> io::Result<Vec<String>> {
@@ -158,6 +167,15 @@ impl Storage for Memory {
 
     fn moves(&self) -> &Moves {
         &self.1
+    }
+
+    fn people(&self) -> &People {
+        &self.2
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        self.2.add(id, name);
+        Ok(())
     }
 
     fn trash(&mut self) -> io::Result<Vec<String>> {
@@ -664,6 +682,7 @@ fn gives_up_on_a_document_it_cannot_read() {
                     server: String::new(),
                     max_size: 1000,
                     operations: vec![],
+                    names: vec![],
                 },
                 ClientMessage::Open { .. } => {
                     opened += 1;
@@ -954,6 +973,7 @@ fn server_that_does_not_know_an_operation() {
             server: String::new(),
             max_size: 1000,
             operations: v1,
+            names: vec![],
         },
         ServerMessage::Opened {
             channel: 1,
@@ -1160,6 +1180,7 @@ fn messages_can_be_read_again() {
             server: text(),
             max_size: 1 << 20,
             operations: vec![1, 300],
+            names: vec![text(), "x".to_string()],
         },
         ServerMessage::Listing {
             entries: vec![
@@ -1234,6 +1255,16 @@ fn messages_can_be_read_again() {
         let expected = (0, Some(message));
         assert_eq!(ServerMessage::decode(&bytes).unwrap(), expected);
     }
+    // From a server without names
+    let message = ServerMessage::Connected {
+        version: PROTOCOL_VERSION,
+        server: text(),
+        max_size: 1,
+        operations: vec![1],
+        names: vec![],
+    };
+    let bytes = message.encode(0);
+    assert_eq!(ServerMessage::decode(&bytes).unwrap(), (0, Some(message)));
     assert_eq!(ServerMessage::decode(&[100, 5]).unwrap(), (5, None));
 }
 
@@ -1390,6 +1421,7 @@ fn server_from_before_presence() {
             server: String::new(),
             max_size: 1000,
             operations: vec![],
+            names: vec![],
         },
         ServerMessage::Opened {
             channel: 1,
@@ -1625,8 +1657,8 @@ fn the_server_knows_the_names() {
         }
         _ => None,
     });
-    // One name is longer than a presence can have
-    let long = "ä".repeat(200);
+    // One name is too long
+    let long = "ä".repeat(120);
     let expected = [("claimed", "text"), ("Name of a", "text"), (&long, "text")];
     assert_eq!(authors.collect::<Vec<_>>(), expected);
     let comments = stored.nodes.comments();
@@ -1636,7 +1668,91 @@ fn the_server_knows_the_names() {
     assert_eq!(comments, expected);
     let people = setup.clients[0].0.people(documents[0]).unwrap();
     let names: Vec<_> = people.values().map(|p| p.name.clone()).collect();
-    assert_eq!(names, ["Name of a".to_string(), "ä".repeat(128)]);
+    assert_eq!(names, ["Name of a", &long]);
+    assert_eq!(setup.clients[0].0.names(), [] as [String; 0]);
+    assert_eq!(setup.clients[2].0.names(), [long]);
+}
+
+/// A name belongs to the first person who came with it (SP27)
+#[test]
+fn nobody_takes_the_name_of_somebody_else() {
+    let names = |storage: Memory, id: &str, name: &str| {
+        let mut server = Server::new(storage, "test", "", 10_000).with_login(login());
+        let connection = server.connect();
+        server.receive(connection, &connect(1, "token").encode(1));
+        let person = Person {
+            id: id.to_string(),
+            name: name.to_string(),
+        };
+        let actions = server.checked(connection, Ok(person));
+        let [Action::Send(_, message)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        let Some(ServerMessage::Connected { names, .. }) =
+            ServerMessage::decode(message).unwrap().1
+        else {
+            panic!("{message:?}");
+        };
+        (server.into_storage(), names)
+    };
+    let storage = Memory::default();
+    let (storage, ann) = names(storage, "1", "Ann");
+    let (storage, other) = names(storage, "2", "ann ");
+    let (storage, new) = names(storage, "1", "Ann Berg");
+    let (storage, third) = names(storage, "3", "Ann");
+    assert_eq!(
+        [ann, other, new, third],
+        [
+            vec!["Ann"],
+            vec!["ann (2)"],
+            vec!["Ann Berg", "Ann"],
+            vec!["Ann (3)"]
+        ]
+    );
+
+    // Somebody with the shared token says that they are Ann, and then that they are Ben
+    let mut server = Server::new(storage, "test", "secret", 10_000).with_login(login());
+    let mut client = Client::new("test", "secret", Uuid::from_u128(1));
+    client.connected();
+    let connection = server.connect();
+    let mut setup = Setup {
+        server,
+        clients: vec![(client, connection)],
+        to_clients: vec![],
+    };
+    setup.deliver_all();
+    let mut document = Document::default();
+    assert!(
+        setup.clients[0]
+            .0
+            .create("doc.binc", &mut document)
+            .unwrap()
+    );
+    setup.deliver_all();
+    let document = setup.clients[0].0.open("doc.binc");
+    setup.deliver_all();
+    for author in ["Ann", "Ben"] {
+        let info = TransactionInfo {
+            author: author.to_string(),
+            message: "text".to_string(),
+            ..TransactionInfo::default()
+        };
+        let client = &mut setup.clients[0].0;
+        let edit = |tx: &mut Transaction| {
+            tx.add_node("", ROOT)?;
+            tx.add_comment(ROOT, None, 1, author, "text")
+        };
+        client.transact(document, info, edit).unwrap();
+        setup.deliver_all();
+    }
+    let stored = setup.stored();
+    let authors = stored.journal.operations().iter().filter_map(|o| match o {
+        Operation::Transaction { info, .. } if !info.message.is_empty() => Some(&info.author),
+        _ => None,
+    });
+    assert_eq!(authors.collect::<Vec<_>>(), ["", "Ben"]);
+    let authors = stored.nodes.comments().map(|c| &c.author);
+    assert_eq!(authors.collect::<Vec<_>>(), ["", "Ben"]);
 }
 
 /// An edit of an array whose elements have moved in the meantime is rejected, instead of changing others (SP10)

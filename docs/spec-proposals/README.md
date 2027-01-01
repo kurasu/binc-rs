@@ -93,6 +93,13 @@ any other one, a program opens the document read-only. binc-rs already did both.
 
 The full text of the live sync protocol is accepted as well, with all of its [additions](live-sync-protocol.md#decisions), since 2027-01-01.
 
+## Round 15
+
+**Accepted by the spec owner on 2027-01-01,** both as additions to the live sync protocol that need no new version:
+
+- [SP26](sp26-following.md), following a folder: the server tells what changes there. Not built yet.
+- [SP27](sp27-rights.md), rights for each folder, which are not built yet, and names that belong to one person, which are. The right to only add things waits for SP28.
+
 ## To be decided
 
 Written on 2027-01-01, and nothing of it is built. Each has its questions at the end.
@@ -103,9 +110,7 @@ Written on 2027-01-01, and nothing of it is built. Each has its questions at the
 | [SP23](sp23-marks.md) | Marks on ranges of a text | v1.2 |
 | [SP24](sp24-decimal.md) | Exact numbers | v1.1 or v1.2 |
 | [SP25](sp25-conditions.md) | Conditions on a change | version 3 of the live sync protocol |
-| [SP26](sp26-following.md) | Following a folder: the server tells what changes there | the live sync protocol, without a new version |
-| [SP27](sp27-rights.md) | Rights for each folder, and names that belong to one person | the live sync protocol, without a new version |
-| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | needs SP27 |
+| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | the right `add` of SP27. The spec owner isn't sure yet where it should be stored whose node it is. |
 
 ## What changed from the roadmap
 

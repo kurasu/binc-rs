@@ -1068,6 +1068,17 @@ impl DocHandle {
         }
     }
 
+    /// The names that belong to the user on the server, if somebody has logged in. Others see the first one, and it is the
+    /// author of what the user does now. The others are from before. It can be another one than at the provider, because a name
+    /// belongs to the first person who came with it. Empty for a document that is not on a server, and before the
+    /// first connection.
+    pub fn names(&self) -> Vec<String> {
+        match &self.inner {
+            Inner::Local(_) => vec![],
+            Inner::Remote(remote) => remote.read(|state| state.names()),
+        }
+    }
+
     /// The others who have the document open and called `set_presence`. Empty if this handle never did, without a
     /// connection, and for a document that is not on a server. There is an `Event::People` when it changes.
     pub fn people(&self) -> Vec<Presence> {

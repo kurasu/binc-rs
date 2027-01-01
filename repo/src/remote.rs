@@ -98,6 +98,10 @@ impl State {
         self.failure.as_ref().is_some_and(is_missing) && self.replica().is_received()
     }
 
+    pub fn names(&self) -> Vec<String> {
+        self.client.names().to_vec()
+    }
+
     pub fn people(&self) -> Vec<Presence> {
         let people = self.client.people(self.id);
         people.map_or(vec![], |p| p.into_values().collect())

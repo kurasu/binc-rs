@@ -173,7 +173,8 @@ Older clients don't know 11 and 12, and will keep trying to connect.
 
 The names of people are then checked:
 
-- **Presence** shows the name from the provider, whatever the client sent.
+- **A name belongs to the first person who came with it** ([SP27](spec-proposals/sp27-rights.md#first-who-is-who)). Somebody else with the same one becomes "Ann Berg (2)". The server keeps them in `.binc-server.people`, so include that file in backups.
+- **Presence** shows that name, whatever the client sent.
 - **The author** of a transaction is set by the server when it stores it. The history of a file that is uploaded stays
   as it is.
 

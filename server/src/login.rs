@@ -2,6 +2,7 @@
 
 use binc_protocol::message::{ErrorCode, LoginInfo, RemoteError};
 use binc_protocol::server::Person;
+use icu_normalizer::ComposingNormalizer;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{Jwk, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -213,7 +214,8 @@ impl Login {
         }
         let mut claims = result?.claims;
         let id = claims.get("sub").and_then(Value::as_str);
-        let id = id.filter(|id| !id.is_empty()).map(str::to_string);
+        let id = id.filter(|id| !id.is_empty() && !id.contains(char::is_control));
+        let id = id.map(str::to_string);
         let id = id.ok_or(refused("the token doesn't say whose it is"))?;
         let expiry = claims.get("exp").and_then(Value::as_f64).unwrap_or(0.0);
         // Far away is as good as never, and can't overflow
@@ -224,7 +226,8 @@ impl Login {
         if !has_groups || name(&claims).is_none() {
             claims.extend(self.user_info(token, &id).await?);
         }
-        let name = name(&claims).unwrap_or(&id).to_string();
+        // The same letters in two encodings would be two names
+        let name = ComposingNormalizer::new_nfc().normalize(name(&claims).unwrap_or(&id));
         if !is_user && !self.is_in_group(&claims) {
             log::warn!("refused {name:?}, who has the id {id:?} and is in none of the groups");
             let text = format!("{name} may not use this server");
@@ -328,6 +331,7 @@ mod tests {
             ("nbf", json!(100_000_000_000_u64)),
             ("sub", Value::Null),
             ("sub", json!("")),
+            ("sub", json!("a\tb\nc")),
             ("sub", json!("unknown at UserInfo")),
         ] {
             let mut claims = good.clone();

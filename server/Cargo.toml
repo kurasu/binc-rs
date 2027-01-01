@@ -11,6 +11,7 @@ binc = { path = "../binc" }
 binc-protocol = { path = "../protocol", features = ["transport"] }
 clap = { version = "4.5.28", features = ["derive", "env"] }
 env_logger = "0.11.6"
+icu_normalizer = "1.5"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 log = "0.4.25"
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls-native-roots"] }

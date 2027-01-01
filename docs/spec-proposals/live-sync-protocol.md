@@ -77,7 +77,7 @@ From the server:
 
 | Type | Message | Fields |
 |---|---|---|
-| 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows |
+| 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows, and for people who have [logged in](#logging-in) the number of their names and string for each, the current one first |
 | 66 | Listing | varint count, then for each entry: bool is a directory, string name. Then the [details](sp15-document-lists.md): varint which, and those of all entries for each. |
 | 67 | Done | |
 | 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
@@ -160,6 +160,8 @@ bool true | string issuer | string client id | string scopes | string audience
   again, as after any lost connection.
 - The server knows the name of somebody who has logged in, and uses it for [presence](#presence), and as the author of
   every transaction and every new comment (SP14) in a `Submit`. The contents of `Create` stay as they are.
+- **A name belongs to the first person who came with it** ([SP27](sp27-rights.md#first-who-is-who)). Somebody else with the same one gets a number behind it. `Connected` tells the client all names of its user, so that it also recognizes what they wrote before
+  they had another one.
 - A session belongs to one person. While there is a connection of the same session for somebody else, the server
   refuses a new one with `Error` 12. Clients don't send the changes of one person with the token of another.
 
@@ -362,8 +364,8 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each document, also for deleting it for good. [SP27](sp27-rights.md) and [SP28](sp28-own-nodes.md) are proposals for it, which are not decided.
-- Hearing about changes in a folder: [SP26](sp26-following.md), a proposal which is not decided.
+- Rights for each folder, also for deleting for good: [SP27](sp27-rights.md), which is accepted and not built yet. Only changing what is one's own is [SP28](sp28-own-nodes.md), which is not decided.
+- Hearing about changes in a folder: [SP26](sp26-following.md), which is accepted and not built yet.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -418,3 +420,7 @@ And also **accepted 2026-12-22**:
 
 15. **[Moving and deleting](#moving-and-deleting)** (SP18), with `Move`, `Delete` and `Moved`, and the path in error 6. Older clients ignore
     `Moved`, and older servers answer with error 5, so it needs no new protocol version.
+
+**Accepted 2027-01-01**:
+
+16. **Names that belong to one person** (SP27), with the names at the end of `Connected`. Older clients ignore them, so it needs no new protocol version.

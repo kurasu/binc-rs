@@ -5,6 +5,7 @@ use binc::summary::Summaries;
 use binc_protocol::directory;
 use binc_protocol::message::{Details, Entry, Kind};
 use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
+use binc_protocol::people::People;
 use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
@@ -19,6 +20,9 @@ const LOCK_FILE: &str = ".binc-server.lock";
 const TEMPORARY_FILE: &str = ".binc-server.tmp";
 /// Has the moves in their order. In each line, there are the old path, a tab, and the new one.
 const MOVES_FILE: &str = ".binc-server.moves";
+/// Has the names of people who have logged in, in the order in which they got them. In each line, there are the name, a tab,
+/// and the id that the person has at the provider.
+const PEOPLE_FILE: &str = ".binc-server.people";
 /// What was removed for good, until that is done
 const REMOVED_DIRECTORY: &str = ".binc-server.removed";
 
@@ -36,6 +40,8 @@ pub struct FileStorage {
     directories: HashSet<PathBuf>,
     moves: Moves,
     moves_file: File,
+    people: People,
+    people_file: File,
     /// How many moves there were when those that lead to nothing were forgotten
     checked_moves: usize,
     lists: Lists,
@@ -165,6 +171,15 @@ fn read_moves(root: &Path, text: &str) -> (Moves, usize) {
     (moves, length)
 }
 
+/// The names from a file
+fn read_people(text: &str) -> People {
+    let mut people = People::default();
+    for (name, id) in text.lines().filter_map(|line| line.split_once('\t')) {
+        people.add(id, name);
+    }
+    people
+}
+
 /// The path of something that exists. The name has to be exactly that on the disk, even if the file system
 /// also finds it by others. So there are no two names for one file, which would be two documents for the
 /// server. It also means that there are no links, which could lead out of the directory.
@@ -191,6 +206,19 @@ impl FileStorage {
         let mut options = OpenOptions::new();
         // Not `append`, because Windows doesn't let those who can only add shorten or lock a file
         let options = options.write(true).create(true).truncate(false);
+        let people_file = options.open(root.join(PEOPLE_FILE))?;
+        // The last name may not have been written completely. If others can't be read, the server doesn't start, or somebody
+        // could get the name of somebody else.
+        let mut names = fs::read(root.join(PEOPLE_FILE))?;
+        names.truncate(
+            names
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |end| end + 1),
+        );
+        let length = names.len();
+        let people = read_people(&String::from_utf8(names).map_err(io::Error::other)?);
+        people_file.set_len(length as u64)?;
         let moves_file = options.open(root.join(MOVES_FILE))?;
         let text = String::from_utf8_lossy(&fs::read(root.join(MOVES_FILE))?).into_owned();
         let (moves, length) = read_moves(&root, &text);
@@ -207,11 +235,15 @@ impl FileStorage {
             directories: HashSet::new(),
             moves,
             moves_file,
+            people,
+            people_file,
             checked_moves: 0,
             lists,
             background: None,
         };
         storage.forget_moves()?;
+        // The files that were made above keep their names after a crash
+        sync_directory(&storage.root)?;
         Ok(storage)
     }
 
@@ -576,6 +608,26 @@ impl Storage for FileStorage {
             Err(e) => Err(e),
         }
     }
+
+    fn people(&self) -> &People {
+        &self.people
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        if [id, name].iter().any(|t| t.contains(char::is_control)) {
+            let text = "a name or an id with control characters";
+            return Err(io::Error::new(ErrorKind::InvalidInput, text));
+        }
+        let length = self.people_file.metadata()?.len();
+        let result = (self.people_file.seek(SeekFrom::End(0)))
+            .and_then(|_| (self.people_file).write_all(format!("{name}\t{id}\n").as_bytes()))
+            .and_then(|()| self.people_file.sync_data());
+        match result {
+            Ok(()) => self.people.add(id, name),
+            Err(_) => _ = self.people_file.set_len(length),
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -606,6 +658,34 @@ mod tests {
     fn list(storage: &mut FileStorage, path: &str) -> io::Result<Vec<Entry>> {
         let request = ListRequest::new(path, Details::ALL);
         storage.list(&request).expect("not in the background")
+    }
+
+    #[test]
+    fn names() {
+        let folder = Folder::new("people");
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.add_name("id 1", "Ann").unwrap();
+        storage.add_name("id 2", "Ben").unwrap();
+        assert!(storage.add_name("id\n3", "Cem").is_err());
+        assert!(storage.add_name("id 3", "Cem\tid 1").is_err());
+        drop(storage);
+        // The server was stopped while it wrote a name
+        let path = folder.0.join(PEOPLE_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "Ann\tid 1\nBen\tid 2\n");
+        fs::write(&path, format!("{text}Ce")).unwrap();
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.add_name("id 3", "Cem").unwrap();
+        drop(storage);
+        let storage = FileStorage::new(&folder.0).unwrap();
+        let owners = ["Ann", "Ben", "Cem", "Ce"].map(|name| storage.people().owner(name));
+        assert_eq!(owners, [Some("id 1"), Some("id 2"), Some("id 3"), None]);
+        drop(storage);
+
+        // A letter that was not written completely
+        fs::write(&path, b"Ann\tid 1\nZo\xc3").unwrap();
+        let storage = FileStorage::new(&folder.0).unwrap();
+        assert_eq!(storage.people().owner("Ann"), Some("id 1"));
     }
 
     #[test]

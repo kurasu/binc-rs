@@ -489,6 +489,7 @@ dependencies = [
  "clap",
  "env_logger",
  "fake-provider",
+ "icu_normalizer",
  "jsonwebtoken",
  "log",
  "reqwest",

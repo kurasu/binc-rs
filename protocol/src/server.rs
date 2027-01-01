@@ -5,6 +5,7 @@ use crate::message::{
     RemoteError, ServerMessage, choose_version,
 };
 use crate::moves::{Moves, TRASH, after_move, is_below, is_in_trash, time_of, trash_name};
+use crate::people::People;
 use binc::alias::{AliasMap, Origin};
 use binc::document::Document;
 use binc::error::Problem;
@@ -58,6 +59,10 @@ pub trait Storage {
     fn moves(&self) -> &Moves;
     /// The names of the directories in the trash
     fn trash(&mut self) -> io::Result<Vec<String>>;
+    /// The names that belong to people who have logged in. They are still known after the next start.
+    fn people(&self) -> &People;
+    /// Add a name to `people`. It survives a crash before this returns.
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()>;
 }
 
 pub type ConnectionId = u64;
@@ -100,7 +105,7 @@ pub enum Action {
 pub struct Person {
     /// Never changes, and nobody else has it
     pub id: String,
-    /// What others see
+    /// What others see. The server gives it a number if it belongs to somebody else already (SP27).
     pub name: String,
 }
 
@@ -643,8 +648,16 @@ impl<S: Storage> Server<S> {
     ) -> Vec<Action> {
         let state = self.connections.get_mut(&connection);
         if let Some(waiting) = state.and_then(|s| s.waiting.take()) {
+            let request = waiting.request;
             match result {
-                Ok(person) => self.let_in(connection, waiting, Some(person)),
+                Ok(person) => match self.with_own_name(person) {
+                    Ok(person) => self.let_in(connection, waiting, Some(person)),
+                    Err(e) => {
+                        log::warn!("can't store the name of somebody: {e}");
+                        let e = error(ErrorCode::TryLater, "the name can't be stored");
+                        self.refuse(connection, request, e);
+                    }
+                },
                 Err(e) if e.code == ErrorCode::Token => {
                     let e = self.token_error(&e.text);
                     self.refuse(connection, waiting.request, e);
@@ -653,6 +666,17 @@ impl<S: Storage> Server<S> {
             }
         }
         std::mem::take(&mut self.actions)
+    }
+
+    /// Nobody gets a name that belongs to somebody else
+    fn with_own_name(&mut self, person: Person) -> io::Result<Person> {
+        let people = self.storage.people();
+        let name = people.choose(&person.id, &person.name);
+        if people.names(&person.id).last() != Some(&name) {
+            self.storage.add_name(&person.id, &name)?;
+            log::info!("{:?} is the name of {:?} now", name, person.id);
+        }
+        Ok(Person { name, ..person })
     }
 
     /// Close a connection whose token is not valid any more. The client can connect again with a new one.
@@ -685,6 +709,8 @@ impl<S: Storage> Server<S> {
             let e = error(ErrorCode::Replaced, "there is a newer connection");
             return self.refuse(connection, request, e);
         }
+        let names = person.as_ref().map(|p| self.storage.people().names(&p.id));
+        let names = names.unwrap_or_default().iter().rev().cloned().collect();
         if let Some(state) = self.connections.get_mut(&connection) {
             state.person = person;
         }
@@ -693,6 +719,7 @@ impl<S: Storage> Server<S> {
             server: self.name.clone(),
             max_size: self.max_size as u64,
             operations: Operation::known_ids().collect(),
+            names,
         };
         self.send(connection, request, connected);
     }
@@ -1037,8 +1064,9 @@ impl<S: Storage> Server<S> {
         }
         let state = self.connections.get(&connection);
         if let Some(person) = state.and_then(|s| s.person.as_ref()) {
-            let end = person.name.floor_char_boundary(Presence::MAX_NAME);
-            presence.name = person.name[..end].to_string();
+            presence.name.clone_from(&person.name);
+        } else if self.storage.people().owner(&presence.name).is_some() {
+            presence.name.clear();
         }
         let path = state.and_then(|s| s.channels.get(&channel));
         let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
@@ -1128,8 +1156,12 @@ impl<S: Storage> Server<S> {
         let mut rejected = None;
         for transaction in submitted.transactions() {
             let document = &mut open.document;
+            // Those who have not logged in can write what they want there, but not the name of somebody who has
+            let operations = &submitted.operations()[transaction.clone()];
+            let is_taken = author.is_none()
+                && authors(operations).any(|a| self.storage.people().owner(a).is_some());
             let origin = Origin {
-                author: author.as_deref(),
+                author: author.as_deref().or(is_taken.then_some("")),
                 // Otherwise nobody would know when it is old. Those from before count as old as the next one.
                 time: self.keep_history.map_or(0, |_| self.now),
             };
@@ -1192,6 +1224,16 @@ impl<S: Storage> Server<S> {
         let reply = ServerMessage::Accepted { count, rejected };
         self.send(connection, request, reply);
     }
+}
+
+/// Those that operations name
+fn authors(operations: &[Operation]) -> impl Iterator<Item = &str> {
+    let authors = operations.iter().filter_map(|operation| match operation {
+        Operation::Transaction { info, .. } | Operation::Snapshot { info } => Some(&info.author),
+        Operation::AddComment { author, .. } => Some(author),
+        _ => None,
+    });
+    authors.map(String::as_str).filter(|a| !a.is_empty())
 }
 
 /// Whether a journal starts with all operations of a document

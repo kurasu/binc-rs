@@ -1,6 +1,6 @@
 # SP26: Following a folder
 
-Status: **proposal** of 2027-01-01, for the spec owner. An addition to the [live sync protocol](live-sync-protocol.md), which needs no new version of it. Nothing is built. Format change: **none.**
+Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. An addition to the [live sync protocol](live-sync-protocol.md), which needs no new version of it. Not built yet. Format change: **none.**
 
 A client asks the server to tell it what changes in a folder, without opening the documents in it.
 
@@ -99,7 +99,9 @@ A server without it answers `Follow` with `Error` 5, as it does for all unknown 
 
 ## Questions for the spec owner
 
-| # | Question | Recommendation |
+**All accepted on 2027-01-01.**
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | `Follow`, as an addition without a new version? | **Yes** |
 | 2 | Also everything below a folder, with one request? | **Yes.** A chat is a folder with folders. |

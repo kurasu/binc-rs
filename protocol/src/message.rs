@@ -341,6 +341,9 @@ pub enum ServerMessage {
         max_size: u64,
         /// The ids of all operations that the server knows
         operations: Vec<u64>,
+        /// The names that belong to the person who has logged in (SP27). Others see the first one now. Empty for everybody
+        /// else, and from older servers.
+        names: Vec<String>,
     },
     Listing {
         entries: Vec<Entry>,
@@ -440,6 +443,16 @@ fn read_numbers(r: &mut &[u8]) -> io::Result<Vec<u64>> {
         numbers.push(r.read_varint()?);
     }
     Ok(numbers)
+}
+
+fn read_strings(r: &mut &[u8]) -> io::Result<Vec<String>> {
+    let count = r.read_length()?;
+    // As in `read_numbers`
+    let mut strings = vec![];
+    for _ in 0..count {
+        strings.push(r.read_string()?);
+    }
+    Ok(strings)
 }
 
 /// The version to use with a client that has these, or `None` if there is none in common
@@ -634,11 +647,17 @@ impl ServerMessage {
                 server,
                 max_size,
                 operations,
+                names,
             } => message(CONNECTED, request, |w| {
                 w.write_varint(*version)?;
                 w.write_str(server)?;
                 w.write_varint(*max_size)?;
-                write_numbers(w, operations.iter().copied())
+                write_numbers(w, operations.iter().copied())?;
+                if names.is_empty() {
+                    return Ok(());
+                }
+                w.write_length(names.len())?;
+                names.iter().try_for_each(|name| w.write_str(name))
             }),
             ServerMessage::Listing { entries, details } => message(LISTING, request, |w| {
                 let details = details.and(Details::ALL);
@@ -738,6 +757,10 @@ impl ServerMessage {
                 server: r.read_string()?,
                 max_size: r.read_varint()?,
                 operations: read_numbers(r)?,
+                names: match r.is_empty() {
+                    true => vec![],
+                    false => read_strings(r)?,
+                },
             },
             LISTING => {
                 let count = r.read_length()?;

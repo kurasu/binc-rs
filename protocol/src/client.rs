@@ -227,6 +227,8 @@ pub struct Client {
     known_operations: BTreeSet<u64>,
     /// False for a server from before there was presence
     has_presence: bool,
+    /// See `names`
+    names: Vec<String>,
     connection: Connection,
     documents: BTreeMap<DocumentId, OpenDocument>,
     last_document: u64,
@@ -262,6 +264,7 @@ impl Client {
             connections: 0,
             known_operations: BTreeSet::new(),
             has_presence: true,
+            names: vec![],
             connection: Connection::None,
             documents: BTreeMap::new(),
             last_document: 0,
@@ -284,6 +287,13 @@ impl Client {
     /// Use another token from the next connection on
     pub fn set_token(&mut self, token: &str) {
         self.token = token.to_string();
+    }
+
+    /// The names that belong to the user on the server (SP27). Others see the first one, and it is the author of what the user
+    /// does now. The others are from before. Empty if nobody has logged in, for an older server, and before the first
+    /// connection.
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 
     pub fn session(&self) -> Uuid {
@@ -797,9 +807,11 @@ impl Client {
                 ServerMessage::Connected {
                     max_size,
                     operations,
+                    names,
                     ..
                 },
             ) => {
+                self.names = names;
                 self.known_operations = operations.into_iter().collect();
                 self.has_presence = true;
                 let max_size = usize::try_from(max_size).unwrap_or(usize::MAX);

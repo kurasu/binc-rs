@@ -23,6 +23,10 @@ def varints(r):
     return [r.varint() for _ in range(r.varint())]
 
 
+def strings(r):
+    return [r.string() for _ in range(r.varint())]
+
+
 def data(r):
     return r.bytes(r.varint())
 
@@ -68,7 +72,7 @@ CLIENT = {
     9: ("Delete", string, uuid),
 }
 SERVER = {
-    65: ("Connected", number, string, number, varints),
+    65: ("Connected", number, string, number, varints, later(strings)),
     66: ("Listing", entries),
     67: ("Done",),
     68: ("Opened", number, uuid, number, number),

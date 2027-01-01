@@ -5,6 +5,7 @@ use binc::document::Document;
 use binc::place::Place;
 use binc_protocol::client::Client;
 use binc_protocol::message::{ClientMessage, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::people::People;
 use binc_protocol::moves::{Moves, after_move, is_below};
 use binc_protocol::server::{ListRequest, Server, Storage};
 use libfuzzer_sys::fuzz_target;
@@ -16,6 +17,7 @@ use uuid::Uuid;
 struct Files {
     files: BTreeMap<String, Vec<u8>>,
     moves: Moves,
+    people: People,
 }
 
 impl Files {
@@ -88,6 +90,15 @@ impl Storage for Files {
     fn moves(&self) -> &Moves {
         &self.moves
     }
+
+    fn people(&self) -> &People {
+        &self.people
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        self.people.add(id, name);
+        Ok(())
+    }
     fn trash(&mut self) -> io::Result<Vec<String>> {
         let names = self.files.keys().filter_map(|path| path.strip_prefix(".trash/")?.split('/').next());
         let names: BTreeSet<_> = names.map(str::to_string).collect();
@@ -156,6 +167,7 @@ fuzz_target!(|data: &[u8]| {
         server: String::new(),
         max_size: 1000,
         operations: vec![],
+        names: vec![],
     };
     client.receive(&connected.encode(1)).unwrap();
 

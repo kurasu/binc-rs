@@ -1,6 +1,6 @@
 # SP27: Rights for each folder
 
-Status: **proposal** of 2027-01-01, for the spec owner. An addition to the [live sync protocol](live-sync-protocol.md), and a document type for the server. Nothing is built. Format change: **none.**
+Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. The right `add` waits for [SP28](sp28-own-nodes.md), which is not decided. An addition to the [live sync protocol](live-sync-protocol.md), and a document type for the server. [Names that belong to one person](#first-who-is-who) are built, the rights are not yet. Format change: **none.**
 
 Who may read, write and manage what is in a folder.
 
@@ -17,9 +17,13 @@ The provider also has an id for each person that never changes, but nobody can r
 - **A name belongs to the first person who came with it,** for ever. It is in the file `.binc-server.people`, next to `.binc-server.moves`.
 - Somebody else with the same name becomes "Ann Berg (2)".
 - If somebody's name changes at the provider, they get the new one, and keep the old one as well. So their old messages stay theirs.
-- People with only the shared token have no name that counts. They are "anybody".
+- People with only the shared token have no name that counts. They are "anybody". If they write the name of somebody who has logged in, the server leaves it out.
+- **Names that look the same are the same:** upper and lower case, spaces, and characters that nobody sees make no difference. Letters of other alphabets that look alike do.
+- **The client learns its names.** `Connected` has one more field at the end: a varint count and the names of the person, the current one first. Only for people who have logged in. Without it, a program that gets "Ann Berg (2)" doesn't recognize what its own user wrote.
 
-**This would be worth doing without the rest.** Names in histories would be reliable, and nothing in the protocol or the files changes.
+**This is worth doing without the rest.** Names in histories are reliable then, for everything that is written from now on. What was written before stays as it is, and so does the history of a file that somebody uploads.
+
+If the server gets another provider, everybody has another id there, and would get a number behind the name. The ids in the file can be changed by hand while the server is stopped: each line has a name, a tab, and the id.
 
 ## Proposal
 
@@ -107,7 +111,9 @@ With 0, the channel is closed. The client tells the user, and the application de
 
 ## Questions for the spec owner
 
-| # | Question | Recommendation |
+**All accepted on 2027-01-01,** except for `add`.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | Names that belong to one person, also if the rest waits? | **Yes, and first.** It is small, and today's names can be taken by others. |
 | 2 | Rights in a document in the folder? | **Yes** |

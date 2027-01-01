@@ -25,6 +25,7 @@ use binc_protocol::message::{
     ServerMessage,
 };
 use binc_protocol::moves::{Moves, after_move, is_below, is_in_trash};
+use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -96,6 +97,7 @@ struct Disk {
     /// Those that were removed for good
     gone: Vec<StoredFile>,
     moves: Moves,
+    people: People,
     /// If set, the next time that something is written, or synced if this is odd, fails, and only this part of the
     /// data is there, in percent
     failure: Rc<Cell<Option<usize>>>,
@@ -293,6 +295,15 @@ impl Storage for Disk {
 
     fn moves(&self) -> &Moves {
         &self.moves
+    }
+
+    fn people(&self) -> &People {
+        &self.people
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        self.people.add(id, name);
+        Ok(())
     }
 
     fn trash(&mut self) -> io::Result<Vec<String>> {

@@ -167,7 +167,7 @@ Changes are written by `Storage::append` and only safe after `Storage::sync`. Th
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
 Lists are made by other threads, at most 8 at a time, because large folders take long. Beyond that, the engine makes them itself.
 `Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
-`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `--keep-trash 30d` empties that by age, which is also off by default.
+`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `.binc-server.people` has the names that belong to people (`people.rs` in the protocol): **a name that somebody has is never given to another.** `--keep-trash 30d` empties that by age, which is also off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:

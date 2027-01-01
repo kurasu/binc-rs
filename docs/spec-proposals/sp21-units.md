@@ -84,13 +84,14 @@ To prevent it, undo would have to write that there is no unit, also in documents
 
 ## Questions
 
-The spec owner had the recommendations when deciding to build it on 2026-12-27:
+**Accepted by the spec owner on 2027-01-01,** as they were recommended and built:
 
-| # | Question | Built as recommended |
+| # | Question | Decision |
 |---|---|---|
 | 1 | Units of UCUM, and currencies of ISO 4217? | **Yes,** by referring to them. The [license](https://ucum.org/license) of UCUM allows using it, but not changed copies of its tables. |
 | 2 | The id 167? | **Yes.** It is the next one after comments, in the range that may be ignored. |
 
 ## Changes
 
+- 2027-01-01: The spec owner accepted both questions as recommended. Nothing had to change.
 - 2026-12-27: The first draft had `Set Amount`. The spec owner asked for the unit as an operation, chose it on the same day, and put it into v1.2.

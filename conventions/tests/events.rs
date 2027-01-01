@@ -6,6 +6,7 @@ use binc::node_id::NodeId;
 use binc::source::Reference;
 use binc::time::{Time, TimeKind};
 use binc::transaction::Transaction;
+use binc_conventions::edit::Split;
 use binc_conventions::event::{CHANGE, EVENT, Event, Occurrence, PARTICIPANT, Repeat};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -327,6 +328,61 @@ fn random_document(seed: u64, count: usize, is_finite: bool) -> (Document, Vec<N
     (document, events.unwrap())
 }
 
+/// Split an event at one of its times, which can be one that only a change has. `None` if that isn't possible.
+fn split(document: &mut Document, id: NodeId, index: usize) -> Option<(Time, NodeId)> {
+    let of = Event::read(&document.nodes, id)?.times().nth(index)?.of;
+    let split = Split::new(&document.nodes, id, &of).ok()?;
+    Some((of, document.transact(|tx| split.apply(tx)).unwrap()))
+}
+
+/// Both parts together take place at the same times as before
+#[test]
+fn split_events() {
+    let what = |document: &Document, id: NodeId, count: usize| -> Vec<_> {
+        let nodes = &document.nodes;
+        let event = Event::read(nodes, id).unwrap();
+        let show = |o: Occurrence| {
+            let person = |id: NodeId| {
+                let node = nodes.node(id).unwrap();
+                let person = node.get::<&Reference>("person").cloned();
+                let reply = node.get::<&str>("reply").map(str::to_string);
+                (node.name().to_string(), person, reply)
+            };
+            let people: Vec<_> = o.participants(nodes).into_iter().map(person).collect();
+            let text = |text: &str| text.to_string();
+            let strings = [o.name(nodes), o.status(nodes)].map(text);
+            let location = o.string(nodes, "location").map(text);
+            (
+                (o.of, o.start, o.end, o.moment, o.end_moment),
+                (strings, location, people),
+            )
+        };
+        event.times().take(count).map(show).collect()
+    };
+    let (mut done, mut refused) = (0, 0);
+    for seed in 0..12 {
+        let (mut document, events) = random_document(seed, 200, false);
+        let mut r = Random(seed);
+        for id in events {
+            let before = what(&document, id, 40);
+            let Some((of, new)) = split(&mut document, id, r.below(12) as usize) else {
+                refused += 1;
+                assert_eq!(what(&document, id, 40), before);
+                continue;
+            };
+            done += 1;
+            let mut after = what(&document, id, 100);
+            assert!(after.len() < 100 && after.iter().all(|o| o.0.0.value() < of.value()));
+            after.extend(what(&document, new, 40));
+            after.truncate(40);
+            let nodes = &document.nodes;
+            let rules = [id, new].map(|id| nodes.string_attribute(id, "repeat").unwrap());
+            assert!(after == before, "{seed}, {id:?} at {of}: {rules:?}");
+        }
+    }
+    assert!(done > 800 && refused > 100, "{done} {refused}");
+}
+
 /// Needs `python3`: `cargo test -p binc-conventions -- --ignored`, for longer with `BINC_SEEDS`
 #[test]
 #[ignore = "needs Python"]
@@ -337,7 +393,10 @@ fn python_finds_the_same() {
         for seed in 0..seeds {
             let file = folder.join(format!("random-{seed}.binc"));
             scope.spawn(move || {
-                let (document, events) = random_document(seed, 1000, false);
+                let (mut document, mut events) = random_document(seed, 1000, false);
+                let new = events.iter().step_by(4);
+                let new = new.filter_map(|id| Some(split(&mut document, *id, 3)?.1));
+                events.extend(new.collect::<Vec<_>>());
                 document
                     .write(&mut fs::File::create(&file).unwrap())
                     .unwrap();

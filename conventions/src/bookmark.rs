@@ -3,6 +3,8 @@
 
 use url::Url;
 
+pub const BOOKMARK: &str = "binc.bookmark";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     /// When somebody clicks

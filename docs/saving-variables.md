@@ -46,7 +46,7 @@ binc.type=urn:uuid:5b0e7c52-7d1c-4b53-9d5e-3f7a1f0c8a46
 | | Call | Names and place |
 |---|---|---|
 | Python | `binc.save("debug.binc", a=a, b=b)` | From the call. `**locals()` saves everything. |
-| Java | `Binc.save("debug.binc", "a", a, "b", b)` | Java can't know the names |
+| Java | `Binc.save("debug.binc", "a", a, "b", b)` | Java can't know the names. The place comes from the stack. `Binc.saveWithLabel("debug.binc", "label", "a", a)` has a label. |
 | Rust | `binc::save!("debug.binc", a, b.len(), c = 1)?` | A macro, which takes them from the code. A label is followed by a semicolon: `"debug.binc", "label"; a, b`. `impl_save!` lists the fields of a struct. |
-| C++ | `BINC_SAVE("debug.binc", a, b)` | The same |
+| C++ | `BINC_SAVE("debug.binc", a, b.size())` | A macro, which takes them from the code. `BINC_SAVE_WITH_LABEL("debug.binc", "label", a)` has a label, and `binc::save("debug.binc", {{"a", a}})` other names. `BINC_FIELDS(x, y)` lists the fields of a struct. |
 | Swift | `try Binc.save("debug.binc", ["a": a, "b": b])` | A literal, whose order is kept |

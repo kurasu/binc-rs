@@ -2,6 +2,7 @@
 
 use crate::calendar::{Calendar, Chosen};
 use crate::field::{Field, FieldEvent, bind};
+use crate::frame::Frame;
 use crate::icons::Icon;
 use crate::store::Store;
 use crate::theme::Theme;
@@ -518,7 +519,8 @@ impl Render for Overlays {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let in_middle = |popup: AnyElement| {
             // Nothing behind a dialog can be used
-            let shade = div()
+            let shade = Frame::of(window, cx).round(div());
+            let shade = shade
                 .occlude()
                 .size_full()
                 .bg(theme.shade)

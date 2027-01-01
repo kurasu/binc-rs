@@ -3,6 +3,7 @@
 use crate::browser::Browser;
 use crate::calendar;
 use crate::field::{Field, FieldEvent, bind};
+use crate::frame::{self, Frame, Request};
 use crate::history::History;
 use crate::icons::Icon;
 use crate::inspector::Inspector;
@@ -21,10 +22,10 @@ use binc::node_id::NodeId;
 use binc_repo::{Location, ServerStatus};
 use binc_view::search::Query;
 use gpui::{
-    Action, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, Menu, MenuItem, PathPromptOptions, SharedString, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*,
-    px, size,
+    Action, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Div, DragMoveEvent, Empty,
+    Entity, FocusHandle, Focusable, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathPromptOptions, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
 use std::rc::Rc;
 
@@ -194,6 +195,7 @@ pub fn open_window(
             title: Some("Binc Explorer".into()),
             ..Default::default()
         }),
+        window_decorations: frame::wanted(),
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
@@ -264,6 +266,8 @@ pub struct Explorer {
     inspector_width: f32,
     /// What the user has chosen, instead of what the system has
     is_dark: Option<bool>,
+    /// The mouse is down on the toolbar, and moves the window next
+    moves_window: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -337,6 +341,7 @@ impl Explorer {
                     false => this.focus_handle.focus(window, cx),
                 }
             }),
+            cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.is_dark.is_none() {
                     cx.set_global(Theme::for_window(window.appearance()));
@@ -363,6 +368,7 @@ impl Explorer {
             side_width: 270.,
             inspector_width: 420.,
             is_dark: None,
+            moves_window: false,
             _subscriptions: subscriptions,
         }
     }
@@ -789,8 +795,18 @@ impl Explorer {
                 .tooltip(tooltip(format!("{name} has this document open")))
                 .child(start)
         });
-        div()
-            .h(px(38.))
+        let frame = Frame::of(window, cx);
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let may_close = this.update(cx, |this, cx| this.may_close(window, cx));
+            if may_close.unwrap_or(true) {
+                window.remove_window();
+            }
+        };
+        let (at_left, at_right) = frame.buttons(close, cx);
+        let bar = frame.round_top(div(), frame::INSIDE);
+        let bar = bar.when(frame.is_ours(), |bar| self.move_with(bar, frame, cx));
+        bar.h(px(38.))
             .flex_none()
             .px_2()
             .flex()
@@ -799,6 +815,8 @@ impl Explorer {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.panel)
+            .mark(|| "toolbar".to_string())
+            .children(at_left)
             .child(places)
             .child(undo)
             .child(redo)
@@ -823,6 +841,8 @@ impl Explorer {
                         field_box(&self.search, window, cx)
                             .flex_none()
                             .w(px(180.))
+                            // Selecting text doesn't move the window
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                             .mark(|| "search".to_string()),
                     )
                     .child(div().text_xs().text_color(theme.muted).child(matches))
@@ -832,7 +852,38 @@ impl Explorer {
             .child(history)
             .child(colors)
             .child(menu)
+            .children(at_right)
             .into_any_element()
+    }
+
+    /// The toolbar moves the window where there is no other title bar
+    fn move_with(&self, bar: Div, frame: Frame, cx: &mut Context<Self>) -> Div {
+        let pressed = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            this.moves_window = event.click_count == 1;
+            if event.click_count == 2 && frame.can_maximize() {
+                frame::ask(Request::Maximize, window, cx);
+            }
+        });
+        // Not before the mouse moves, or there would be no second click
+        let moved = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            if this.moves_window && event.dragging() {
+                this.moves_window = false;
+                frame::ask(Request::Move, window, cx);
+            }
+        });
+        bar.on_mouse_down(MouseButton::Left, pressed)
+            .on_mouse_move(moved)
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moves_window = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moves_window = false),
+            )
+            .on_mouse_down(MouseButton::Right, |event, window, cx| {
+                frame::ask(Request::Menu(event.position), window, cx);
+            })
     }
 
     /// What the user should know or decide, below the toolbar
@@ -1051,7 +1102,7 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn status_bar(&self, cx: &App) -> AnyElement {
+    fn status_bar(&self, frame: Frame, cx: &App) -> AnyElement {
         let theme = cx.global::<Theme>();
         let store = self.store(cx);
         let place = store.place().map(|p| p.to_string()).unwrap_or_default();
@@ -1084,7 +1135,8 @@ impl Explorer {
             _ => String::new(),
         };
         let kind = store.shown().document_type().unwrap_or("").to_string();
-        div()
+        frame
+            .round_bottom(div(), frame::INSIDE)
             .h(px(24.))
             .flex_none()
             .px_3()
@@ -1127,17 +1179,12 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn move_border(
-        &mut self,
-        event: &DragMoveEvent<Border>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (x, width) = (event.event.position.x, window.viewport_size().width);
+    fn move_border(&mut self, event: &DragMoveEvent<Border>, cx: &mut Context<Self>) {
+        let (x, all) = (event.event.position.x, event.bounds);
         match event.drag(cx) {
-            Border::Side => self.side_width = f32::from(x).clamp(160., 600.),
+            Border::Side => self.side_width = f32::from(x - all.left()).clamp(160., 600.),
             Border::Inspector => {
-                self.inspector_width = f32::from(width - x).clamp(260., 900.);
+                self.inspector_width = f32::from(all.right() - x).clamp(260., 900.);
             }
         }
         cx.notify();
@@ -1221,7 +1268,8 @@ impl Render for Explorer {
                 ),
             false => div().flex_1().h_full().child(self.start(cx)),
         };
-        div()
+        let frame = Frame::of(window, cx);
+        let content = div()
             .key_context("Explorer")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1231,11 +1279,9 @@ impl Render for Explorer {
             .text_color(theme.text)
             .text_size(px(13.))
             .line_height(px(20.))
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<Border>, window, cx| {
-                    this.move_border(event, window, cx);
-                }),
-            )
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Border>, _, cx| {
+                this.move_border(event, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewDocument, _, cx| {
                 this.finish_all(cx);
                 match this.store(cx).would_lose_changes() || this.store(cx).place().is_some() {
@@ -1338,8 +1384,9 @@ impl Render for Explorer {
                     .children(side_border)
                     .child(main),
             )
-            .child(self.status_bar(cx))
-            .child(self.parts.overlays.clone())
+            .child(self.status_bar(frame, cx))
+            .child(self.parts.overlays.clone());
+        frame.around(content, window, cx)
     }
 }
 

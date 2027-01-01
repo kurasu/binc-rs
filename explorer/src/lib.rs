@@ -8,6 +8,7 @@ pub mod events;
 pub mod field;
 pub mod fields;
 pub mod forms;
+pub mod frame;
 pub mod history;
 pub mod icons;
 pub mod inspector;

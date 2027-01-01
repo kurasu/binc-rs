@@ -77,7 +77,6 @@ sets another one.
 
 - The version for browsers, which the old explorer had
 - Pictures can be replaced but not changed.
-- On Linux, a title bar where the desktop has none, see below
 
 Not tried: Linux and Windows, screen readers.
 
@@ -86,9 +85,11 @@ Not tried: Linux and Windows, screen readers.
 It was never built there. This is from reading its code and that of GPUI 0.3, and CI builds it for Linux once it runs. Nothing in it is only for a
 Mac: the keys use `ctrl`, the menu is a button in the window, and files and addresses open with what the desktop has.
 
-- **Without a title bar on some desktops.** With Wayland, GNOME leaves it to each program, and GPUI doesn't draw one either. Then
-  the window can't be moved or closed with the mouse, only with the keys of the desktop, or `ctrl-q`. The toolbar would have to do that. KDE
-  and X11 draw one.
+- With Wayland, GNOME leaves the title bar to each program, and GPUI doesn't draw one either. Then the toolbar is the title bar: it
+  moves the window, a double click makes it as large as the screen, a right click shows the menu of the desktop, and it has the buttons
+  that are set for the desktop, at the side where they are set. The edges change the size. It is the same with every desktop that
+  isn't known to draw title bars, which are KDE, sway and Hyprland (`WITH_TITLE_BARS` in `frame.rs`). With X11, the window manager draws them.
+  This was only tried with a desktop that the tests pretend to have. While a dialog is open, the toolbar doesn't move the window.
 - Choosing files needs `xdg-desktop-portal`, which most desktops have. Without it, there is a message, and files can still be
   given as arguments.
 - It is drawn with the graphics card, through wgpu. The font is IBM Plex Sans, and another one if that isn't installed.
@@ -139,7 +140,7 @@ its edits. The parts of the window only read the store: `tree.rs`, `inspector.rs
 `table.rs` shows arrays, of which it reads only what can be seen. It counts in rows and not in pixels, because there can be too many.
 `moving.rs` renames, deletes and restores what is on a server.
 `field.rs` is the field for text, `fields.rs` connects fields with values, and `overlays.rs` has menus, dialogs and questions.
-`calendar.rs` is the calendar, and `reasons.rs` has the words for connections that don't work.
+`frame.rs` has the title bar and the edges of the window for desktops without them. `calendar.rs` is the calendar, and `reasons.rs` has the words for connections that don't work.
 
 `conventions.rs` knows what the shared types mean, `events.rs` has the texts for times, and `rules.rs` the rules that the
 dialog in `forms/rule.rs` knows, all without drawing. `binc-conventions` finds the times of events, and has the edits that move and split them.

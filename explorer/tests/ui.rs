@@ -8,6 +8,7 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::transaction::Transaction;
 use binc_explorer::app::{self, Explorer};
+use binc_explorer::frame::{Pretended, Request};
 use binc_explorer::icons::Icons;
 use binc_explorer::places::{Place, Recent};
 use binc_explorer::services::Services;
@@ -18,8 +19,9 @@ use binc_explorer::widgets::Marks;
 use binc_login::Logins;
 use binc_repo::{Location, Repo, View};
 use gpui::{
-    Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, Pixels, Point,
-    VisualTestAppContext, Window, WindowHandle, point, prelude::*, px, size,
+    Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels,
+    Point, ResizeEdge, Tiling, VisualTestAppContext, Window, WindowButton, WindowButtonLayout,
+    WindowHandle, point, prelude::*, px, size,
 };
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -1254,6 +1256,94 @@ fn history() {
 }
 
 /// Finding, the list of commands, and the question before changes are lost
+/// As with GNOME and Wayland, where programs draw the title bar
+fn title_bar() {
+    let mut test = Test::open(&example("tasks"));
+    assert!(!test.is_drawn("window close") && !test.is_drawn("edge Top"));
+    let pretend = |test: &mut Test, tiling, layout| {
+        test.cx.update(|cx| {
+            cx.set_global(Pretended {
+                tiling,
+                layout,
+                controls: Default::default(),
+                asked: vec![],
+            })
+        });
+        test.draw();
+    };
+    let asked = |test: &mut Test| {
+        let asked = |cx: &mut App| std::mem::take(&mut cx.global_mut::<Pretended>().asked);
+        test.cx.update(asked)
+    };
+    pretend(&mut test, Tiling::default(), None);
+    test.picture("title bar");
+
+    // The bar moves the window, but what is in it doesn't
+    let (any, none, left) = (test.any(), Modifiers::default(), MouseButton::Left);
+    let free = test.part_of("toolbar", (0.5, 0.5));
+    test.click_at(free, left);
+    assert_eq!(asked(&mut test), []);
+    test.drag("toolbar", "node 14", (0.5, 0.5));
+    assert_eq!(asked(&mut test), [Request::Move]);
+    test.drag("search", "node 14", (0.5, 0.5));
+    test.drag("button undo", "node 14", (0.5, 0.5));
+    test.drag("node 1", "toolbar", (0.5, 0.5));
+    assert_eq!(asked(&mut test), []);
+    test.click_at(free, MouseButton::Right);
+    assert_eq!(asked(&mut test), [Request::Menu(free)]);
+    for click_count in [1, 2] {
+        let down = MouseDownEvent {
+            button: left,
+            position: free,
+            modifiers: none,
+            click_count,
+            first_mouse: false,
+        };
+        test.cx.simulate_event(any, down);
+        test.cx.simulate_mouse_up(any, free, left, none);
+    }
+    assert_eq!(asked(&mut test), [Request::Maximize]);
+
+    test.click("window minimize");
+    test.click("window maximize");
+    assert_eq!(asked(&mut test), [Request::Minimize, Request::Maximize]);
+    test.click("edge Left");
+    test.click("edge BottomRight");
+    let edges = [ResizeEdge::Left, ResizeEdge::BottomRight];
+    assert_eq!(asked(&mut test), edges.map(Request::Resize));
+
+    // Inside of the margin and the border
+    let before = test.part_of("toolbar", (0., 0.));
+    assert_eq!(before, point(px(11.), px(11.)));
+
+    // At the left half of the screen, with the buttons where somebody wants them
+    let layout = WindowButtonLayout {
+        left: [Some(WindowButton::Close), None, None],
+        right: [Some(WindowButton::Maximize), None, None],
+    };
+    let half = Tiling {
+        right: false,
+        ..Tiling::tiled()
+    };
+    pretend(&mut test, half, Some(layout));
+    assert!(test.is_drawn("edge Right") && !test.is_drawn("edge Left"));
+    assert!(!test.is_drawn("window minimize"));
+    test.act(app::SwitchColors);
+    test.picture("title bar at the side");
+    pretend(&mut test, Tiling::tiled(), None);
+    assert!(!test.is_drawn("edge Right"));
+    assert_eq!(test.part_of("toolbar", (0., 0.)), point(px(0.), px(0.)));
+    test.picture("title bar maximized");
+
+    // Closing asks about changes, as everywhere
+    pretend(&mut test, Tiling::default(), None);
+    test.transact(|tx| tx.set_name(node(1), "Summer party"));
+    test.click("window close");
+    test.picture("title bar question");
+    test.click("answer Don't save");
+    assert!(test.cx.update_window(any, |_, _, _| {}).is_err());
+}
+
 fn commands() {
     let mut test = Test::open(&example("tasks"));
     test.keys("cmd-f");
@@ -1940,7 +2030,7 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 20] = [
+    let all: [(&str, fn()); 21] = [
         ("typing", typing),
         ("values", values),
         ("tables", tables),
@@ -1955,6 +2045,7 @@ fn main() {
         ("comments", comments),
         ("history", history),
         ("commands", commands),
+        ("title_bar", title_bar),
         ("files", files),
         ("servers", servers),
         ("moving", moving),

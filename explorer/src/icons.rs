@@ -48,6 +48,9 @@ icons! {
     Trash = "M4.5 7h15M9 7V4h6v3M6.5 7l1 13h9l1-13M10.2 11v5M13.8 11v5";
     Large = "M9 4H4v5M15 20h5v-5M4 4l6.5 6.5M20 20l-6.5-6.5";
     Following = "M5 5v14M9.5 12H20M15.5 7.5 20 12l-4.5 4.5";
+    Minimize = "M6.5 12h11";
+    Maximize = "M6.5 6.5h11v11h-11z";
+    Restore = "M6 9h9v9H6zM9 9V6h9v9h-3";
     Refresh = "M20 12a8 8 0 1 1-2.5-5.8M20 4v4h-4";
 }
 

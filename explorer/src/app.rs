@@ -9,6 +9,7 @@ use crate::overlays::{Choice, Input, Overlays, Parts, Run};
 use crate::places::Place;
 use crate::services::Services;
 use crate::store::{Store, StoreEvent};
+use crate::table;
 use crate::theme::Theme;
 use crate::tree::{self, Tree};
 use crate::widgets::{
@@ -127,6 +128,7 @@ pub fn init(services: Services, cx: &mut App) {
     let mut keys = field::key_bindings(cx);
     keys.extend(overlays::key_bindings(cx));
     keys.extend(tree::key_bindings(cx));
+    keys.extend(table::key_bindings(cx));
     for command in COMMANDS.iter().filter(|c| !c.keys.is_empty()) {
         let action = (command.action)();
         let context =
@@ -641,6 +643,14 @@ impl Explorer {
             self.show_side(Side::Places, cx);
         }
         self.browser.update(cx, |b, cx| b.go_to(place, cx));
+    }
+
+    /// Show the tree again, if a table is in its place
+    fn close_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.inspector.read(cx).large_table(cx).cloned();
+        if let Some(table) = table {
+            table.update(cx, |table, cx| table.enlarge(false, window, cx));
+        }
     }
 
     fn show_columns(&mut self, cx: &mut Context<Self>) {
@@ -1181,13 +1191,17 @@ impl Render for Explorer {
             (panel.bg(theme.panel), self.border(Border::Side, cx))
         });
         let (side, side_border) = side.unzip();
+        let middle = match self.inspector.read(cx).large_table(cx) {
+            Some(table) => table.clone().into_any_element(),
+            None => self.tree.clone().into_any_element(),
+        };
         let main = match has_document {
             true => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
-                .child(div().flex_1().min_w_0().h_full().child(self.tree.clone()))
+                .child(div().flex_1().min_w_0().h_full().child(middle))
                 .child(self.border(Border::Inspector, cx))
                 .child(
                     div()
@@ -1284,6 +1298,7 @@ impl Render for Explorer {
                 this.show_commands(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToTree, window, cx| {
+                this.close_table(window, cx);
                 this.tree.focus_handle(cx).focus(window, cx);
             }))
             // These also work while the cursor is somewhere else

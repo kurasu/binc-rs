@@ -17,6 +17,7 @@ pub mod places;
 pub mod references;
 pub mod services;
 pub mod store;
+pub mod table;
 pub mod theme;
 pub mod tree;
 pub mod values;

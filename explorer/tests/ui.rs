@@ -462,7 +462,6 @@ fn values() {
         Ok(())
     });
     test.click("cell 1 0");
-    test.keys("cmd-a");
     test.write("9");
     test.picture("table");
     test.keys("enter");
@@ -470,6 +469,110 @@ fn values() {
         panic!("no table");
     };
     assert_eq!(array.elements::<f32>().unwrap(), [1., 2., 9., 4., 5., 6.]);
+}
+
+/// Tables that are larger than the window, and than the memory
+fn tables() {
+    use binc::array::Array;
+    let mut test = Test::new();
+    test.click("start New");
+    let id = test.transact(|tx| {
+        let id = tx.add_node("measurement", ROOT)?;
+        tx.set_name(id, "Temperatures")?;
+        let large = Array::zeros(binc::array::ElementType::F32, &[1_000_000_000_000, 300])?;
+        tx.set_attribute(id, "large", large)?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let array = |test: &mut Test, name: &str| match test.value(id, name) {
+        Some(AttributeValue::Array(array)) => array,
+        _ => panic!("no array"),
+    };
+    // Typing in an element, and going on with the keys
+    test.click("cell 2 1");
+    test.write("1.5");
+    test.keys("tab");
+    test.write("2.5");
+    test.keys("enter");
+    test.write("nothing");
+    test.keys("enter");
+    test.picture("table wrong");
+    test.keys("escape");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[2, 1]), Some(1.5));
+    assert_eq!(large.get::<f32>(&[2, 2]), Some(2.5));
+    // The last row and the last column
+    test.keys("cmd-down cmd-right");
+    assert!(test.is_drawn("cell 999999999999 299"));
+    assert!(!test.is_drawn("cell 2 1"));
+    test.write("7");
+    test.keys("enter");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[999_999_999_999, 299]), Some(7.));
+    // Somewhere else, with the position and with the scroll bar
+    test.click("position");
+    test.fill("input Position", "1000000000000, 0");
+    test.click("accept");
+    assert!(test.is_drawn("accept"), "it is outside");
+    test.fill("input Position", "123456789, 10");
+    test.click("accept");
+    assert!(test.is_drawn("cell 123456789 10"));
+    let top = test.part_of("scroll 0", (0.5, 0.01));
+    test.click_at(top, MouseButton::Left);
+    assert!(test.is_drawn("cell 0 10"));
+    // In the place of the tree
+    test.click("enlarge");
+    assert!(!test.is_drawn("node 1"));
+    test.keys("cmd-up cmd-left down down right");
+    test.picture("table large");
+    test.write("4");
+    test.keys("enter");
+    assert_eq!(array(&mut test, "large").get::<f32>(&[2, 1]), Some(4.));
+    test.keys("cmd-z");
+    assert_eq!(array(&mut test, "large").get::<f32>(&[2, 1]), Some(1.5));
+    test.keys("escape");
+    assert!(test.is_drawn("node 1"));
+
+    // More dimensions, rows, and the clipboard
+    test.transact(|tx| {
+        tx.remove_attribute(id, "large")?;
+        let numbers: Vec<u16> = (0..2 * 30 * 5).collect();
+        tx.set_attribute(id, "layers", Array::new(&[2, 30, 5], &numbers)?)
+    });
+    assert!(test.is_drawn("cell 0 0"));
+    test.click("Next 0");
+    test.click("cell 1 1");
+    test.keys("shift-down shift-right cmd-c");
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("156\t157\n161\t162"));
+    test.picture("table layers");
+    test.click("cell 4 2");
+    test.keys("right cmd-v");
+    let layers = array(&mut test, "layers");
+    assert_eq!(layers.get::<u16>(&[1, 5, 4]), Some(162));
+    assert_eq!(layers.get::<u16>(&[0, 5, 4]), Some(29));
+    // It doesn't fit there
+    test.keys("right cmd-v");
+    assert_eq!(layers.to_bytes(), array(&mut test, "layers").to_bytes());
+    test.right_click("cell 4 4");
+    test.picture("menu of a table");
+    test.click("choice Add a row below");
+    assert_eq!(array(&mut test, "layers").size(), [2, 31, 5]);
+    test.right_click("cell 5 4");
+    test.click("choice Remove the column");
+    let layers = array(&mut test, "layers");
+    assert_eq!(layers.size(), [2, 31, 4]);
+    assert_eq!(layers.get::<u16>(&[1, 5, 3]), Some(0));
+    assert_eq!(layers.get::<u16>(&[1, 6, 3]), Some(161));
+    // Somebody else adds a row while one types
+    test.click("cell 2 2");
+    test.write("5");
+    test.transact(|tx| tx.cut_array(id, "layers", 1, 0..1));
+    test.keys("enter");
+    assert_eq!(array(&mut test, "layers").get::<u16>(&[1, 2, 2]), Some(167));
+    test.picture("table changed");
+    test.keys("enter");
+    assert_eq!(array(&mut test, "layers").get::<u16>(&[1, 2, 2]), Some(5));
 }
 
 /// Dragging, the menu of a node, and columns
@@ -1639,9 +1742,10 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 17] = [
+    let all: [(&str, fn()); 18] = [
         ("typing", typing),
         ("values", values),
+        ("tables", tables),
         ("mouse", mouse),
         ("tasks", tasks),
         ("events", events),

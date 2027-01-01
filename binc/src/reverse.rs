@@ -575,9 +575,13 @@ fn merge_typing(steps: &mut Vec<Step>, last: Step) {
 }
 
 impl Step {
-    /// What is left of it if nobody knows the positions in texts any more
+    /// What is left of it if nobody knows the positions in texts and arrays any more
     pub fn without_positions(self) -> Vec<Step> {
         match self {
+            Step::Array(mut step) => {
+                step.give_up();
+                vec![Step::Array(step)]
+            }
             Step::SpliceText { .. } | Step::FormatText { .. } | Step::MoveText { .. } => {
                 self.lost().unwrap_or_default()
             }

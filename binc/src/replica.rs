@@ -1068,6 +1068,12 @@ impl Replica {
             self.selection = None;
             self.typing = None;
             self.pending.clear();
+            // What was given up can't be undone. There are no positions left that depend on it.
+            for index in &lost {
+                let given_up = self.drafts[*index].info.id;
+                let shifts = Shifts::default();
+                self.pending.push(Pending { shifts, given_up });
+            }
         }
         if count > 0 {
             self.sent = self.sent.saturating_sub(count);
@@ -1757,5 +1763,43 @@ mod tests {
 
         others(&mut replica, &|tx| tx.remove_node(NodeId::new(1)));
         assert_eq!(known(&replica), [true, false, false]);
+    }
+
+    /// The server has removed the history, so nobody can tell what has changed in an array since, and a change of it is given
+    /// up. It can't be undone then. Somebody else has defined the same attribute, so it has an alias here and an id there.
+    #[test]
+    fn undo_of_a_given_up_change_of_an_array() {
+        let root = NodeId::ROOT_NODE;
+        let rows = |rows: &[u32]| Array::new(&[rows.len()], rows).unwrap();
+        let set = |tx: &mut Transaction| tx.set_attribute(root, "rows", rows(&[1, 2, 3, 4]));
+        let mut others = Document::default();
+        others.transact(|tx| tx.set_name(root, "first")).unwrap();
+        let session = Uuid::from_u128(1);
+        let mut replica = Replica::resume(session, others.clone(), Unconfirmed::default());
+        replica.transact(set).unwrap();
+        // The size stays the same
+        let edit = |tx: &mut Transaction| {
+            tx.splice_array(root, "rows", 0, 0, 0, &rows(&[0]))?;
+            tx.splice_array(root, "rows", 0, 4, 1, &rows(&[]))
+        };
+        replica.transact(edit).unwrap();
+
+        others.transact(set).unwrap();
+        let others = others.compact(others.num_operations()).unwrap().unwrap();
+        let mut bytes = vec![];
+        let range = 0..others.num_operations();
+        others.journal.write_operations(range, &mut bytes).unwrap();
+        replica.restart();
+        replica.receive(&bytes).unwrap();
+        replica.update_view();
+        let known: Vec<_> = replica.drafts().map(|d| d.known.is_some()).collect();
+        assert_eq!(known, [true, false]);
+        let array = |replica: &Replica| match replica.nodes().node(root).unwrap().get("rows") {
+            Some(array) => array,
+            None => rows(&[]),
+        };
+        assert_eq!(array(&replica), rows(&[1, 2, 3, 4]));
+        replica.undo();
+        assert_eq!(array(&replica), rows(&[]));
     }
 }

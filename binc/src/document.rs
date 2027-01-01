@@ -293,11 +293,14 @@ impl Document {
         {
             // Typing a name is one edit per key. Only keep the last one. In a text, a word becomes one edit.
             let joined = operations[0].joined(last);
-            if joined.is_some() || operations[0].can_replace(last) {
+            let replaces = joined.is_some() || operations[0].can_replace(last);
+            let new = joined.as_ref().unwrap_or(&operations[0]);
+            // Somebody who reads the file has to know all ids that were used
+            if replaces && !last.is_last_use(new, &self.nodes) {
                 self.journal.truncate(length - 1);
-            }
-            if let Some(joined) = joined {
-                operations = vec![joined];
+                if let Some(joined) = joined {
+                    operations = vec![joined];
+                }
             }
         }
         self.journal.append(Journal::from_operations(operations)?);

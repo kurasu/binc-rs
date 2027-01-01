@@ -804,10 +804,26 @@ impl Operation {
     /// A type, an attribute or a tag can be used without a name, and nothing new may get its id then. Names, nodes
     /// and comments are counted where they are added.
     fn mark_used(&self, nodes: &mut NodeStore) {
+        self.for_each_used(|kind, id| nodes.mark_used(kind, id));
+    }
+
+    /// Whether the next ids for new things would change without this operation, if there is `other` instead
+    pub(crate) fn is_last_use(&self, other: &Operation, nodes: &NodeStore) -> bool {
+        let mut result = false;
+        self.for_each_used(|kind, id| {
+            let mut is_used = nodes.has_name(kind, id);
+            other.for_each_used(|k, i| is_used |= k == kind && i >= id);
+            result |= !is_used;
+        });
+        result
+    }
+
+    /// The ids that this operation uses, which can be without a name
+    fn for_each_used(&self, mut f: impl FnMut(IdKind, usize)) {
         let mut mark = |kind, id| {
             // An alias only counts where it is made
             if id < FIRST_ALIAS {
-                nodes.mark_used(kind, id);
+                f(kind, id);
             }
         };
         match self {
@@ -827,6 +843,12 @@ impl Operation {
             | Operation::RemoveAttribute { attribute, .. }
             | Operation::SetUnit { attribute, .. } => mark(IdKind::Attribute, *attribute),
             Operation::FormatText { format, .. } => mark(IdKind::Attribute, *format),
+            // It can make the attribute
+            Operation::MoveText { to, .. } => {
+                if let Field::Attribute(attribute) = to.field {
+                    mark(IdKind::Attribute, attribute);
+                }
+            }
             Operation::SetTag { tag, .. } | Operation::RemoveTag { tag, .. } => {
                 mark(IdKind::Tag, *tag);
             }

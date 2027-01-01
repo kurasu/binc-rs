@@ -5,6 +5,7 @@ use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::{repair, rescue};
+use binc::text::TextId;
 use binc::transaction::Transaction;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
@@ -1191,6 +1192,34 @@ fn ids_without_names_are_used() {
     };
     assert!(doc.transact(fails).is_err());
     assert_eq!(ids(&mut doc), (10, 5, 4));
+    // Moving text can make an attribute
+    let text = |attribute| TextId::attribute(node, attribute);
+    doc.apply(Operation::SetAttribute {
+        node,
+        attribute: 1,
+        value: AttributeValue::String("text".into()),
+    })
+    .unwrap();
+    doc.apply(Operation::MoveText {
+        from: text(1),
+        start: 0,
+        length: 4,
+        to: text(12),
+        at: 0,
+    })
+    .unwrap();
+    assert_eq!(ids(&mut doc).0, 13);
+
+    // An edit replaces the one before it only if no id is forgotten that way
+    let set_type = |type_id| Operation::SetType { node, type_id };
+    let length = doc.journal.len();
+    doc.apply(set_type(6)).unwrap();
+    doc.apply(set_type(7)).unwrap();
+    assert_eq!(doc.journal.len(), length + 1);
+    doc.apply(set_type(0)).unwrap();
+    assert_eq!(doc.journal.len(), length + 2);
+    let mut read = Document::read(&mut save(&doc).as_slice()).unwrap();
+    assert_eq!((ids(&mut doc).2, ids(&mut read).2), (8, 8));
 }
 
 /// What can't be read because of an unknown operation is not damaged, and isn't left out of a repaired file (SP8)

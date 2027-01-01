@@ -305,6 +305,17 @@ impl NodeStore {
         name.unwrap_or_else(|| format!("Tag #{id}"))
     }
 
+    /// Whether a type, an attribute or a tag has a name
+    pub(crate) fn has_name(&self, kind: IdKind, id: usize) -> bool {
+        let names = match kind {
+            IdKind::Type => &self.type_names,
+            IdKind::Attribute => &self.attribute_names,
+            IdKind::Tag => &self.tag_names,
+            IdKind::Node | IdKind::Comment | IdKind::Source => return false,
+        };
+        names.get(id).is_some()
+    }
+
     /// Don't use an id for something new again
     pub(crate) fn mark_used(&mut self, kind: IdKind, id: usize) {
         if id >= FIRST_ALIAS {

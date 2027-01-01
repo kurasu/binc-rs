@@ -150,7 +150,7 @@ fn undo_of_merged_edits() {
 /// Undo never leaves somebody's number with a unit that they didn't mean
 #[test]
 fn undo_after_edits_of_others() {
-    let cases: [(Edit, Edit, &str); 6] = [
+    let cases: [(Edit, Edit, &str); 7] = [
         // They changed the number, which they saw in euros
         (euros, |tx| tx.set_attribute(ROOT, "price", 2), "2 EUR"),
         (
@@ -170,6 +170,15 @@ fn undo_after_edits_of_others() {
             "1 USD",
         ),
         (euros, |tx| tx.remove_attribute(ROOT, "price"), "none"),
+        // They set again what was there in the middle of the edit
+        (
+            |tx| {
+                tx.set_attribute_with_unit(ROOT, "price", 1, "EUR")?;
+                tx.set_attribute_with_unit(ROOT, "price", 2, "EUR")
+            },
+            |tx| tx.set_attribute_with_unit(ROOT, "price", 1, "EUR"),
+            "1 EUR",
+        ),
         // Something else
         (euros, |tx| tx.set_name(ROOT, "theirs"), "100 JPY"),
     ];

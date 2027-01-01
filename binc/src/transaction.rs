@@ -131,6 +131,8 @@ impl<'a> Transaction<'a> {
     /// Make the steps of undoing or redoing a transaction
     pub(crate) fn apply_steps(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<()> {
         let mut left_out: Vec<ArrayStep> = vec![];
+        // Attributes that others have changed. What the edit had set there before could be the same as their value.
+        let mut changed = BTreeSet::new();
         // Nodes whose text stays there
         let mut kept = BTreeSet::new();
         let steps: Vec<_> = steps.into_iter().collect();
@@ -187,6 +189,21 @@ impl<'a> Transaction<'a> {
                 Step::Keep { from, .. } => Some(*from),
                 _ => None,
             };
+            let attribute = match &step {
+                Step::SetAttribute {
+                    node, attribute, ..
+                }
+                | Step::SetUnit {
+                    node, attribute, ..
+                } => Some((
+                    self.nodes.resolve(*node),
+                    self.nodes.resolve_id(IdKind::Attribute, *attribute),
+                )),
+                _ => None,
+            };
+            if attribute.is_some_and(|attribute| changed.contains(&attribute)) {
+                continue;
+            }
             let count = self.operations.len();
             let array = match &step {
                 Step::Array(step) => Some(step.clone()),
@@ -195,6 +212,7 @@ impl<'a> Transaction<'a> {
             self.apply_step(step)?;
             if self.operations.len() == count {
                 left_out.extend(array);
+                changed.extend(attribute);
                 kept.extend(source.map(|id| self.nodes.resolve(id)));
             }
         }

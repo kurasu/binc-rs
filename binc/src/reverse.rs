@@ -312,6 +312,14 @@ pub(crate) struct Difference {
     arrays_done: Vec<(NodeId, usize)>,
 }
 
+/// What changes for everything afterwards if some changes are made instead of others
+pub(crate) fn instead_of(planned: &[Shift], done: &[Shift]) -> Shifts {
+    let same = planned.iter().zip(done).take_while(|(a, b)| a == b);
+    let same = same.count();
+    let undone = planned[same..].iter().rev().filter_map(|s| s.inverse());
+    undone.chain(done[same..].iter().copied()).collect()
+}
+
 impl Difference {
     pub fn new(steps: &[Step], aliases: &AliasMap) -> Difference {
         let array = |step: &Step| match step {
@@ -361,10 +369,7 @@ impl Difference {
 
     pub fn correct<S: StepList>(&self, earlier: &mut [S], aliases: &AliasMap) {
         let Difference { planned, done, .. } = self;
-        let same = planned.iter().zip(done).take_while(|(a, b)| a == b);
-        let same = same.count();
-        let undone = planned[same..].iter().rev().filter_map(|s| s.inverse());
-        let mut shifts = undone.chain(done[same..].iter().copied()).collect();
+        let mut shifts = instead_of(planned, done);
         shift_steps(earlier.iter_mut().rev(), &mut shifts, aliases);
 
         if self.arrays != self.arrays_done {

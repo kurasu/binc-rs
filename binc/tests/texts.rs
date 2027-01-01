@@ -933,3 +933,86 @@ fn undo_before_an_edit_that_was_given_up() {
     a.update_view();
     assert_eq!(show(&a), "ab");
 }
+
+/// A change that was sent is given up here, because somebody has removed the node that it names. When they undo that before the
+/// server has the change, it is accepted after all.
+#[test]
+fn a_change_that_is_accepted_after_it_was_given_up() {
+    let start = || {
+        let mut server = Server::new("bc");
+        server.change(|tx| tx.add_node("", ROOT).map(|_| ()));
+        let mut a = server.client(1);
+        let node = a.nodes().root().children[0];
+        a.transact(|tx| {
+            splice(1, 0, "x")(tx)?;
+            tx.set_name(node, "name")
+        })
+        .unwrap();
+        (server, a, node)
+    };
+    // Returns what is shown before the server accepts what was sent
+    let give_up_and_accept = |server: &mut Server, a: &mut Replica, sent: &Replica, node| {
+        server.0.mark_synced();
+        server.change(|tx| tx.remove_node(node));
+        server.update(a);
+        assert_eq!(a.drafts().next().unwrap().known, None);
+        let shown = show(a);
+        server.0.undo();
+        server.accept(sent).unwrap();
+        server.update(a);
+        shown
+    };
+    let copy = |a: &Replica| {
+        let session = Uuid::from_u128(2);
+        Replica::resume(session, a.confirmed().clone(), a.unconfirmed())
+    };
+
+    // The server knows that the second letter was typed after the first one, because they were sent together
+    let (mut server, mut a, node) = start();
+    a.set_selection(Some(cursor(&a, 2)));
+    a.transact(splice(2, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 3)));
+    a.mark_sent(2);
+    let sent = copy(&a);
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("byc", "bxyc"));
+    assert_eq!(a.selection(), Some(cursor(&a, 3)));
+    a.undo();
+    assert_eq!(show(&a), "bxc");
+
+    // Here it was typed in front of the first one
+    let (mut server, mut a, node) = start();
+    a.transact(splice(1, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 2)));
+    a.mark_sent(2);
+    let sent = copy(&a);
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("byc", "byxc"));
+    assert_eq!(a.selection(), Some(cursor(&a, 2)));
+    a.undo();
+    assert_eq!(show(&a), "bxc");
+
+    // The same if they are removed again
+    let (mut server, mut a, node) = start();
+    a.transact(splice(0, 2, "")).unwrap();
+    a.mark_sent(2);
+    let sent = copy(&a);
+    a.transact(splice(1, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 2)));
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("cy", "cy"));
+    assert_eq!(a.selection(), Some(cursor(&a, 2)));
+    a.undo();
+    assert_eq!(show(&a), "c");
+
+    // What was not sent is made without it, so it doesn't remove its letter
+    let (mut server, mut a, node) = start();
+    a.mark_sent(1);
+    let sent = copy(&a);
+    a.transact(splice(0, 2, "")).unwrap();
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("c", "xc"));
+    server.accept(&a).unwrap();
+    server.update(&mut a);
+    assert_eq!((&*show(&a), a.drafts().len()), ("xc", 0));
+}

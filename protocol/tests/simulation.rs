@@ -1088,6 +1088,9 @@ fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
         .collect();
     let removed = accepted.iter().flat_map(|(_, _, c)| &c.removed);
     let removed: BTreeSet<_> = removed.copied().collect();
+    // The server can accept a change after the client has given it up, because it was sent before. If the user removes its
+    // letters in between, in the same edit as others, then only those are removed.
+    let is_back = |peer: usize, id: &Uuid| stored.contains(id) && peers[peer].given_up.contains(id);
     for (peer, id, change) in &all {
         let is_stored = stored.contains(id);
         for letter in change.inserted.iter().filter(|c| !unsure.contains(c)) {
@@ -1095,7 +1098,7 @@ fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
             let is_there = places.contains_key(letter);
             // It can be in the other document
             assert!(
-                is_there == is_expected || !is_stored,
+                is_there == is_expected || !is_stored || (is_there && is_back(*peer, id)),
                 "{peer} typed {}, {is_there}",
                 *letter as u32 & 0x7fff
             );
@@ -1109,7 +1112,10 @@ fn check_letters(nodes: &NodeStore, peers: &[Peer], stored: &[Uuid]) {
             );
         }
     }
-    for letter in removed.iter().filter(|c| !unsure.contains(c)) {
+    let back = all.iter().filter(|(peer, id, _)| is_back(*peer, id));
+    let back: BTreeSet<_> = back.flat_map(|(_, _, c)| &c.inserted).collect();
+    let sure = |c: &&char| !unsure.contains(c) && !back.contains(c);
+    for letter in removed.iter().filter(sure) {
         assert!(!places.contains_key(letter), "{letter:?} was removed");
     }
     // What was typed after one that was given up doesn't know its letters any more

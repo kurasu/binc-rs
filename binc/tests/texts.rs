@@ -901,3 +901,35 @@ fn editing_an_array_in_an_older_copy() {
         assert_eq!(last.known.is_some(), is_replaced);
     }
 }
+
+/// Others have moved the rows that an edit changes, which isn't in the view yet. So that edit can't be undone, but the one before
+/// it can, and its letter isn't where it was.
+#[test]
+fn undo_before_an_edit_that_was_given_up() {
+    let rows = |n: usize| Array::new(&[n], &vec![7u32; n]).unwrap();
+    let mut server = Server::new("b");
+    server.change(|tx| tx.set_attribute(ROOT, "rows", rows(4)));
+    let mut a = server.client(1);
+    a.transact(splice(0, 0, "a")).unwrap();
+    server.accept(&a).unwrap();
+    server.update(&mut a);
+
+    let known = a.revision();
+    server.change(|tx| tx.splice_array(ROOT, "rows", 0, 0, 1, &rows(0)));
+    let mut bytes = vec![];
+    let journal = &server.0.journal;
+    journal
+        .write_operations(known..journal.len(), &mut bytes)
+        .unwrap();
+    a.receive(&bytes).unwrap();
+    a.transact(|tx| {
+        splice(0, 1, "")(tx)?;
+        tx.update_array(ROOT, "rows", &[0], &rows(1))
+    })
+    .unwrap();
+    assert_eq!(show(&a), "b");
+    a.undo();
+    assert_eq!(show(&a), "b");
+    a.update_view();
+    assert_eq!(show(&a), "ab");
+}

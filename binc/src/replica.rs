@@ -1431,6 +1431,7 @@ impl Replica {
             && let Some(entry) = self.undo.pop()
         {
             let Some(steps) = entry.steps else {
+                self.pass_given_up(&entry.drafts);
                 continue;
             };
             let (reversal, difference) = self.apply_steps(steps);
@@ -1442,6 +1443,23 @@ impl Replica {
                 break;
             }
         }
+    }
+
+    /// What was given up as it was made can't be undone, but it stays in the view until that is updated. The edits before it
+    /// don't have their positions in that.
+    fn pass_given_up(&mut self, ids: &[Uuid]) {
+        let is_it = |draft: &&Draft| ids.iter().any(|id| draft.is(Some(*id)));
+        let Some(draft) = self.drafts.iter().find(is_it) else {
+            return;
+        };
+        let operations = draft.operations.iter();
+        let mut shifts: Shifts = operations.filter_map(|o| o.shift(&self.aliases)).collect();
+        shift_steps(self.undo.iter_mut().rev(), &mut shifts, &self.aliases);
+        let mut moved = Moved::default();
+        let confirmed = &self.confirmed.nodes;
+        draft.note(&mut moved, confirmed, &self.aliases, &self.nodes);
+        let steps = self.undo.iter_mut().filter_map(StepList::steps).flatten();
+        forget_positions(steps, &moved, |kind, id| self.aliases.resolve(kind, id));
     }
 
     pub fn redo(&mut self) {

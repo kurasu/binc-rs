@@ -1,9 +1,11 @@
+use binc::attributes::AttributeValue;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation, Problem};
 use binc::journal::Journal;
 use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::{repair, rescue};
+use binc::transaction::Transaction;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 const HEADER: &[u8] = b"binc\0\0\0\x01";
@@ -1143,4 +1145,98 @@ fn a_tag_is_set_only_once() {
     // The second time changed nothing, so there is nothing to undo but the first
     doc.undo();
     assert!(doc.nodes.root().tags.is_empty());
+}
+
+/// An id can be on a node without having a name. Nothing new gets it, or it would replace that value (SP5).
+#[test]
+fn ids_without_names_are_used() {
+    let mut doc = Document::default();
+    let node = NodeId::ROOT_NODE;
+    let set = |attribute| Operation::SetAttribute {
+        node,
+        attribute,
+        value: AttributeValue::Bool(true),
+    };
+    doc.apply(set(0)).unwrap();
+    doc.apply(set(7)).unwrap();
+    doc.apply(Operation::SetTag { node, tag: 4 }).unwrap();
+    doc.apply(Operation::SetType { node, type_id: 3 }).unwrap();
+    let ids = |doc: &mut Document| {
+        let make =
+            |tx: &mut Transaction| Ok((tx.attribute_id("a")?, tx.tag_id("t")?, tx.type_id("x")?));
+        let ids = doc.transact(make).unwrap();
+        doc.undo();
+        ids
+    };
+    assert_eq!(ids(&mut doc), (8, 5, 4));
+    // Undo gives the same as reading the file
+    assert_eq!(ids(&mut doc), (8, 5, 4));
+    let mut read = Document::read(&mut save(&doc).as_slice()).unwrap();
+    assert_eq!(ids(&mut read), (8, 5, 4));
+    // Also if the attribute is gone, or an edit failed
+    let attribute = 9;
+    let (set, remove) = (
+        set(attribute),
+        Operation::RemoveAttribute { node, attribute },
+    );
+    doc.apply(set.clone()).unwrap();
+    doc.apply(remove).unwrap();
+    assert_eq!(ids(&mut doc).0, 10);
+    let fails = |tx: &mut Transaction| {
+        tx.apply(Operation::SetTag { node, tag: 20 })?;
+        tx.apply(Operation::SetTag {
+            node: NodeId::new(99),
+            tag: 0,
+        })
+    };
+    assert!(doc.transact(fails).is_err());
+    assert_eq!(ids(&mut doc), (10, 5, 4));
+}
+
+/// What can't be read because of an unknown operation is not damaged, and isn't left out of a repaired file (SP8)
+#[test]
+fn newer_files_are_not_damaged() {
+    let unknown = |operation| {
+        let data = vec![];
+        Operation::UnknownOperation { operation, data }
+    };
+    let node = NodeId::new(5);
+    let name = || Operation::SetName {
+        node,
+        name: "a".into(),
+    };
+    let encode = |operations: &[Operation]| {
+        let mut bytes = HEADER.to_vec();
+        operations.iter().for_each(|o| o.write(&mut bytes).unwrap());
+        bytes
+    };
+    // An unknown edit, and a name for a node that it may have added
+    let bytes = encode(&[unknown(50), name()]);
+    let (doc, problem) = load(&bytes);
+    assert!(
+        matches!(
+            problem,
+            Some(Problem::NeedsNewerVersion { revision: 2, .. })
+        ),
+        "{problem:?}"
+    );
+    assert_eq!((doc.revision(), doc.is_complete()), (1, false));
+    assert!(rescue(&mut bytes.as_slice()).is_err());
+    assert!(problem.unwrap().to_string().contains("newer version"));
+
+    // This one changes no node, so it can't be the reason
+    let (_, problem) = load(&encode(&[unknown(180), name()]));
+    assert!(matches!(
+        problem,
+        Some(Problem::Invalid { revision: 2, .. })
+    ));
+    // And this can't be read in any version
+    let mut bytes = encode(&[unknown(50)]);
+    bytes.extend(encode(&[name()])[HEADER.len()..].iter());
+    let end = bytes.len();
+    bytes[end - 1] = 0xFF;
+    assert!(matches!(
+        load(&bytes).1,
+        Some(Problem::Invalid { revision: 2, .. })
+    ));
 }

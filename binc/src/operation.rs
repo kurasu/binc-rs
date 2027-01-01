@@ -4,7 +4,7 @@ use crate::attributes::{AttributeValue, Image, attribute_type};
 use crate::comments::{Comment, CommentId};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
-use crate::node_store::NodeStore;
+use crate::node_store::{FIRST_ALIAS, NodeStore};
 use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
@@ -797,7 +797,42 @@ impl Operation {
                 }
             }
         }
+        self.mark_used(nodes);
         Ok(())
+    }
+
+    /// A type, an attribute or a tag can be used without a name, and nothing new may get its id then. Names, nodes
+    /// and comments are counted where they are added.
+    fn mark_used(&self, nodes: &mut NodeStore) {
+        let mut mark = |kind, id| {
+            // An alias only counts where it is made
+            if id < FIRST_ALIAS {
+                nodes.mark_used(kind, id);
+            }
+        };
+        match self {
+            Operation::AddNode { node_type: id, .. } | Operation::SetType { type_id: id, .. } => {
+                mark(IdKind::Type, *id);
+            }
+            Operation::SetAttribute {
+                attribute, value, ..
+            } => {
+                mark(IdKind::Attribute, *attribute);
+                if let AttributeValue::Text(text) = value {
+                    text.all_formats()
+                        .for_each(|(format, _)| mark(IdKind::Attribute, format));
+                }
+            }
+            Operation::SetArray { attribute, .. }
+            | Operation::RemoveAttribute { attribute, .. }
+            | Operation::SetUnit { attribute, .. } => mark(IdKind::Attribute, *attribute),
+            Operation::FormatText { format, .. } => mark(IdKind::Attribute, *format),
+            Operation::SetTag { tag, .. } | Operation::RemoveTag { tag, .. } => {
+                mark(IdKind::Tag, *tag);
+            }
+            // The others need an attribute that is there already
+            _ => {}
+        }
     }
 
     /// Call a function for every id, with its kind, and whether it is that of something new. An id that is

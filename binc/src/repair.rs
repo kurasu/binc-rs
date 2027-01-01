@@ -113,12 +113,11 @@ fn repair_with<T: Read>(r: &mut T, is_rescue: bool) -> Result<Repaired, Error> {
 
         let revision = index + 1;
         if let Err(reason) = fixed.apply(&mut nodes) {
-            let problem = Problem::Invalid {
-                revision,
-                reason: reason.clone(),
-            };
-            // An array that is too large for this program is not damage
-            if !is_rescue || reason == InvalidOperation::TooLarge {
+            let is_too_large = reason == InvalidOperation::TooLarge;
+            let problem = Problem::invalid(revision, reason, nodes.is_complete());
+            // An array that is too large for this program is not damage, and neither is what it doesn't know
+            let is_damage = matches!(problem, Problem::Invalid { .. }) && !is_too_large;
+            if !is_rescue || !is_damage {
                 return Err(problem.into());
             }
             journal.truncate(journal.previous_boundary(revision));

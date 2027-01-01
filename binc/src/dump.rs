@@ -164,7 +164,9 @@ pub fn dump_info(loaded: &Loaded) -> String {
     let problem = match &loaded.problem {
         None => "none".to_string(),
         Some(Problem::Torn) => "torn".to_string(),
-        Some(Problem::Invalid { revision, .. }) => format!("invalid {revision}"),
+        Some(
+            Problem::Invalid { revision, .. } | Problem::NeedsNewerVersion { revision, .. },
+        ) => format!("invalid {revision}"),
         Some(Problem::Checkpoint { revision }) => format!("checkpoint {revision}"),
     };
     let document = &loaded.document;

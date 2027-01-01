@@ -148,7 +148,7 @@ impl Document {
         let mut invalid = None;
         if let Err((index, reason)) = Operation::apply_all(journal.operations(), &mut nodes) {
             let revision = index + 1;
-            let problem = Problem::Invalid { revision, reason };
+            let problem = Problem::invalid(revision, reason, nodes.is_complete());
             invalid = Some((journal.previous_boundary(revision), problem));
         }
 
@@ -156,7 +156,8 @@ impl Document {
             let end = journal.len();
             if let Err((index, reason)) = Operation::apply_all(&incomplete, &mut nodes) {
                 let revision = end + index + 1;
-                invalid = Some((end, Problem::Invalid { revision, reason }));
+                let problem = Problem::invalid(revision, reason, nodes.is_complete());
+                invalid = Some((end, problem));
             }
             nodes = compute_nodes(&journal, end);
         }
@@ -385,7 +386,8 @@ impl Document {
         let operations = &self.journal.operations()[from..];
         if let Err((index, reason)) = Operation::apply_all(operations, &mut self.nodes) {
             let revision = from + index + 1;
-            problem = Some(Problem::Invalid { revision, reason });
+            let is_complete = self.nodes.is_complete();
+            problem = Some(Problem::invalid(revision, reason, is_complete));
         }
         if problem.is_none() {
             let wrong = self.journal.find_wrong_checkpoint(from);

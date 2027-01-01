@@ -51,8 +51,16 @@ pub(crate) struct Backup {
     sources: BTreeMap<usize, Option<Source>>,
     /// The aliases of nodes that were removed
     removed: BTreeSet<NodeId>,
-    /// The next ids of a node and a comment, and whether the document was complete
-    state: Option<(usize, usize, bool)>,
+    state: Option<State>,
+}
+
+/// What a backup always has
+struct State {
+    next_node_id: usize,
+    next_comment_id: usize,
+    /// Of types, attributes and tags
+    next_ids: [usize; 3],
+    is_complete: bool,
 }
 
 fn check_index(index: usize, count: usize) -> Result {
@@ -156,7 +164,13 @@ impl NodeStore {
     /// replaced already.
     pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
         if backup.state.is_none() {
-            backup.state = Some((self.next_node_id, self.comments.next_id, self.is_complete));
+            let names = [&self.type_names, &self.attribute_names, &self.tag_names];
+            backup.state = Some(State {
+                next_node_id: self.next_node_id,
+                next_comment_id: self.comments.next_id,
+                next_ids: names.map(|names| names.next),
+                is_complete: self.is_complete,
+            });
             if let Some(aliases) = &self.aliases {
                 backup.removed.clone_from(&aliases.removed);
             }
@@ -252,10 +266,15 @@ impl NodeStore {
             };
             names.restore(id, name);
         }
-        if let Some((next_node_id, next_comment_id, is_complete)) = backup.state {
-            self.comments.next_id = next_comment_id;
-            self.next_node_id = next_node_id;
-            self.is_complete = is_complete;
+        if let Some(state) = backup.state {
+            self.comments.next_id = state.next_comment_id;
+            self.next_node_id = state.next_node_id;
+            self.is_complete = state.is_complete;
+            [
+                self.type_names.next,
+                self.attribute_names.next,
+                self.tag_names.next,
+            ] = state.next_ids;
             if let Some(aliases) = &mut self.aliases {
                 aliases.removed = backup.removed;
             }
@@ -293,8 +312,15 @@ impl NodeStore {
                 let next = &mut aliases.next[kind as usize];
                 *next = (id + 1).max(*next);
             }
-        } else if kind == IdKind::Node {
-            self.next_node_id = self.next_node_id.max(id + 1);
+            return;
+        }
+        match kind {
+            IdKind::Node => self.next_node_id = self.next_node_id.max(id + 1),
+            IdKind::Type => self.type_names.mark_used(id),
+            IdKind::Attribute => self.attribute_names.mark_used(id),
+            IdKind::Tag => self.tag_names.mark_used(id),
+            // Those have all that was ever used
+            IdKind::Comment | IdKind::Source => {}
         }
     }
 

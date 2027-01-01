@@ -2,12 +2,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Names of types, attributes or tags. Two ids never have the same name.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct NameDictionary {
     // A map, since an id comes from the file and may be large
     names: BTreeMap<usize, Arc<str>>,
     ids: BTreeMap<Arc<str>, usize>,
+    /// The id after the highest one that was ever used, also without a name
+    pub(crate) next: usize,
 }
+
+/// Only the names count
+impl PartialEq for NameDictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.names == other.names
+    }
+}
+
+impl Eq for NameDictionary {}
 
 impl NameDictionary {
     pub(crate) fn insert(&mut self, id: usize, name: &str) {
@@ -15,6 +26,12 @@ impl NameDictionary {
         let name: Arc<str> = name.into();
         self.names.insert(id, name.clone());
         self.ids.insert(name, id);
+        self.mark_used(id);
+    }
+
+    /// A node can have an id that has no name. Nothing new gets that id.
+    pub(crate) fn mark_used(&mut self, id: usize) {
+        self.next = self.next.max(id + 1);
     }
 
     fn remove(&mut self, id: usize) {
@@ -47,11 +64,9 @@ impl NameDictionary {
         self.names.iter().map(|(id, name)| (*id, &**name))
     }
 
-    /// The id after the highest one in use
+    /// The id for something new: the one after the highest that was ever used (SP5)
     pub(crate) fn next_id(&self, first: usize) -> usize {
-        self.names
-            .last_key_value()
-            .map_or(first, |(id, _)| (id + 1).max(first))
+        self.next.max(first)
     }
 
     pub fn len(&self) -> usize {

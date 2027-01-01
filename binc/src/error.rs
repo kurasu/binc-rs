@@ -143,9 +143,25 @@ pub enum Problem {
         revision: usize,
         reason: InvalidOperation,
     },
+    /// The operation that would lead to `revision` is invalid, but there is one before it that this version doesn't
+    /// know, and that may be the reason (SP8). So the file is not damaged, and needs a newer version.
+    NeedsNewerVersion {
+        revision: usize,
+        reason: InvalidOperation,
+    },
     /// The checkpoint at `revision` doesn't match the operations between the one before and this one (SP12), so there
     /// is damage. Nothing is left out.
     Checkpoint { revision: usize },
+}
+
+impl Problem {
+    /// An operation is invalid for nodes that are `is_complete` or not
+    pub(crate) fn invalid(revision: usize, reason: InvalidOperation, is_complete: bool) -> Problem {
+        match is_complete || reason == InvalidOperation::TooLarge {
+            true => Problem::Invalid { revision, reason },
+            false => Problem::NeedsNewerVersion { revision, reason },
+        }
+    }
 }
 
 impl Display for Problem {
@@ -155,6 +171,10 @@ impl Display for Problem {
             Problem::Invalid { revision, reason } => {
                 write!(f, "operation {revision} is invalid: {reason}")
             }
+            Problem::NeedsNewerVersion { revision, reason } => write!(
+                f,
+                "a newer version of the program is needed to read operation {revision} and what follows: {reason}"
+            ),
             Problem::Checkpoint { revision } => write!(
                 f,
                 "the checkpoint at operation {revision} doesn't match, so the data before it is damaged"

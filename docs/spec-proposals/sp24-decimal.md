@@ -1,95 +1,121 @@
-# SP24: Exact numbers
+# SP24: Exact numbers, as a part of units
 
-Status: **proposal** of 2027-01-01, for the spec owner. Nothing is built. Format change: one new operation, which depends on nothing else in v1.2. So it [could also be in v1.1](#v11-or-v12).
+Status: **proposal** of 2027-01-01, for the spec owner, [rewritten](#changes) around their idea: the unit says how many digits are behind the point. Nothing is built. Format change: one more field in [`Set Unit`](sp21-units.md), which existing files don't need.
 
-A number with digits behind the point that is exactly what somebody typed: 12.50.
+A number with digits behind the point that is exactly what somebody typed: 19.99 EUR.
 
 ## Problem
 
 Money is a `float 64` today. 12.50 becomes 12.5, and 0.1 + 0.2 isn't 0.3. A sum of many amounts can be off by a cent, and two programs that add in another order can disagree.
 
-A whole number of cents is exact. But then every generic tool shows 1250 EUR, and each program has to know which attributes are in cents.
-
-[Units](sp21-units.md#money) left this open, and [expenses](../conventions-ideas.md#12-expenses) wait for it.
+A whole number of cents is exact. But then every generic tool shows 1999 EUR, and each program has to know which attributes are in cents.
 
 ## Proposal
 
-### Set Decimal (91)
+### One more field in Set Unit (167)
 
 | Bytes | Type | Payload |
 |---|---|---|
 | 1+ | varint | Node ID |
 | 1+ | varint | Attribute ID |
-| 8 | int 64 | the number without its point |
-| 1 | uint 8 | how many of its digits are behind the point, 0 to 18 |
+| 1+ | string | unit, or empty for none |
+| **1** | **uint 8** | **how many digits are behind the point. If it is missing, 0.** |
 
 ```
-price = 12.50     a4 0b 00 00 00 00 00 00 00 00 04 e2 02
+price = 1999               Set Int 16   b6 04 00 00 07 cf
+price is in EUR, with 2    Set Unit     58 07 00 00 03 45 55 52 02
 ```
 
-- **It is a number like all others.** Its unit is set with [`Set Unit`](sp21-units.md), by the same rules.
-- **12.50 and 12.5 are two values,** so what was typed is kept. In comparisons and sorting, they are the same number.
-- **More than 18 digits behind the point are invalid.**
-- It can be the value of a format in a text. It can't be the element of an array, where 9 bytes for each would be slow to read. A column of money is an array of `int 64`, or a cell for each amount.
+Everybody sees 19.99 EUR.
+
+- **The value stays an ordinary whole number.** There is no new type, and adding amounts is adding whole numbers.
+- **It counts for whole numbers, and for arrays of them.** So a column with a million prices is an array of `int 64` with one unit. For floats it means nothing, since they have their own point.
+- **Without a unit, the unit is empty:** a version such as 1.10, or a grade. `Set Unit` with an empty unit and 0 digits removes both, as an empty unit does today.
+- **12.50 stays 12.50,** because the digits belong to the attribute and not to the single number.
+- **Every number of digits is valid,** or older programs, which ignore this, would accept files that others don't. More than 18 make no sense with 64 bits.
 - **The largest amount** with two digits is 92,233,720,368,547,758.07.
+
+### The rules stay the same
+
+Those of SP21 cover it already, if "the unit" means both:
+
+- **Whoever writes a number that has a unit also writes the unit,** in the same transaction. So two people who edit at once never mix 1999 with the digits of somebody else.
+- **Changing only the digits changes what the number means:** 1999 becomes 1.999. A program that wants more digits writes the new number as well.
+- Undo, removing old history, copying and comparing treat them as one thing.
 
 **Calculating is up to programs.** The format doesn't say how 10.00 is divided by three. A convention for expenses has to, or the shares don't add up.
 
-**If several people edit it,** the last one wins, as for every number. Undo and removing old history need nothing new.
-
 ### In programs
 
-| Language | Type |
+This is where mistakes can happen, so the libraries have to make the right thing the easy one:
+
+| A program asks for | It gets |
 |---|---|
-| Python | `decimal.Decimal` |
-| Java | `BigDecimal` |
-| Swift | `Decimal` |
-| Rust, C++ | a small type in the library, because the language has none |
+| an exact number | 19.99: `Decimal` in Python and Swift, `BigDecimal` in Java, and a small type in Rust and C++ |
+| a float | 19.99, the nearest one |
+| **a whole number** | **nothing, as for a text.** Never 1999, because whoever asks for it has probably not thought of the digits. The digits are 0 everywhere else, so nothing changes there. |
+| the value as it is stored | 1999, and the unit with its digits |
 
-- Each can hold more than the format, so a library refuses to write what doesn't fit, and never rounds by itself.
-- **Who asks for a float gets the nearest one,** so programs that only show or plot numbers need no change.
-- The text is `12.50`, in dumps, in the command line and in the explorers. In JSON it is a string, because most readers of JSON make a float out of a number.
+- The text is `19.99` in dumps, in the command line and in the explorers. In JSON it is a string, because most readers of JSON make a float out of a number.
+- When somebody types `20` in a field with two digits, it is stored as 2000. With `19.999`, the program asks.
 
-## In older programs
+## What goes wrong in older programs
 
-They open a document that has one **read-only,** as for every value that they don't know. That is the price of a new type: one amount in a plan, and somebody with an older program can't edit any of it.
+They ignore the unit, and can still edit the document. That was the point of making it an operation that [may be ignored](sp21-units.md#in-older-programs). With digits, the price is higher:
 
-[Units](sp21-units.md#in-older-programs) were made so that this doesn't happen. The same is possible here:
-
-| | **Set Decimal** | **A float, and `Set Digits`** |
+| | Without the unit, somebody sees | If they type 20 |
 |---|---|---|
-| What it is | A new type of value | The `float 64` stays. An operation that can be ignored says "2 digits behind the point". |
-| Exact | Always | If every program rounds to these digits, and up to 15 digits in all |
-| Older programs | Read-only | Can edit. They show 12.5, and can write 12.505. |
-| What a mistake looks like | The document can't be edited, and the program says so | Nobody notices |
+| `weight` = 82.5 kg | 82.5 | 20 kg, which is what they meant |
+| `price` = 19.99 EUR | **1999** | **0.20 EUR** |
 
-**Suggested: the type.** A missing unit is something that people see. A wrong cent isn't.
+Something that is a hundred times wrong is worse than something that is missing, and nobody is told.
 
-## v1.1 or v1.2
+**This only happens if there are programs that don't know units.** So:
 
-The cost is only for programs that are older than the type. So the earlier it comes, the less it costs:
+| | |
+|---|---|
+| **Units in v1.1** | Then every program for v1.1 has to show the digits, and the problem never exists. The text needs one more operation and about half a page. Units are decided, built and tested in all five libraries, and nothing in them needs the texts of v1.2. |
+| **Another id for a unit with digits,** which may not be ignored | Older programs open such documents read-only. Safe, but there are two operations for one thing. |
+| **As it is, in v1.2** | The table above, for every program that was made for v1.1 |
 
-- **In v1.2,** every program for v1.1 can't edit documents with money. They can ignore everything else about it, because units can be ignored.
-- **In v1.1,** nobody ever has the problem. There are no such programs yet, and v1.1 isn't published.
+**Suggested: units in v1.1, with the digits.** That changes the decision of 2026-12-27 that units are for v1.2. The reason for v1.2 was that texts take longer to decide, and that isn't true for units.
 
-Against it: v1.1 has been decided completely, and was supposed not to wait for anything. This is one row in the table of numbers and a few sentences, and it uses nothing from v1.2. Building it in five libraries, with files for the conformance suite, is small, and can be done before or after the text is published.
+Programs for v1 don't know most of what v1.1 adds, so they are no reason for or against it.
 
-**Suggested: v1.1.**
+## Compared with a type of its own
 
-## Alternatives
+The first draft had `Set Decimal`, a new type of value with its digits.
+
+| | **Digits in the unit** | **A type of its own** |
+|---|---|---|
+| New in the format | One field | One operation |
+| Arrays of exact numbers | **Yes** | No, or 9 bytes for each element |
+| Two currencies with other digits, such as EUR and JPY | The digits come with the unit, where they belong | Each value has its own |
+| The value and its digits | In two operations, which a program has to write together | In one, and can't come apart |
+| A program that ignores it | Is wrong by a factor of 100 | Opens the document read-only |
+
+**With units in v1.1, the digits in the unit are the better one.** Without that, the type is.
+
+## Other alternatives
 
 | | Why not |
 |---|---|
-| **16 bytes instead of 8** | Needed for 18 digits behind the point with large amounts, as some cryptocurrencies count. Everything else fits, and not every language has such numbers built in. |
-| **Decimal numbers of IEEE 754** | They are made for this, but hardly any language or processor has them |
-| **A text** | Exact, but no tool knows that it is a number |
-| **A fraction,** such as 1/3 | Exact for shares as well, but nobody types money like that |
+| **The digits follow from the currency:** EUR has 2, JPY has 0 | Nothing new in the format. But every program needs the list, which changes, prices of fuel have 3, and it only works for money. |
+| **A unit that means cents** | UCUM has nothing for it, and it would only be a name for the same thing |
+| **Digits for floats as well,** as a hint for showing them | Then the same field would mean two things. A program can already round what it shows. |
+| **Negative digits,** for thousands | Nobody has asked for it. `kEUR` can be a unit. |
+| **A text,** such as `"19.99"` | Exact, but no tool knows that it is a number |
 
 ## Questions for the spec owner
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | A type, or a float with digits that older programs ignore? | **A type** |
-| 2 | In v1.1, or v1.2? | **v1.1,** since it is the only one of the new ideas that gets more expensive by waiting |
-| 3 | Are 8 bytes enough? | **Yes** |
-| 4 | Not in arrays? | **Yes.** It can be added when somebody needs it. |
+| 1 | Are the digits a field of `Set Unit`, and the value an ordinary whole number? | **Yes,** if units are in v1.1 |
+| 2 | Do units move to v1.1? | **Yes.** Otherwise, older programs are wrong by a factor of 100. |
+| 3 | Only for whole numbers, and arrays of them? | **Yes** |
+| 4 | Is an empty unit with digits allowed, for numbers without a unit? | **Yes** |
+| 5 | Do the libraries refuse to give such a number as a whole number? | **Yes** |
+
+## Changes
+
+- 2027-01-01: The first draft was a type of its own, `Set Decimal`. The spec owner had the idea that the unit defines an optional size of the part behind the point.

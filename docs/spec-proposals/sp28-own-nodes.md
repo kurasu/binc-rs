@@ -1,6 +1,6 @@
 # SP28: Only one's own nodes
 
-Status: **proposal** of 2027-01-01, for the spec owner. Needs [SP27](sp27-rights.md), which has the right `add` for this. Nothing is built. Format change: **none.**
+Status: **proposal** of 2027-01-01, for the spec owner. Needs [SP27](sp27-rights.md), which has the right `add` for this. Nothing is built. Format change: **none,** or one operation: [a comparison](sp28-comparison.md) of where it can be stored whose node it is, with an idea of the spec owner, recommends that.
 
 People can add to a document, but only change what they have added themselves.
 
@@ -45,7 +45,7 @@ Then it isn't known any more who has added what, since [SP11](sp11-compaction.md
 - **(a) Nodes from before belong to nobody.** Only people with `write` can change them. That is simple, and for a chat even useful: nobody changes what they have said a year ago.
 - **(b) The state at the beginning keeps the authors.** Then it needs one transaction for each time that the author changes from one node to the next, which is about 30 bytes for most messages of a chat.
 
-I suggest (a).
+I suggested (a). With `Set Owner` from the [comparison](sp28-comparison.md), nothing has to be forgotten, which is better.
 
 ## What the chat would do with it
 
@@ -77,5 +77,5 @@ None of this was measured.
 | 1 | A node belongs to whoever added it, and the history says who that was? | **Yes** |
 | 2 | As a right for a folder, and not as a mark in the document? | **Yes** |
 | 3 | Can somebody remove their own node if others have added something below it? | **Yes.** Otherwise a reaction would keep a message for ever. |
-| 4 | When the history is removed, do nodes belong to nobody? | **Yes,** (a) |
+| 4 | When the history is removed, do nodes belong to nobody? | **Yes,** (a), unless there is a [`Set Owner`](sp28-comparison.md) |
 | 5 | Comments in the same way, which answers question 7 of SP14? | **Yes,** with this right. With `write`, everything stays as it is. |

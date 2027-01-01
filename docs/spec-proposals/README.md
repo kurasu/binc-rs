@@ -106,11 +106,11 @@ Written on 2027-01-01, and nothing of it is built. Each has its questions at the
 
 | Proposal | What | For |
 |---|---|---|
-| [SP22](sp22-large-media.md) | References to large media | v1.2 |
+| [SP22](sp22-files.md) | Files next to a document | v1.2 |
 | [SP23](sp23-marks.md) | Marks on ranges of a text | v1.2 |
-| [SP24](sp24-decimal.md) | Exact numbers | v1.1 or v1.2 |
+| [SP24](sp24-decimal.md) | Exact numbers, as digits behind the point in the unit | v1.1, together with units |
 | [SP25](sp25-conditions.md) | Conditions on a change | version 3 of the live sync protocol |
-| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | the right `add` of SP27. The spec owner isn't sure yet where it should be stored whose node it is. |
+| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | the right `add` of SP27. Where it should be stored whose node it is: [a comparison](sp28-comparison.md). |
 
 ## What changed from the roadmap
 

@@ -63,6 +63,8 @@ It is 8 bytes for `EUR`, once for each attribute that has a unit. Nothing about 
 A unit doesn't make a number exact. A `float 64` shows 12.50 as 12.5, and 0.1 + 0.2 isn't 0.3. For measurements that doesn't matter. For money, there could be one more type of number, exact and with its digits: a whole number, and how many of them are behind the point. It isn't part of this proposal, and can come
 [with the first program for expenses](../conventions-ideas.md#12-expenses). Its unit would be set as for any other number.
 
+[SP24](sp24-decimal.md) is a proposal for it, by an idea of the spec owner: the number stays a whole number, and the unit says how many of its digits are behind the point.
+
 ## Alternatives
 
 - **One value with a number and a unit,** `Set Amount`. This was the first draft. Number and unit can't come apart, and it was exact. But numbers from before had to be converted, arrays needed something else, and older programs could only read such documents.

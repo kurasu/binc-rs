@@ -2,7 +2,7 @@
 
 Status: **a contemplation** of 2027-01-01, which the spec owner asked for. **Nothing here is decided or built,** and nothing was changed in the format, the protocol, the crates or the chat. The [questions](#questions-for-the-spec-owner) are at the end.
 
-**Recommendation: keep splitting a channel into documents, but cut by size instead of by month, and write that down as a convention.** Then the last document *is* the tail, and nothing in the format or the protocol changes. Put photos outside of the documents ([SP22](spec-proposals/sp22-large-media.md)), because they are what really makes a channel slow to open. Later, and for long texts rather than for chats, let `Open` send the state instead of the history, in a form that can also send a part of a document. Never make files that are read from their end, and never add a second kind of thing next to documents.
+**Recommendation: keep splitting a channel into documents, but cut by size instead of by month, and write that down as a convention.** Then the last document *is* the tail, and nothing in the format or the protocol changes. Put photos outside of the documents ([SP22](spec-proposals/sp22-files.md)), because they are what really makes a channel slow to open. Later, and for long texts rather than for chats, let `Open` send the state instead of the history, in a form that can also send a part of a document. Never make files that are read from their end, and never add a second kind of thing next to documents.
 
 The main reason: **even if a client could open a part of a document, the server would still have all of it.** A channel with a million messages takes 1.7 GB of memory there. So a chat that goes on for years has to be split in any case, and once it is split, the tail is solved as well.
 
@@ -199,7 +199,7 @@ It is alternative 1 with more work and worse results: **a message should be writ
 
 ### 7. Contents outside of the document
 
-[SP22](spec-proposals/sp22-large-media.md): a photo is 40 bytes in the document, and a program loads it when it is on the screen. It isn't a tail, but **it can remove more bytes from a chat than all of the others together.** The user sees the messages first, and then the pictures, which is what every chat does. It needs one operation (for v1.2), HTTP in the server, and a store in both libraries. Texts, calendars and recipes need it as well.
+[SP22](spec-proposals/sp22-files.md): a photo is 50 bytes in the document, and a program loads it when it is on the screen. It isn't a tail, but **it can remove more bytes from a chat than all of the others together.** The user sees the messages first, and then the pictures, which is what every chat does. It needs one operation (for v1.2), HTTP in the server, and a store in both libraries. Texts, calendars and recipes need it as well.
 
 ## Compared
 
@@ -244,7 +244,7 @@ All of them keep to the rule that nothing forces everything through one serial s
 1. **The chat cuts by size,** sets `previous`, opens earlier parts until it has 50 messages, and jumps to a part directly. It goes on reading months.
 2. **A page in the conventions** about a series of documents, after the chat has tried it.
 3. **The chat uses `Follow`,** so that it only has the channels open that somebody looks at.
-4. **[SP22](spec-proposals/sp22-large-media.md) is decided.** Until then, photos count for the 1 MB of a part.
+4. **[SP22](spec-proposals/sp22-files.md) is decided.** Until then, photos count for the 1 MB of a part.
 
 **Later, and not because of chats:**
 

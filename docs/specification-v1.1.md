@@ -850,7 +850,7 @@ and tags. These two attributes of the root node are optional:
 
 ### binc.id
 
-A string attribute with a UUID that identifies the document, such as `818f28ae-f280-4315-9786-79a255ae4f2e`. It is set when a
+An attribute with a UUID that identifies the document, which `Set UUID` (66) sets. It is set when a
 document is created or first shared, and not changed after that, also when the document is moved or renamed. A copy that is
 going to be a document of its own gets a new one. A document without it can't be a source. A value that is not a UUID counts
 as if there were none.

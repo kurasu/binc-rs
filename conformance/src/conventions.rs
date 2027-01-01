@@ -90,7 +90,7 @@ fn document(id: Uuid, edit: impl FnOnce(&mut Transaction) -> Edit<()>) -> Result
     let mut document = Document::default();
     document.transact(|tx| {
         tx.set_string(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE, DATA)?;
-        tx.set_string(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, &id.to_string())?;
+        tx.set_attribute(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, id)?;
         edit(tx)
     })?;
     Ok(document)

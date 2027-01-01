@@ -14,7 +14,7 @@ use binc::node_store::{Node, NodeStore};
 use binc::operation::TransactionInfo;
 use binc::source::{Reference, Source};
 use binc::transaction::Transaction;
-use binc_repo::{DocHandle, Event, Location, SourceTarget, document_id, source_address};
+use binc_repo::{DocHandle, Event, Location, SourceTarget, source_address};
 use binc_view::changes::format_time;
 use binc_view::input::{Typed, parse_attribute, type_of};
 use serde::Deserialize;
@@ -473,7 +473,7 @@ impl Editing<'_, '_> {
             Some(SourceLine::Id(id)) => Some(id),
             // This document itself
             Some(SourceLine::New { document, .. })
-                if document_id(self.tx.nodes()) == Some(document) =>
+                if self.tx.nodes().document_id() == Some(document) =>
             {
                 None
             }

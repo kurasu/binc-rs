@@ -45,7 +45,7 @@ pub use events::Event;
 pub use folder::{Entries, FollowedFolder};
 pub use handle::{DocHandle, History, Keep, Location, Relocated, Removed, Repo, Shown};
 pub use remote::ServerStatus;
-pub use sources::{SourceHandle, SourcePlace, SourceTarget, document_id, source_address};
+pub use sources::{SourceHandle, SourcePlace, SourceTarget, source_address};
 pub use timeline::{LogEntry, Timeline};
 pub use tokens::{Token, TokenFuture, Tokens};
 #[cfg(not(target_arch = "wasm32"))]

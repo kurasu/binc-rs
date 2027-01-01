@@ -422,8 +422,7 @@ impl Document {
 
     /// The identity of the document, if it has one (SP4)
     pub fn id(&self) -> Option<Uuid> {
-        let id = self.string_attribute(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE)?;
-        Uuid::parse_str(id).ok()
+        self.nodes.document_id()
     }
 
     /// The identity of the document. It gets a new one if it has none.
@@ -437,7 +436,7 @@ impl Document {
     /// Give the document a new identity. Only for a copy that continues as a separate document.
     pub fn assign_new_id(&mut self) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
-        self.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE, &id.to_string()))?;
+        self.transact(|tx| tx.set_attribute(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE, id))?;
         Ok(id)
     }
 

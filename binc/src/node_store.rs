@@ -1,12 +1,14 @@
 use crate::alias::{Aliases, IdKind, defined_name};
 use crate::attributes::{AttributeStore, AttributeValue};
 use crate::comments::{Comment, CommentId, Comments};
+use crate::document::Document;
 use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::operation::Operation;
 use crate::source::Source;
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 /// The first id that is an alias (SP5). Aliases are never used in a document.
 pub const FIRST_ALIAS: usize = 1 << 31;
@@ -284,6 +286,15 @@ impl NodeStore {
     pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
         let key = self.attribute_names.get_index(attribute)?;
         self.get(node)?.get_string_attribute(key)
+    }
+
+    /// The identity of the document, if it has one (SP4)
+    pub fn document_id(&self) -> Option<Uuid> {
+        let key = self.attribute_names.get_index(Document::ID_ATTRIBUTE)?;
+        match self.get(NodeId::ROOT_NODE)?.get_attribute(key)? {
+            AttributeValue::Uuid(id) => Some(*id),
+            _ => None,
+        }
     }
 
     /// The name of a type, or a description if it has none

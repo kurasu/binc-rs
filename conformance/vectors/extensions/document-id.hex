@@ -3,6 +3,5 @@
 62 69 6e 63 00 00 00 01  # file header
 5f 05 02 00 00 00 00  # transaction of 2 operations
 f8 09 01 07 62 69 6e 63 2e 69 64  # name attribute 1 "binc.id"
-f6 27 00 01 24 30 66 38 66 61 64 35 62 2d 64 39 63 62 2d 34 36 39 66 2d 61 31 36 35 2d 37 30 38  # set attribute 1 of node 0 to "0f8fad5b-d9cb-469f-a165-70867728950e"
-36 37 37 32 38 39 35 30 65
+bd 12 00 01 0f 8f ad 5b d9 cb 46 9f a1 65 70 86 77 28 95 0e  # set attribute 1 of node 0 to the UUID 0f8fad5b-d9cb-469f-a165-70867728950e
 fe 04 01 00 00 00  # add node 1 to node 0 at index 0

@@ -95,10 +95,15 @@ impl<R: Seek> Seek for Counted<R> {
 /// Something in an operation that matters here
 enum Change {
     Name(usize, Option<String>),
-    /// An attribute of the root. `None` if it is no text, or too long.
-    Value(usize, Option<String>),
+    /// An attribute of the root. `None` if it is something else, or too long.
+    Value(usize, Option<Value>),
     /// The start, how many bytes to remove, and what to insert there
     Splice(usize, usize, usize, String),
+}
+
+enum Value {
+    Text(String),
+    Id(Uuid),
 }
 
 impl Summary {
@@ -136,8 +141,8 @@ impl Summary {
 struct Finder {
     id_key: Option<usize>,
     type_key: Option<usize>,
-    /// The texts of the root, because their names can come later
-    values: HashMap<usize, String>,
+    /// Those of the root, because their names can come later
+    values: HashMap<usize, Value>,
     last_change: LastChange,
 }
 
@@ -199,10 +204,10 @@ impl Finder {
                     }
                 }
             }
-            Change::Value(key, Some(text)) => _ = self.values.insert(key, text),
+            Change::Value(key, Some(value)) => _ = self.values.insert(key, value),
             Change::Value(key, None) => _ = self.values.remove(&key),
             Change::Splice(key, start, remove, insert) => {
-                if let Some(value) = self.values.get_mut(&key)
+                if let Some(Value::Text(value)) = self.values.get_mut(&key)
                     && value.get(start..start.saturating_add(remove)).is_some()
                 {
                     value.replace_range(start..start + remove, &insert);
@@ -214,8 +219,14 @@ impl Finder {
     fn finish(mut self) -> Summary {
         let mut value = |key: Option<usize>| key.and_then(|key| self.values.remove(&key));
         Summary {
-            id: value(self.id_key).and_then(|id| Uuid::parse_str(&id).ok()),
-            document_type: value(self.type_key),
+            id: match value(self.id_key) {
+                Some(Value::Id(id)) => Some(id),
+                _ => None,
+            },
+            document_type: match value(self.type_key) {
+                Some(Value::Text(text)) => Some(text),
+                _ => None,
+            },
             last_change: self.last_change,
         }
     }
@@ -288,7 +299,12 @@ fn read_change<R: Read>(r: &mut R, operation: u64, size: u64) -> io::Result<Opti
     };
     Ok(Some(match is_name {
         true => Change::Name(key, text),
-        false => Change::Value(key, text),
+        false if operation == OperationIds::SET_UUID => {
+            let mut id = [0; 16];
+            start.read_exact(&mut id)?;
+            Change::Value(key, Some(Value::Id(Uuid::from_bytes(id))))
+        }
+        false => Change::Value(key, text.map(Value::Text)),
     }))
 }
 

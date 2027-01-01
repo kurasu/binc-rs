@@ -14,6 +14,7 @@ use binc_repo::{DocHandle, DocumentUrl, Keep};
 use serde_json::json;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use uuid::Uuid;
 
 fn size(bytes: usize) -> String {
     match bytes {
@@ -25,8 +26,7 @@ fn size(bytes: usize) -> String {
 
 /// Give a new document an id, by which it can be found when it is moved
 pub fn set_new_id(doc: &DocHandle) -> std::result::Result<(), binc_repo::Error> {
-    let id = Document::default().get_or_assign_id()?.to_string();
-    doc.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, &id))
+    doc.transact(|tx| tx.set_attribute(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE, Uuid::new_v4()))
 }
 
 /// How much history stays

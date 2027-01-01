@@ -179,7 +179,7 @@ class Conventions:
         if "/" in address or not path.exists():
             return None, None
         other = Conventions(path)
-        found = other.string(other.document.nodes[0], "binc.id")
+        found = other.value(other.document.nodes[0], "binc.id", "uuid")
         is_same = found is not None and uuid.UUID(found).bytes == expected
         return (other, address) if is_same else (None, None)
 

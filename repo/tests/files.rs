@@ -462,8 +462,8 @@ fn compact() {
 
 /// Give the document an id, so that others can refer to it
 fn set_id(doc: &DocHandle) {
-    let id = Document::default().get_or_assign_id().unwrap().to_string();
-    doc.transact(|tx| tx.set_string(ROOT, Document::ID_ATTRIBUTE, &id))
+    let id = uuid::Uuid::new_v4();
+    doc.transact(|tx| tx.set_attribute(ROOT, Document::ID_ATTRIBUTE, id))
         .unwrap();
 }
 

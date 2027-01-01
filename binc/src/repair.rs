@@ -1,13 +1,16 @@
 //! Earlier versions of binc-rs wrote files that are invalid under the rules in SP6. This rewrites them.
 
+use crate::attributes::AttributeValue;
 use crate::document::Document;
 use crate::error::{Error, InvalidOperation, Problem};
 use crate::journal::Journal;
 use crate::name_dictionary::NameDictionary;
+use crate::node_id::NodeId;
 use crate::node_store::NodeStore;
 use crate::operation::{Operation, TransactionInfo};
 use crate::readwrite::ReadExt;
 use std::io::Read;
+use uuid::Uuid;
 
 pub struct Repaired {
     pub document: Document,
@@ -21,6 +24,7 @@ pub struct Repaired {
 /// - A move within a parent to one past the last position. It becomes a move to the end.
 /// - A name that another id already has. It gets a number at the end.
 /// - A snapshot with the old id 16.
+/// - The id of the document (SP4), if it is a text. It is the same id as a UUID then.
 ///
 /// Fails if the file has any other problem, except for an incomplete last change.
 pub fn repair<T: Read>(r: &mut T) -> Result<Repaired, Error> {
@@ -94,6 +98,18 @@ fn repair_with<T: Read>(r: &mut T, is_rescue: bool) -> Result<Repaired, Error> {
                 {
                     *index_in_new_parent -= 1;
                     change = Some(format!("moved node {id} to the end"));
+                }
+            }
+            Operation::SetAttribute {
+                node: NodeId::ROOT_NODE,
+                attribute,
+                value,
+            } if nodes.attribute_names.get(*attribute) == Some(Document::ID_ATTRIBUTE) => {
+                if let AttributeValue::String(text) = value
+                    && let Ok(id) = Uuid::parse_str(text)
+                {
+                    *value = id.into();
+                    change = Some("stored the id of the document as a UUID".to_string());
                 }
             }
             // Only outside of a transaction, where a snapshot can be

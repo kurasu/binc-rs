@@ -329,8 +329,8 @@ impl Store {
     pub fn create(&mut self, cx: &mut Context<Self>) {
         let doc = self.services.repo.create();
         // With the id, other documents can refer to the nodes in it
-        let id = Uuid::new_v4().to_string();
-        let result = doc.transact(|tx| tx.set_string(ROOT, Document::ID_ATTRIBUTE, &id));
+        let id = Uuid::new_v4();
+        let result = doc.transact(|tx| tx.set_attribute(ROOT, Document::ID_ATTRIBUTE, id));
         // Undo would take the id away, so this is where the document begins
         let doc = result
             .and_then(|()| doc.to_bytes())

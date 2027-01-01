@@ -415,14 +415,16 @@ fn fit(mut operation: Operation, doc: &Document) -> Operation {
 
 /// Edits of what a summary has (SP15), also with the wrong kinds of values and swapped names
 fn summary_edit() -> impl Strategy<Value = Operation> {
-    let id = || 0..3usize;
+    let key = || 0..3usize;
     let name = prop::sample::select(vec!["binc.id", "binc.type", "other", ""]);
-    let text = prop_oneof![
-        any::<[u8; 16]>().prop_map(|b| uuid::Uuid::from_bytes(b).to_string()),
-        "[a-c]{0,2}",
+    let id = || any::<[u8; 16]>().prop_map(uuid::Uuid::from_bytes);
+    let value = prop_oneof![
+        2 => id().prop_map(AttributeValue::Uuid),
+        // This is no id
+        1 => id().prop_map(|id| AttributeValue::String(id.to_string())),
+        2 => "[a-c]{0,2}".prop_map(AttributeValue::String),
+        1 => attribute_value(),
     ];
-    let text = text.prop_map(AttributeValue::String);
-    let value = prop_oneof![5 => text, 1 => attribute_value()];
     let node = (0..2usize).prop_map(NodeId::new);
     // Also of its name, and of numbers, where it isn't possible
     let splice =
@@ -439,13 +441,13 @@ fn summary_edit() -> impl Strategy<Value = Operation> {
             }
         });
     prop_oneof![2 => splice,
-        2 => (id(), name).prop_map(|(id, name)| {
+        2 => (key(), name).prop_map(|(id, name)| {
             Operation::DefineAttributeName { id, name: name.to_string() }
         }),
-        4 => (node, id(), value).prop_map(|(node, attribute, value)| {
+        4 => (node, key(), value).prop_map(|(node, attribute, value)| {
             Operation::SetAttribute { node, attribute, value }
         }),
-        1 => id().prop_map(|attribute| {
+        1 => key().prop_map(|attribute| {
             Operation::RemoveAttribute { node: NodeId::ROOT_NODE, attribute }
         }),
     ]

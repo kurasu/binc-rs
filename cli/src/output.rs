@@ -175,8 +175,9 @@ impl From<binc_repo::Error> for Failure {
             Error::SourceElsewhere { .. } => Kind::NeedsYes,
             Error::OtherDocument => Kind::NotFound,
             Error::NoId => {
-                let text =
-                    format!("{e}. A new UUID in the attribute binc.id of its root is enough");
+                let text = format!(
+                    "{e}. A new id, with the type uuid, in the attribute binc.id of its root is enough"
+                );
                 return Failure::new(Kind::Refused, text);
             }
         };

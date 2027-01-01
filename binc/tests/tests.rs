@@ -858,6 +858,15 @@ fn document_id() {
     let id = doc.get_or_assign_id().unwrap();
     assert_eq!(doc.get_or_assign_id().unwrap(), id);
     assert_eq!(load(&save(&doc)).0.id(), Some(id));
+    // A copy with the id as text, as it was stored at first
+    let mut old = load(&save(&doc)).0;
+    old.transact(|tx| tx.set_string(NodeId::ROOT_NODE, "binc.id", &id.to_string()))
+        .unwrap();
+    old.add_checkpoint();
+    assert_eq!(old.id(), None);
+    let repaired = repair(&mut &save(&old)[..]).unwrap();
+    assert_eq!(repaired.document.id(), Some(id));
+    assert_eq!(repaired.changes.len(), 1, "{:?}", repaired.changes);
     assert_ne!(doc.assign_new_id().unwrap(), id);
 }
 

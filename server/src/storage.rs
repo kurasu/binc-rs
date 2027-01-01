@@ -762,6 +762,7 @@ mod tests {
         assert_eq!(kind(storage.read("a/b")), ErrorKind::NotFound);
         assert_eq!(kind(storage.read("a/x")), ErrorKind::NotFound);
 
+        storage.sync().unwrap();
         // Someone else writes to the file
         fs::write(folder.0.join("a/b/c"), b"other contents").unwrap();
         assert!(storage.append("a/b/c", b"7").is_err());

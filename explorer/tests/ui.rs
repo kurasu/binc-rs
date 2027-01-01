@@ -520,6 +520,12 @@ fn tables() {
     let top = test.part_of("scroll 0", (0.5, 0.01));
     test.click_at(top, MouseButton::Left);
     assert!(test.is_drawn("cell 0 10"));
+    // All of it would be more than any computer has
+    test.click("cell 2 10");
+    test.keys("cmd-a backspace cmd-c");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[2, 1]), Some(1.5));
+    test.picture("table too large");
     // In the place of the tree
     test.click("enlarge");
     assert!(!test.is_drawn("node 1"));
@@ -1901,6 +1907,36 @@ fn speed() {
         test.draw();
     });
     assert!(last.index() > 0);
+
+    // A table that is larger than the memory, in the place of the tree
+    let mut test = Test::new();
+    test.store(|store, cx| store.create(cx));
+    let id = test.transact(|tx| {
+        let id = tx.add_node("measurement", ROOT)?;
+        let size = [1_000_000_000_000, 300];
+        let large = binc::array::Array::zeros(binc::array::ElementType::F32, &size)?;
+        tx.set_attribute(id, "large", large)?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let app = test.app.clone();
+    test.cx
+        .update_window(test.any(), |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.inspector().clone().update(cx, |inspector, cx| {
+                    let table = inspector.table(id, "large", cx);
+                    table.update(cx, |table, cx| table.enlarge(true, window, cx));
+                });
+            });
+        })
+        .unwrap();
+    test.draw();
+    timed("draw a large table", || test.draw());
+    timed("go to its last row", || test.keys("cmd-down"));
+    timed("set an element", || {
+        test.write("7");
+        test.keys("enter");
+    });
 }
 
 fn main() {

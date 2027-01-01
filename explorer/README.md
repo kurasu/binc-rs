@@ -34,7 +34,7 @@ The features of the old explorer, where a tick means that this one has it as wel
 - [x] History: all changes or only snapshots, every earlier state, what a change did, and the differences to the last snapshot
   and to now
 - [x] Undo and redo, light and dark
-- [ ] In a browser, see below
+- [ ] In a browser, see “In a browser”
 
 And new:
 
@@ -44,6 +44,10 @@ And new:
   removed for good can be put back from the copy here.
 - A window for each document, and a question before changes are lost
 - Search in names, types and values
+- Tables of any size, also larger than the memory, with the keys of a spreadsheet. They can take the place of the tree. Rows and
+  columns can be added and removed, and parts copied and pasted, also from other programs.
+- A calendar next to every field for a day
+- Why a server can't be reached, in words. What the system said is in the tooltip, and is copied with the text.
 - A list of all commands, and more keys
 
 ## Forms
@@ -64,22 +68,38 @@ What a form doesn't know stays in the document. An unknown status or rule is sho
 single times that are different, and the weekdays and the end of the rule, move along. A start on another day is refused if the rule can't
 follow, such as one for each last Friday of a month.
 
+Each of the next times of an event can be changed or cancelled alone, or together with all that follow, which become an event of
+their own. Rules are shown in words, and a dialog has those for certain days, such as every last Friday or the first and the last day
+of a month, and shows the first times. A rule that it can't show, such as every 20th Monday of a year, stays as it is until somebody
+sets another one.
+
 ## What is missing
 
-From the old explorer:
-
-- **The version for browsers.** This one is only a program, because GPUI in a browser wasn't part of the plan.
-
-Of what one could expect:
-
-- An event can't be split into "this one and all that follow". End the rule, and add a second event.
-- The rule for repeating is a list of the usual ones, or text. There is no dialog for others, such as every last Friday.
-- Times are typed, without a calendar to choose from.
-- Tables show the first 16 rows and 8 columns of an array, like in the old explorer, and can't be edited.
+- The version for browsers, which the old explorer had
 - Pictures can be replaced but not changed.
-- The reason why a server can't be reached is the raw text of the library.
+- On Linux, a title bar where the desktop has none, see below
 
 Not tried: Linux and Windows, screen readers.
+
+### Linux
+
+It was never built there. This is from reading its code and that of GPUI 0.3, and CI builds it for Linux once it runs. Nothing in it is only for a
+Mac: the keys use `ctrl`, the menu is a button in the window, and files and addresses open with what the desktop has.
+
+- **Without a title bar on some desktops.** With Wayland, GNOME leaves it to each program, and GPUI doesn't draw one either. Then
+  the window can't be moved or closed with the mouse, only with the keys of the desktop, or `ctrl-q`. The toolbar would have to do that. KDE
+  and X11 draw one.
+- Choosing files needs `xdg-desktop-portal`, which most desktops have. Without it, there is a message, and files can still be
+  given as arguments.
+- It is drawn with the graphics card, through wgpu. The font is IBM Plex Sans, and another one if that isn't installed.
+- To build it, the development files of fontconfig, Wayland, X11 (`libx11-xcb`) and `libxkbcommon-x11` have to be installed.
+
+### In a browser
+
+GPUI 0.3 has a backend for browsers, with WebGPU or WebGL 2, so it is possible, but not today. This program would need other ways for
+what there isn't: dialogs for files, more than one window, pasting at once, and threads, in which it now opens, searches and lists folders.
+Threads only work on pages with special headers, and otherwise everything runs in the one that draws. `binc-repo` already works in
+browsers. Until then, there is the web client in `binc-leptos`.
 
 ## Large documents
 
@@ -94,6 +114,8 @@ In milliseconds, on an M-series Mac, how long the window is busy:
 | expand all | 11 | 52 |
 | add or remove a node | 10 | 45 |
 | start to search | 25 | 126 |
+
+A table with 10^12 rows is drawn in 1 ms, and setting an element takes 6 ms.
 
 And how long the other threads take:
 
@@ -114,10 +136,13 @@ With `EXPLORER_NODES=1000000`, there are more. Undo is fast on a server, where i
 
 `app.rs` has the window and all commands, `store.rs` the open document and everything that is known about it, and `editing.rs`
 its edits. The parts of the window only read the store: `tree.rs`, `inspector.rs`, `browser.rs`, `history.rs`, `comments.rs`.
+`table.rs` shows arrays, of which it reads only what can be seen. It counts in rows and not in pixels, because there can be too many.
 `moving.rs` renames, deletes and restores what is on a server.
 `field.rs` is the field for text, `fields.rs` connects fields with values, and `overlays.rs` has menus, dialogs and questions.
+`calendar.rs` is the calendar, and `reasons.rs` has the words for connections that don't work.
 
-`conventions.rs` knows what the shared types mean, and `events.rs` has the texts for times, both without drawing. `binc-conventions` finds the times of events, and has the edits that move them.
+`conventions.rs` knows what the shared types mean, `events.rs` has the texts for times, and `rules.rs` the rules that the
+dialog in `forms/rule.rs` knows, all without drawing. `binc-conventions` finds the times of events, and has the edits that move and split them.
 **For another type,** write a function in `forms/` and add it to `FORMS` in `forms/mod.rs`.
 
 ## Tests

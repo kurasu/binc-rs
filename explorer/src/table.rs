@@ -56,6 +56,8 @@ const BAR: f32 = 9.;
 const FEW_ROWS: usize = 12;
 /// A larger part doesn't go to the clipboard
 const MOST_COPIED: usize = 1_000_000;
+/// The bytes of a larger change would take long, and maybe more memory than there is
+const MOST_CHANGED: usize = 64 << 20;
 
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
@@ -155,6 +157,15 @@ fn half(number: f64) -> u16 {
         _ => ((exponent + 15) as u32) * 1024 + (steps - 1024),
     };
     sign | bits as u16
+}
+
+/// Elements for a change, which are written one by one
+fn zeros(element: ElementType, size: &[usize]) -> Result<Array, String> {
+    let zeros = Array::zeros(element, size).map_err(|e| e.to_string())?;
+    match zeros.byte_length() > MOST_CHANGED {
+        true => Err("This is too much to change it at once".to_string()),
+        false => Ok(zeros),
+    }
 }
 
 /// How many rows and columns there are. A list has one column.
@@ -553,11 +564,11 @@ impl Grid {
             return;
         };
         let (start, size) = part(&self.position, &self.selection());
-        match Array::zeros(element, &size) {
+        match zeros(element, &size) {
             Ok(zeros) => {
                 _ = self.change(cx, |tx, id, name| tx.update_array(id, name, &start, &zeros))
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -629,7 +640,7 @@ impl Grid {
         let mut size = array.size().to_vec();
         let in_array = self.axis(axis);
         size[in_array] = 1;
-        match Array::zeros(array.element(), &size) {
+        match zeros(array.element(), &size) {
             Ok(zeros) => {
                 let is_done = self.change(cx, |tx, id, name| {
                     tx.splice_array(id, name, in_array, at, 0, &zeros)
@@ -640,7 +651,7 @@ impl Grid {
                     self.select(new, false, cx);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
         cx.notify();
     }

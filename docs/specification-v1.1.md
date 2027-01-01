@@ -203,7 +203,7 @@ A program that finds an operation that it doesn't know keeps it, with all of its
 - IDs 160–191: The nodes are the same without the operation, and the program ignores it.
 - All others: The document may be different. The program shows what it knows, tells the user, and opens the document
   read-only. A known operation after it can be invalid only because of that, such as one for a node that the unknown one
-  has added. The reader stops there as well.
+  has added. The reader stops there as well, but reports that a newer program is needed, and not that the file is damaged.
 
 ### Invalid Operations
 
@@ -601,7 +601,8 @@ Contains the [hash](#hash) of the document before it, so that damage can be foun
 | 32    |      | hash    |
 
 If the hash doesn't match, the file is damaged between the checkpoint before it and this one. The operation is still valid:
-a reader reports the damage, and can show the document. Only checkpoints in the part of the file that is used are checked.
+a reader reports the damage, and can show the document. A program should not write to such a file, unless the user decides to.
+Only checkpoints in the part of the file that is used are checked.
 
 Checkpoints can be anywhere between transactions, also at the start or the end of the file. Writers choose the distance, and 1 MB is a good one.
 
@@ -805,6 +806,9 @@ A new node, type, attribute, tag, source or comment gets the ID after the highes
 file, also if that node is removed. So references and comments never mean another node by accident. The one exception is a
 node that is added again to undo its removal, which gets the ID that it had.
 
+An ID of a type, attribute or tag is used as soon as an operation has it, also without a name. After the highest possible ID,
+nothing of that kind can be added any more.
+
 ### Undo
 
 A program can remove the last transactions from the file, or add operations that reverse them. Only the second is possible in
@@ -848,7 +852,8 @@ and tags. These two attributes of the root node are optional:
 
 A string attribute with a UUID that identifies the document, such as `818f28ae-f280-4315-9786-79a255ae4f2e`. It is set when a
 document is created or first shared, and not changed after that, also when the document is moved or renamed. A copy that is
-going to be a document of its own gets a new one. A document without it can't be a source.
+going to be a document of its own gets a new one. A document without it can't be a source. A value that is not a UUID counts
+as if there were none.
 
 ### binc.type
 

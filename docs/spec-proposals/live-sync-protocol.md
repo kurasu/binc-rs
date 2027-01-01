@@ -1,7 +1,7 @@
 # Live sync protocol, version 2
 
-Status: **draft for the spec owner.** The outline was accepted on 2026-12-21; this is the complete text, with
-some additions listed [at the end](#to-be-decided). A separately versioned appendix to the spec. Implemented in
+Status: **accepted.** The outline was accepted on 2026-12-21, and the rest until 2027-01-01, with the
+additions listed [at the end](#decisions). A separately versioned appendix to the spec. Implemented in
 [`protocol/`](../../protocol/src/lib.rs). Depends on SP1, SP4, SP5, SP6 and SP12.
 
 Version 2 has the same messages as version 1, but the hash is that of [SP12](sp12-checkpoints.md), a client doesn't have to compute it, and
@@ -372,7 +372,9 @@ A server that removes history by age sets the time of submitted transactions and
 - Telling the user when a server lost confirmed changes, for example because of a restored backup.
 - Finding out in a browser that a connection is dead. Pages can't see or send WebSocket pings.
 
-## To be decided
+## Decisions
+
+Everything here is accepted, points 3 to 12 on 2027-01-01.
 
 The two questions from the outline:
 

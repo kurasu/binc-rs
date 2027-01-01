@@ -47,6 +47,6 @@ All of them are decided and in use, but only v1 is stable until v1.1 is publishe
 
 ## To be decided
 
-- **[Questions about the text of the specification](specification-questions.md),** which came up when it was written.
+The [questions about the text of the specification](specification-questions.md) were decided on 2027-01-01. Nothing else has to be decided before v1.1 is published.
 
 - **Ids for experiments** ([SP8](sp8-operation-ids.md)): whether 192 to 204 are set aside for that. It is on hold, and v1.1 doesn't need to wait for it.

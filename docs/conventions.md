@@ -130,7 +130,7 @@ Each has its own page, with [example files](conventions/examples):
 - [`binc.place`](conventions/place.md), such as where an event is. Since 2027-01-01.
 - [`binc.file`](conventions/file.md), a small file that is kept with something. Since 2027-01-01.
 - [`binc.reminder`](conventions/reminder.md), when to be told about an event or a task. Since 2027-01-01.
-- [`binc.array`](conventions/array.md), numbers with their units and axes. **Needs v1.2 of the format,** unlike all others. Since 2027-01-01.
+- [`binc.array`](conventions/array.md), numbers with their units and axes. Since 2027-01-01.
 - [`binc.recipe`](conventions/recipe.md), with `binc.ingredient`, `binc.step` and `binc.recipe.part`. Since 2027-01-01.
 
 ### Not now

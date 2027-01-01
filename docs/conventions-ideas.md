@@ -9,7 +9,7 @@ Which other data could several applications share, beyond [tasks, events, people
 ## Summary
 
 - **Six of the first seven work with v1.1 as it is,** and the one for arrays needs units. They complete contacts, add recipes and data, and have the small parts that everything needs: a place, a file, a reminder.
-- **Units are a part of the format,** by the spec owner's decision: [Set Unit](spec-proposals/sp21-units.md) for any number or array. The one for arrays uses it. Exact numbers for money are still missing.
+- **Units are a part of the format,** by the spec owner's decision: [Set Unit](spec-proposals/sp21-units.md) for any number or array. The one for arrays uses it. Since 2027-01-02, it can also say how many digits are behind the point, which makes [exact numbers](spec-proposals/sp24-decimal.md) for money.
 - **Notes are the largest gap** for collecting, and the reason to finish the texts of v1.2.
 - **Many ideas need no type.** A project is a task with tasks in it, a shopping list is a list of tasks, and a trip is a folder.
 
@@ -18,7 +18,7 @@ Which other data could several applications share, beyond [tasks, events, people
 | 1 | [Organization](conventions/organization.md) | **Accepted** | Without it, an import of an address book makes people of companies |
 | 2 | [Place](conventions/place.md) | **Accepted** | Something to remember by itself, and events have one |
 | 3 | [Recipe](conventions/recipe.md) | **Accepted** | Collected for years, a good standard, and many programs |
-| 4 | [Array with a meaning](conventions/array.md) | **Accepted,** with [units](spec-proposals/sp21-units.md) and so for v1.2 | The format has the numbers, and gets their units. Axes are all that is missing to plot them elsewhere. |
+| 4 | [Array with a meaning](conventions/array.md) | **Accepted,** with [units](spec-proposals/sp21-units.md) | The format has the numbers, and gets their units. Axes are all that is missing to plot them elsewhere. |
 | 5 | [File](conventions/file.md) | **Accepted,** for small ones | Invoices, warranties, tickets. Large ones follow with v1.2. |
 | 6 | [`about`, and a reference next to a text](conventions/about.md) | **Accepted,** two rules | 1, 2, 5 and 7 use them |
 | 7 | [Reminder](conventions/reminder.md) | **Accepted** | The first thing that a second calendar misses |
@@ -118,7 +118,7 @@ A single mail that belongs to something is possible today: a small `.eml` [file]
 
 ### 12. Expenses
 
-Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It waits for [exact numbers](spec-proposals/sp21-units.md#money), and is the best reason for them.
+Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It was the best reason for [exact numbers](spec-proposals/sp24-decimal.md), which exist since 2027-01-02.
 
 **Bookkeeping** is something else: accounts, two sides for each entry, and rules by law. Those programs exchange files, and don't share a document.
 

@@ -1,6 +1,6 @@
 # SP21: Units
 
-Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of the [draft of v1.2](binc-v1.2.md), and not of v1.1. Format change: one new operation. Implemented in binc-rs and the libraries for Python, Java, C++ and Swift, with [two rules changed](#changed-while-it-was-built).
+Status: **accepted** by the spec owner on 2026-12-27: a unit is set by an operation of its own. Part of [v1.1](binc-v1.1.md) since 2027-01-02, with one more field for [digits behind the point](sp24-decimal.md). Format change: one new operation. Implemented in binc-rs and the libraries for Python, Java, C++ and Swift, with [two rules changed](#changed-while-it-was-built).
 
 An attribute with a number can say what it is measured in: 82.5 kg, 21.5 °C, 12.50 EUR, or an array of temperatures.
 
@@ -63,7 +63,7 @@ It is 8 bytes for `EUR`, once for each attribute that has a unit. Nothing about 
 A unit doesn't make a number exact. A `float 64` shows 12.50 as 12.5, and 0.1 + 0.2 isn't 0.3. For measurements that doesn't matter. For money, there could be one more type of number, exact and with its digits: a whole number, and how many of them are behind the point. It isn't part of this proposal, and can come
 [with the first program for expenses](../conventions-ideas.md#12-expenses). Its unit would be set as for any other number.
 
-[SP24](sp24-decimal.md) is a proposal for it, by an idea of the spec owner: the number stays a whole number, and the unit says how many of its digits are behind the point.
+[SP24](sp24-decimal.md) has it now, by an idea of the spec owner: the number stays a whole number, and the unit says how many of its digits are behind the point.
 
 ## Alternatives
 
@@ -95,5 +95,6 @@ To prevent it, undo would have to write that there is no unit, also in documents
 
 ## Changes
 
+- 2027-01-02: The spec owner moved units from v1.2 to v1.1, and accepted [SP24](sp24-decimal.md), which adds a field to `Set Unit`.
 - 2027-01-01: The spec owner accepted both questions as recommended. Nothing had to change.
 - 2026-12-27: The first draft had `Set Amount`. The spec owner asked for the unit as an operation, chose it on the same day, and put it into v1.2.

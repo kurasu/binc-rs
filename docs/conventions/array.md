@@ -3,7 +3,7 @@
 Numbers with their meaning: what was measured, in which unit, and against what. One program saves them, and another one can plot them years later without asking anybody. The [rules for all conventions](../conventions.md#rules-for-all-conventions) apply, and those for
 [names, `text`, `uid`, `added`, tags and times](../conventions.md#7-fields-that-several-types-have).
 
-**It needs v1.2 of the format,** because of the [units](../spec-proposals/binc-v1.2.md). Nothing else in the conventions does, and nothing else may depend on it. Programs for v1.1 can open such a document and show the numbers, but not their units.
+It uses the [units](../spec-proposals/sp21-units.md) of v1.1. If they say that some digits of whole numbers are [behind the point](../spec-proposals/sp24-decimal.md), that counts here as well, for every number and array on this page.
 
 | Field | Value |
 |---|---|
@@ -142,7 +142,7 @@ By the spec owner on 2027-01-01, all as proposed:
 
 | # | Question | Decision | What else was possible |
 |---|---|---|---|
-| 1 | Does this become a convention together with `Set Unit`? | Yes, for v1.2. It gives arrays a use beyond images, and is the first use of units. | Without units, or with a second attribute for them |
+| 1 | Does this become a convention together with `Set Unit`? | Yes. It gives arrays a use beyond images, and is the first use of units. | Without units, or with a second attribute for them |
 | 2 | Are factors for packed numbers left out for good? | Yes | They have to be in the first version. |
 | 3 | Columns as arrays that share axes, and no type of its own for a table? | Yes. It also works for several pictures of the same place. | A type for tables |
 

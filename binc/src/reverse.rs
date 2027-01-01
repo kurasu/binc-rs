@@ -12,8 +12,8 @@ use crate::place::Place;
 use crate::shift::{Lost, Movable, Shift, Shifts, cross};
 use crate::source::Source;
 use crate::text::{Field, Text, TextId};
+use crate::unit::Unit;
 use std::ops::Range;
-use std::sync::Arc;
 
 /// A step of undoing or redoing a transaction. It can be made much later than it was planned, when the document
 /// has also been changed by others. So each step knows what the transaction did, and is only made as long as
@@ -32,16 +32,16 @@ pub(crate) enum Step {
         attribute: usize,
         to: Option<AttributeValue>,
         from: Option<AttributeValue>,
-        to_unit: Option<Arc<str>>,
-        from_unit: Option<Arc<str>>,
+        to_unit: Option<Unit>,
+        from_unit: Option<Unit>,
     },
     /// Set the unit of an attribute (SP21), unless it is not `from` any more, or somebody has changed the number since:
     /// that was meant in the unit that it has now
     SetUnit {
         node: NodeId,
         attribute: usize,
-        to: Option<Arc<str>>,
-        from: Option<Arc<str>>,
+        to: Option<Unit>,
+        from: Option<Unit>,
         /// `None` if it has a value for which units mean nothing
         value: Option<AttributeValue>,
     },
@@ -274,7 +274,7 @@ pub(crate) struct ArrayStep {
     /// The size of the whole array after the edit
     size: Vec<usize>,
     /// The unit after the edit
-    unit: Option<Arc<str>>,
+    unit: Option<Unit>,
     /// Whether somebody else has moved elements of the array since, so the position is not known any more
     is_lost: bool,
 }
@@ -486,7 +486,7 @@ fn array_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<&Array>
     }
 }
 
-fn unit_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<Arc<str>> {
+fn unit_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<Unit> {
     nodes.get(node)?.attributes.unit(attribute).cloned()
 }
 
@@ -930,8 +930,8 @@ pub(crate) enum Before {
     Type(Option<usize>),
     Name(Option<String>),
     /// The value and the unit
-    Attribute(Option<AttributeValue>, Option<Arc<str>>),
-    Unit(Option<Arc<str>>),
+    Attribute(Option<AttributeValue>, Option<Unit>),
+    Unit(Option<Unit>),
     /// The part of an array
     Elements(Array),
     /// The part of a text
@@ -1205,7 +1205,7 @@ fn content(node: &Node) -> impl Iterator<Item = Operation> {
         Some(Operation::SetUnit {
             node: id,
             attribute: a.key,
-            unit: node.get_unit(a.key)?.to_string(),
+            unit: node.get_unit(a.key)?.clone(),
         })
     });
     let tags = node.tags.iter();

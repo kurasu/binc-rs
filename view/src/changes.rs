@@ -1,13 +1,14 @@
 //! Changes in words, for the history of a document
 
 use crate::references::describe_value;
-use crate::units::{describe_unit, with_unit};
+use crate::units::{describe_attribute, describe_unit};
 use binc::attributes::AttributeValue;
 use binc::comments::CommentId;
 use binc::diff::Difference;
 use binc::node_id::NodeId;
 use binc::operation::Operation;
 use binc::time::Time;
+use binc::unit::Unit;
 use binc_repo::{LogEntry, View};
 
 /// What a difference did, which programs show as a colour
@@ -24,6 +25,19 @@ pub fn node_name(view: &View, id: NodeId) -> String {
         Some(name) => format!("“{name}”"),
         None if id.is_root() => "the root".to_string(),
         None => format!("node {id}"),
+    }
+}
+
+/// A unit with the digits behind the point, such as “EUR with 2 digits”
+fn in_words(unit: &Unit) -> String {
+    let digits = match unit.digits {
+        1 => "1 digit".to_string(),
+        n => format!("{n} digits"),
+    };
+    match (describe_unit(&unit.code), unit.digits) {
+        (code, 0) => code.to_string(),
+        ("", _) => format!("{digits} behind the point"),
+        (code, _) => format!("{code} with {digits}"),
     }
 }
 
@@ -93,12 +107,12 @@ pub fn describe_operation(view: &View, operation: &Operation) -> String {
             unit,
         } => {
             let name = view.attribute_name(*attribute);
-            match unit.as_str() {
-                "" => format!("Removed the unit of {name} of {}", node(id)),
-                unit => format!(
+            match unit.is_none() {
+                true => format!("Removed the unit of {name} of {}", node(id)),
+                false => format!(
                     "Set the unit of {name} of {} to {}",
                     node(id),
-                    describe_unit(unit)
+                    in_words(unit)
                 ),
             }
         }
@@ -218,12 +232,9 @@ pub fn describe_difference(
             new: n,
         } => {
             let name = new.attribute_name(*attribute);
-            let describe = |view: &View, v: &AttributeValue| {
-                let text = describe_value(view.nodes(), v);
-                match view.get(id) {
-                    Some(node) => with_unit(text, node, *attribute),
-                    None => text,
-                }
+            let describe = |view: &View, v: &AttributeValue| match view.get(id) {
+                Some(node) => describe_attribute(view.nodes(), node, *attribute),
+                None => describe_value(view.nodes(), v),
             };
             let (o, n) = (o.as_ref(), n.as_ref());
             let (o, n) = (
@@ -239,8 +250,7 @@ pub fn describe_difference(
         }
         Difference::Unit { id, old, new: unit } => {
             let name = new.attribute_name(*id);
-            let shown =
-                |unit: &Option<String>| value(unit.as_deref().map(|u| describe_unit(u).into()));
+            let shown = |unit: &Option<Unit>| value(unit.as_ref().map(in_words));
             let text = format!("{node}, unit of {name}: {} ➡ {}", shown(old), shown(unit));
             (text, Changed)
         }

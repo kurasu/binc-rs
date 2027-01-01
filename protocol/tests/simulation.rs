@@ -20,6 +20,7 @@ use binc::source::Reference;
 use binc::summary::{LastChange, Summary};
 use binc::text::{Field, Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
+use binc::unit::Unit;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, FolderId, Status};
 use binc_protocol::directory::names_in;
 use binc_protocol::message::{
@@ -50,7 +51,8 @@ const AMOUNT: &str = "amount";
 
 /// Each number of an amount tells which of these it has (SP21). All have one: if somebody removes a number without a unit,
 /// and undoes that while another person adds one with a unit, it gets that unit.
-const UNITS: [&str; 3] = ["kg", "EUR", "Cel"];
+/// The digits behind the point belong to it (SP24).
+const UNITS: [(&str, u8); 3] = [("kg", 0), ("EUR", 2), ("EUR", 0)];
 /// The type of the nodes below the root that are the paragraphs of a text
 const PARAGRAPH: &str = "paragraph";
 /// Much less than usual, so that there are many
@@ -535,11 +537,11 @@ fn view(nodes: &NodeStore) -> String {
                     value => format!("{value:?}"),
                 };
                 let name = nodes.attribute_names.get(a.key);
-                let unit = node.get_unit(a.key).unwrap_or_default();
+                let unit = node.get_unit(a.key).cloned().unwrap_or_default();
                 if name == Some(AMOUNT) {
-                    check_unit(&a.value, unit);
+                    check_unit(&a.value, &unit);
                 }
-                (name, value, unit)
+                (name, value, unit.code, unit.digits)
             })
             .collect();
         let comments = nodes.discussions(node.id).into_iter();
@@ -896,11 +898,12 @@ fn check_rows(array: &Array) -> String {
 }
 
 /// A number must never end up with a unit that was set with another one
-fn check_unit(amount: &AttributeValue, unit: &str) {
+fn check_unit(amount: &AttributeValue, unit: &Unit) {
     let AttributeValue::I32(number) = amount else {
         panic!("not an amount: {amount}");
     };
-    assert_eq!(UNITS[*number as usize % 10], unit, "{number}");
+    let (code, digits) = UNITS[*number as usize % 10];
+    assert_eq!(Unit::new(code, digits), *unit, "{number}");
 }
 
 fn edit_amount(
@@ -914,7 +917,8 @@ fn edit_amount(
     }
     let unit = random.below(UNITS.len());
     let number = random.below(100) * 100 + client * 10 + unit;
-    tx.set_attribute_with_unit(node, AMOUNT, number as i32, UNITS[unit])
+    let (code, digits) = UNITS[unit];
+    tx.set_attribute_with_unit(node, AMOUNT, number as i32, Unit::new(code, digits))
 }
 
 fn edit_array(tx: &mut Transaction, random: &mut Random, node: NodeId) -> Result<(), Error> {
@@ -947,7 +951,10 @@ fn edit_array(tx: &mut Transaction, random: &mut Random, node: NodeId) -> Result
             };
             tx.splice_array(node, ARRAY, 0, start, remove, &rows)
         }
-        _ if random.chance(50) => tx.set_unit(node, ARRAY, random.pick(&["K", "Cel", ""])),
+        _ if random.chance(50) => {
+            let unit = Unit::new(random.pick(&["K", "Cel", ""]), random.below(2) as u8);
+            tx.set_unit(node, ARRAY, unit)
+        }
         _ => tx.remove_attribute(node, ARRAY),
     }
 }

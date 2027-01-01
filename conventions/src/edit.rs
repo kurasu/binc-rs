@@ -289,7 +289,7 @@ fn copy_node(
             value,
         })?;
         if let Some(unit) = from.get_unit(attribute) {
-            let unit = unit.to_string();
+            let unit = unit.clone();
             tx.apply(Operation::SetUnit {
                 node,
                 attribute,
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(new.name(), "Rehearsal");
         assert_eq!(new.get::<&str>("location"), Some("Room 1"));
         assert_eq!(new.get::<f64>("com.example.fee"), Some(12.5));
-        assert_eq!(new.unit("com.example.fee"), Some("EUR"));
+        assert_eq!(new.unit("com.example.fee"), Some(&"EUR".into()));
         assert!(new.has_tag("music") && new.node().tags.contains(&78));
         assert!(new.node().get_attribute(77).is_some());
         assert_eq!(old.get::<&str>("uid"), Some("old"));

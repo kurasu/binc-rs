@@ -11,6 +11,7 @@ use crate::readwrite::{ReadExt, WriteExt};
 use crate::source::{Reference, Source};
 use crate::text::{Field, Formats, Inherit, Text, TextId, can_be_format};
 use crate::time::{Time, TimeKind};
+use crate::unit::Unit;
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
 use std::io::{Read, Write};
@@ -247,8 +248,8 @@ pub enum Operation {
     SetUnit {
         node: NodeId,
         attribute: usize,
-        /// Empty for none
-        unit: String,
+        /// With an empty code and no digits, it has none
+        unit: Unit,
     },
 
     /// Set a tag on a node, unless it has it already
@@ -1129,6 +1130,13 @@ impl Operation {
         let id = self.operation_id();
         let mut new_content = vec![];
         self.write_content(&mut new_content)?;
+        if let Operation::SetUnit { unit, .. } = self
+            && unit.digits == 0
+            && !r.is_empty()
+        {
+            // Something after them
+            new_content.push(0);
+        }
         new_content.extend_from_slice(r);
         let mut bytes = vec![];
         bytes.write_varint_flipped(id)?;
@@ -1310,7 +1318,14 @@ impl Operation {
             OperationIds::SET_UNIT => Ok(Operation::SetUnit {
                 node: r.read_id()?,
                 attribute: r.read_length()?,
-                unit: r.read_string()?,
+                unit: Unit {
+                    code: r.read_string()?.into(),
+                    // Nobody wrote these in the beginning
+                    digits: match r.is_empty() {
+                        true => 0,
+                        false => r.read_u8()?,
+                    },
+                },
             }),
             OperationIds::REMOVE_TAG => {
                 let node = r.read_id()?;
@@ -1479,7 +1494,11 @@ impl Operation {
             } => {
                 w.write_id(node)?;
                 w.write_length(*attribute)?;
-                w.write_string(unit)
+                w.write_string(&unit.code)?;
+                match unit.digits {
+                    0 => Ok(()),
+                    digits => w.write_u8(digits),
+                }
             }
             Operation::SetTag { node, tag } => {
                 w.write_id(node)?;
@@ -1830,7 +1849,13 @@ impl Display for Operation {
                 node,
                 attribute,
                 unit,
-            } => write!(f, "SetUnit({node}, {attribute} in '{unit}')"),
+            } => match unit.digits {
+                0 => write!(f, "SetUnit({node}, {attribute} in '{unit}')"),
+                digits => write!(
+                    f,
+                    "SetUnit({node}, {attribute} in '{unit}' with {digits} digits)"
+                ),
+            },
             Operation::SetTag { node, tag } => write!(f, "SetTag({}, {})", node, tag),
             Operation::RemoveTag { node, tag } => write!(f, "RemoveTag({}, {})", node, tag),
             Operation::SetAttribute {
@@ -1990,6 +2015,27 @@ mod tests {
             bytes.write_varint(u64::MAX).unwrap();
             bytes.extend([1, 2, 3]);
             assert!(Operation::read(&mut bytes.as_slice()).is_err());
+        }
+    }
+
+    /// The server replaces the ids, and keeps what a later version may have added after the digits
+    #[test]
+    fn units_of_later_versions() {
+        for digits in [0, 2] {
+            let original = [0x58, 9, 1, 0, 3, b'E', b'U', b'R', digits, 7, 8];
+            let unit = Unit::new("EUR", digits);
+            let Ok(Operation::SetUnit { unit: read, .. }) = Operation::read(&mut &original[..])
+            else {
+                panic!("not a unit");
+            };
+            assert_eq!(read, unit);
+            let changed = Operation::SetUnit {
+                node: NodeId::new(5),
+                attribute: 0,
+                unit,
+            };
+            let expected = [0x58, 9, 5, 0, 3, b'E', b'U', b'R', digits, 7, 8];
+            assert_eq!(changed.encode_like(&original).unwrap(), expected);
         }
     }
 }

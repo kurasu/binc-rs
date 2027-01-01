@@ -1,6 +1,6 @@
 # SP24: Exact numbers, as a part of units
 
-Status: **proposal** of 2027-01-01, for the spec owner, [rewritten](#changes) around their idea: the unit says how many digits are behind the point. Nothing is built. Format change: one more field in [`Set Unit`](sp21-units.md), which existing files don't need.
+Status: **accepted** by the spec owner on 2027-01-02, as a part of [v1.1](binc-v1.1.md), together with units. It is [their idea](#changes): the unit says how many digits are behind the point. Implemented in binc-rs, its command line and its explorer. Format change: one more field in [`Set Unit`](sp21-units.md), which existing files don't need.
 
 A number with digits behind the point that is exactly what somebody typed: 19.99 EUR.
 
@@ -106,16 +106,27 @@ The first draft had `Set Decimal`, a new type of value with its digits.
 | **Negative digits,** for thousands | Nobody has asked for it. `kEUR` can be a unit. |
 | **A text,** such as `"19.99"` | Exact, but no tool knows that it is a number |
 
-## Questions for the spec owner
+## Questions
 
-| # | Question | Recommendation |
+**Accepted by the spec owner on 2027-01-02,** all as recommended:
+
+| # | Question | Decision |
 |---|---|---|
-| 1 | Are the digits a field of `Set Unit`, and the value an ordinary whole number? | **Yes,** if units are in v1.1 |
+| 1 | Are the digits a field of `Set Unit`, and the value an ordinary whole number? | **Yes** |
 | 2 | Do units move to v1.1? | **Yes.** Otherwise, older programs are wrong by a factor of 100. |
 | 3 | Only for whole numbers, and arrays of them? | **Yes** |
 | 4 | Is an empty unit with digits allowed, for numbers without a unit? | **Yes** |
 | 5 | Do the libraries refuse to give such a number as a whole number? | **Yes** |
 
+## Details decided while it was built
+
+- **The digits are only written if there are any.** So `Set Unit` without them has the same bytes as before.
+- **Typing a type with digits:** `price:decimal=12.50` in the command line stores an `int 64` with as many digits as were typed. The explorer has the type "decimal" as well, which starts with two.
+- **The same attribute of another node** gets the same number of digits when somebody types a number, as it gets the same type. It doesn't get the unit, because it can be other money.
+- **In JSON,** the number is text, with its digits next to it: `{"type": "i64", "value": "19.99", "unit": "EUR", "digits": 2}`.
+
 ## Changes
+
+- 2027-01-02: The spec owner accepted it, with units in v1.1.
 
 - 2027-01-01: The first draft was a type of its own, `Set Decimal`. The spec owner had the idea that the unit defines an optional size of the part behind the point.

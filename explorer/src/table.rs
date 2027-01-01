@@ -11,6 +11,8 @@ use binc::array::{Array, ElementType};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc::transaction::Transaction;
+use binc_view::input::without_point;
+use binc_view::units::digits_by_name;
 use binc_view::values::{COLUMNS, ROWS, table};
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, DragMoveEvent, Empty, Entity,
@@ -102,9 +104,10 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
 
 // Elements and text
 
-/// The bytes of one element that somebody has typed
-pub fn element_bytes(element: ElementType, text: &str) -> Result<Vec<u8>, String> {
-    let text = text.trim();
+/// The bytes of one element that somebody has typed. So many digits are behind the point.
+pub fn element_bytes(element: ElementType, text: &str, digits: u8) -> Result<Vec<u8>, String> {
+    let text = without_point(text.trim(), digits)?;
+    let text = text.as_str();
     let wrong = || format!("“{text}” is not a number of the type {}", element.name());
     macro_rules! typed {
         ($($kind:ident $number:ty),*) => {
@@ -194,6 +197,7 @@ fn texts(
     array: &Array,
     position: &[usize],
     [rows, columns]: &[Range<usize>; 2],
+    digits: u8,
 ) -> Vec<Vec<String>> {
     let mut lines = vec![Vec::with_capacity(columns.len()); rows.len()];
     // `table` makes the text of the start of an array, which is at most so large
@@ -207,7 +211,7 @@ fn texts(
             let Ok(piece) = array.range(&start, &size) else {
                 return vec![];
             };
-            for (i, texts) in table(&piece).rows.into_iter().enumerate() {
+            for (i, texts) in table(&piece, digits).rows.into_iter().enumerate() {
                 lines[row - rows.start + i].extend(texts);
             }
         }
@@ -322,6 +326,12 @@ impl Grid {
             AttributeValue::Array(array) => Some(array),
             _ => None,
         }
+    }
+
+    /// How many digits of each element are behind the point
+    fn digits(&self, cx: &App) -> u8 {
+        let nodes = self.parts.store.read(cx).shown().nodes();
+        digits_by_name(nodes, nodes.resolve(self.id), &self.name)
     }
 
     fn size(&self, cx: &App) -> Vec<usize> {
@@ -445,7 +455,12 @@ impl Grid {
             return;
         };
         let [row, column] = self.at();
-        let found = texts(array, &self.position, &[row..row + 1, column..column + 1]);
+        let found = texts(
+            array,
+            &self.position,
+            &[row..row + 1, column..column + 1],
+            self.digits(cx),
+        );
         let Some(now) = found.into_iter().flatten().next() else {
             return;
         };
@@ -520,7 +535,7 @@ impl Grid {
             return true;
         };
         let position = self.position.clone();
-        let one = element_bytes(element, &text).and_then(|bytes| {
+        let one = element_bytes(element, &text, self.digits(cx)).and_then(|bytes| {
             Array::from_bytes(element, &vec![1; position.len()], &bytes).map_err(|e| e.to_string())
         });
         let is_done = match one {
@@ -578,9 +593,10 @@ impl Grid {
             self.error = Some("This is too much to copy it".to_string());
             return cx.notify();
         }
+        let digits = self.digits(cx);
         let lines = self
             .array(cx)
-            .map(|a| texts(a, &self.position, &[rows, columns]));
+            .map(|a| texts(a, &self.position, &[rows, columns], digits));
         let lines = lines.unwrap_or_default().into_iter().map(|l| l.join("\t"));
         let text = lines.collect::<Vec<_>>().join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -592,7 +608,7 @@ impl Grid {
         let (Some(text), Some(array)) = (text, self.array(cx)) else {
             return;
         };
-        let element = array.element();
+        let (element, digits) = (array.element(), self.digits(cx));
         let [rows, columns] = extent(array.size());
         let [row, column] = self.at();
         let read = || {
@@ -613,7 +629,7 @@ impl Grid {
             }
             let mut bytes = vec![];
             for text in lines.iter().flatten() {
-                bytes.extend(element_bytes(element, text)?);
+                bytes.extend(element_bytes(element, text, digits)?);
             }
             let last = [row + lines.len() - 1, column + width - 1];
             let ranges = [row..last[0] + 1, column..last[1] + 1];
@@ -970,10 +986,16 @@ impl Render for Grid {
         };
         let shown = [list(0, rows), list(1, columns)];
         let array = self.array(cx).filter(|_| !is_empty);
-        let lines = array.map_or(vec![], |a| texts(a, &self.position, &shown));
+        let digits = self.digits(cx);
+        let lines = array.map_or(vec![], |a| texts(a, &self.position, &shown, digits));
         let [row, column] = self.at();
         let current = array.map(|a| {
-            let one = texts(a, &self.position, &[row..row + 1, column..column + 1]);
+            let one = texts(
+                a,
+                &self.position,
+                &[row..row + 1, column..column + 1],
+                digits,
+            );
             one.into_iter().flatten().next().unwrap_or_default()
         });
         let description = array.map(ToString::to_string).unwrap_or_default();
@@ -1148,12 +1170,12 @@ mod tests {
 
     fn text_of(element: ElementType, bytes: &[u8]) -> String {
         let array = Array::from_bytes(element, &[1], bytes).unwrap();
-        table(&array).rows[0][0].clone()
+        table(&array, 0).rows[0][0].clone()
     }
 
     #[test]
     fn elements() {
-        let bytes = |element, text| element_bytes(element, text);
+        let bytes = |element, text| element_bytes(element, text, 0);
         assert_eq!(
             bytes(ElementType::F32, " 1.5 ").unwrap(),
             1.5f32.to_be_bytes()
@@ -1182,7 +1204,7 @@ mod tests {
     fn all_numbers_with_16_bits() {
         for bits in 0..=u16::MAX {
             let text = text_of(ElementType::F16, &bits.to_be_bytes());
-            let back = element_bytes(ElementType::F16, &text).unwrap();
+            let back = element_bytes(ElementType::F16, &text, 0).unwrap();
             match text.as_str() {
                 "NaN" => assert_eq!(text_of(ElementType::F16, &back), "NaN"),
                 _ => assert_eq!(back, bits.to_be_bytes(), "{text}"),
@@ -1199,7 +1221,7 @@ mod tests {
     fn a_part_of_a_table() {
         let numbers: Vec<u16> = (0..2 * 40 * 20).collect();
         let array = Array::new(&[2, 40, 20], &numbers).unwrap();
-        let found = texts(&array, &[1, 0, 0], &[3..40, 2..19]);
+        let found = texts(&array, &[1, 0, 0], &[3..40, 2..19], 0);
         assert_eq!((found.len(), found[0].len()), (37, 17));
         for (row, line) in found.iter().enumerate() {
             for (column, text) in line.iter().enumerate() {
@@ -1208,6 +1230,6 @@ mod tests {
             }
         }
         let list = Array::new(&[100], &numbers[..100]).unwrap();
-        assert_eq!(texts(&list, &[0], &[98..100, 0..1]), [["98"], ["99"]]);
+        assert_eq!(texts(&list, &[0], &[98..100, 0..1], 0), [["98"], ["99"]]);
     }
 }

@@ -110,8 +110,8 @@ struct Fields {
     /// Add a tag. Can be used several times.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
-    /// Attributes, such as minutes=40, text="Fry it", due:time=2027-03-20, photo:image=~/a.jpg or
-    /// see:reference=#/Soups/Leek. Without a type, they get the one that the
+    /// Attributes, such as minutes=40, text="Fry it", due:time=2027-03-20, photo:image=~/a.jpg,
+    /// see:reference=#/Soups/Leek or price:decimal=12.50 for an exact number. Without a type, they get the one that the
     /// attribute has elsewhere in the document, or the one that the value looks like.
     #[arg(value_name = "ATTRIBUTE=VALUE")]
     attributes: Vec<String>,

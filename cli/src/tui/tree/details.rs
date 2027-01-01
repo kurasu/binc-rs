@@ -6,8 +6,7 @@ use binc::comments::CommentId;
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
-use binc_view::references::describe_value;
-use binc_view::units::with_unit;
+use binc_view::units::{describe_attribute, digits_of};
 use binc_view::values::{Table, is_picture, table};
 use ratatui::prelude::*;
 use std::ops::Range;
@@ -109,13 +108,16 @@ pub fn details(view: &View, node: &Node, width: usize) -> Details {
             AttributeValue::Bool(true) => "✔ true".to_string(),
             AttributeValue::Bool(false) => "✘ false".to_string(),
             value => {
-                let text = describe_value(view.nodes(), value);
-                let text = short(&with_unit(text, node, attribute.key), TEXT);
+                let text = describe_attribute(view.nodes(), node, attribute.key);
+                let text = short(&text, TEXT);
                 if is_picture(value) {
                     image.get_or_insert_with(|| value.clone());
                     text
                 } else if let AttributeValue::Array(array) = value {
-                    format!("{text}\n{}", table_text(&table(array)))
+                    format!(
+                        "{text}\n{}",
+                        table_text(&table(array, digits_of(node, attribute.key)))
+                    )
                 } else {
                     text
                 }

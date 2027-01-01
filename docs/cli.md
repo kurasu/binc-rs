@@ -353,6 +353,8 @@ Known limits:
   `cat DOCUMENT ATTRIBUTE` everything.
 - **Units** ([SP21](spec-proposals/sp21-units.md)) are next to the value, if it has one: `{"type": "f64", "value": 82.5, "unit": "kg"}`. They are written the same way, or as `binc set a.binc#1 weight=82.5 --unit weight=kg`. Without that, the unit stays, and an empty one removes it. `cat a.binc#1 weight` prints only
   the number. In `diff`, a unit that is different is a change of its own. The full-screen program and the explorer show units, but can't change them yet.
+- **Exact numbers** ([SP24](spec-proposals/sp24-decimal.md)), such as amounts of money, are text with their digits: `{"type": "i64", "value": "12.50", "unit": "EUR", "digits": 2}`. They are written the same way, or as `binc set a.binc#1 price:decimal=12.50 --unit price=EUR`. After that, `price=20` is 20.00, and
+  `price=19.999` is an error. In `diff`, a unit has `old_digits` and `new_digits`.
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
 - `rename` and `restore` print `{"address": …, "corrected_sources": 1}`, and `delete` `{"address": …, "forever": false}` for each address. `trash` prints one object for each thing in it: `address` in the trash, `old_address`,
   `deleted` in milliseconds since 1970 or null, `directory` and `type`.

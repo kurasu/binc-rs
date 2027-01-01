@@ -15,6 +15,7 @@ use crate::reverse::{
 };
 use crate::source::Source;
 use crate::text::{Formats, Inherit, Selection, Text, TextId};
+use crate::unit::{Decimal, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use uuid::Uuid;
@@ -276,7 +277,7 @@ impl<'a> Transaction<'a> {
                     Some(unit) => self.apply(Operation::SetUnit {
                         node,
                         attribute,
-                        unit: unit.to_string(),
+                        unit,
                     }),
                     None => Ok(()),
                 }
@@ -303,7 +304,7 @@ impl<'a> Transaction<'a> {
                 self.apply(Operation::SetUnit {
                     node,
                     attribute,
-                    unit: to.as_deref().unwrap_or_default().to_string(),
+                    unit: to.unwrap_or_default(),
                 })
             }
             Step::Keep { .. } => Ok(()),
@@ -637,7 +638,10 @@ impl<'a> Transaction<'a> {
             self.set_attribute(id, &attribute, value)?;
         }
         for (attribute, unit) in node.units {
-            self.set_unit(id, &attribute, &unit)?;
+            self.set_unit(id, &attribute, unit)?;
+        }
+        for (attribute, number, unit) in node.decimals {
+            self.set_decimal(id, &attribute, number, &unit)?;
         }
         node.tags.iter().try_for_each(|tag| self.set_tag(id, tag))
     }
@@ -959,16 +963,42 @@ impl<'a> Transaction<'a> {
         node: NodeId,
         attribute: &str,
         value: impl Into<AttributeValue>,
-        unit: &str,
+        unit: impl Into<Unit>,
     ) -> Result<()> {
         self.set_attribute(node, attribute, value)?;
         self.set_unit(node, attribute, unit)
     }
 
+    /// Set an exact number, such as an amount of money, together with what it is measured in (SP24). The number is stored as
+    /// a whole one, and the unit says how many digits are behind the point. `unit` can be empty.
+    ///
+    /// ```
+    /// use binc::document::Document;
+    /// use binc::node_id::ROOT;
+    /// use binc::unit::Decimal;
+    ///
+    /// let mut doc = Document::default();
+    /// doc.transact(|tx| tx.set_decimal(ROOT, "price", "19.99".parse().unwrap(), "EUR"))?;
+    /// let root = doc.nodes.node(ROOT).unwrap();
+    /// assert_eq!(root.get::<Decimal>("price").unwrap().to_string(), "19.99");
+    /// assert_eq!(root.get::<f64>("price"), Some(19.99));
+    /// # Ok::<(), binc::error::Error>(())
+    /// ```
+    pub fn set_decimal(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        number: Decimal,
+        unit: &str,
+    ) -> Result<()> {
+        let value = number.to_value().ok_or(InvalidOperation::TooLarge)?;
+        self.set_attribute_with_unit(node, attribute, value, Unit::new(unit, number.digits()))
+    }
+
     /// Say what a number or an array is measured in (SP21): a code of [UCUM](https://ucum.org/ucum) such as `kg`, `Cel` or
     /// `m/s`, or of ISO 4217 for money, such as `EUR`. An empty one is none. The attribute must have been set before, and the
     /// unit stays when it is set again. The number isn't converted.
-    pub fn set_unit(&mut self, node: NodeId, attribute: &str, unit: &str) -> Result<()> {
+    pub fn set_unit(&mut self, node: NodeId, attribute: &str, unit: impl Into<Unit>) -> Result<()> {
         let (attribute, exists) = self.find_or_next(IdKind::Attribute, attribute);
         let node = self.nodes.resolve(node);
         let content = self.nodes.get(node);
@@ -979,7 +1009,7 @@ impl<'a> Transaction<'a> {
         self.apply(Operation::SetUnit {
             node,
             attribute,
-            unit: unit.to_string(),
+            unit: unit.into(),
         })
     }
 

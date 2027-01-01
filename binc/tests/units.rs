@@ -10,6 +10,7 @@ use binc::new_node::NewNode;
 use binc::node_id::NodeId;
 use binc::operation::Operation;
 use binc::transaction::Transaction;
+use binc::unit::{Decimal, Unit};
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
@@ -22,7 +23,11 @@ fn price(doc: &Document) -> String {
         return "none".to_string();
     };
     match nodes.root().get_attribute(id) {
-        Some(value) => format!("{value} {}", nodes.root().get_unit(id).unwrap_or("-")),
+        Some(value) => match nodes.root().get_unit(id) {
+            Some(unit) if unit.digits > 0 => format!("{value} {unit}/{}", unit.digits),
+            Some(unit) => format!("{value} {unit}"),
+            None => format!("{value} -"),
+        },
         None => {
             assert_eq!(nodes.root().get_unit(id), None);
             "none".to_string()
@@ -42,6 +47,10 @@ fn yen(tx: &mut Transaction) -> Result<(), Error> {
 
 fn euros(tx: &mut Transaction) -> Result<(), Error> {
     tx.set_attribute_with_unit(ROOT, "price", 1, "EUR")
+}
+
+fn cents(tx: &mut Transaction) -> Result<(), Error> {
+    tx.set_decimal(ROOT, "price", "19.99".parse().unwrap(), "EUR")
 }
 
 #[test]
@@ -75,7 +84,7 @@ fn an_attribute_has_to_exist_for_an_edit_but_not_in_a_file() {
     let set = |node, attribute| Operation::SetUnit {
         node,
         attribute,
-        unit: "m".to_string(),
+        unit: "m".into(),
     };
     // Somebody else has removed the attribute in the meantime
     doc.apply(set(ROOT, 7)).unwrap();
@@ -103,7 +112,14 @@ fn undo_and_redo() {
         if is_shared {
             doc.mark_synced();
         }
-        let edits: [(Edit, &str); 4] = [
+        let edits: [(Edit, &str); 7] = [
+            (euros, "1 EUR"),
+            (cents, "1999 EUR/2"),
+            // Only the digits
+            (
+                |tx| tx.set_unit(ROOT, "price", Unit::new("EUR", 3)),
+                "1999 EUR/3",
+            ),
             (euros, "1 EUR"),
             (|tx| tx.set_unit(ROOT, "price", "USD"), "1 USD"),
             (|tx| tx.remove_attribute(ROOT, "price"), "none"),
@@ -150,7 +166,7 @@ fn undo_of_merged_edits() {
 /// Undo never leaves somebody's number with a unit that they didn't mean
 #[test]
 fn undo_after_edits_of_others() {
-    let cases: [(Edit, Edit, &str); 7] = [
+    let cases: [(Edit, Edit, &str); 9] = [
         // They changed the number, which they saw in euros
         (euros, |tx| tx.set_attribute(ROOT, "price", 2), "2 EUR"),
         (
@@ -178,6 +194,17 @@ fn undo_after_edits_of_others() {
             },
             |tx| tx.set_attribute_with_unit(ROOT, "price", 1, "EUR"),
             "1 EUR",
+        ),
+        // They changed the digits, or the number that has them
+        (
+            cents,
+            |tx| tx.set_attribute_with_unit(ROOT, "price", 1999, "EUR"),
+            "1999 EUR",
+        ),
+        (
+            cents,
+            |tx| tx.set_decimal(ROOT, "price", "5.00".parse().unwrap(), "EUR"),
+            "500 EUR/2",
         ),
         // Something else
         (euros, |tx| tx.set_name(ROOT, "theirs"), "100 JPY"),
@@ -224,7 +251,7 @@ fn undo_in_an_array_with_another_unit() {
     update(&mut doc);
     let attribute = doc.nodes.attribute_names.get_index("price").unwrap();
     let mut theirs = vec![];
-    let unit = "EUR".to_string();
+    let unit = "EUR".into();
     let set = Operation::SetUnit {
         node: ROOT,
         attribute,
@@ -249,13 +276,15 @@ fn removed_nodes_and_old_history() {
             tx.set_attribute_with_unit(node, "values", array, "Cel")?;
             tx.set_attribute_with_unit(node, "large", large, "m/s")?;
             tx.set_attribute_with_unit(node, "size", 5, "m")?;
+            tx.set_decimal(node, "price", "19.99".parse().unwrap(), "EUR")?;
+            tx.set_decimal(node, "version", "1.10".parse().unwrap(), "")?;
             tx.set_attribute(node, "count", 5)?;
             Ok::<_, Error>(node)
         })
         .unwrap();
     doc.mark_synced();
     let before = dump_tree(&doc.nodes);
-    assert_eq!(before.matches(" unit ").count(), 3, "{before}");
+    assert_eq!(before.matches(" unit ").count(), 5, "{before}");
     assert!(
         before.contains("  set 3 i32 5\n  unit 3 \"m\"\n") || before.contains(" unit 2 \"m\"\n")
     );
@@ -287,8 +316,8 @@ fn differences() {
     let only_unit = changed(|tx| tx.set_unit(ROOT, "price", "EUR"));
     match only_unit.as_slice() {
         [Difference::Unit { old, new, .. }] => {
-            assert_eq!(old.as_deref(), Some("JPY"));
-            assert_eq!(new.as_deref(), Some("EUR"));
+            assert_eq!(old, &Some("JPY".into()));
+            assert_eq!(new, &Some("EUR".into()));
         }
         other => panic!("{other:?}"),
     }
@@ -307,7 +336,72 @@ fn by_name() {
     let node = doc.nodes.node(id).unwrap();
     assert_eq!(
         (node.get("weight"), node.unit("weight")),
-        (Some(82.5), Some("kg"))
+        (Some(82.5), Some(&"kg".into()))
     );
     assert_eq!((node.unit("count"), node.unit("other")), (None, None));
+}
+
+/// A number with digits behind the point is never read as a hundred times as much
+#[test]
+fn exact_numbers() {
+    let mut doc = Document::default();
+    doc.transact(|tx| {
+        let price = "19.99".parse().unwrap();
+        tx.add(
+            ROOT,
+            NewNode::new("item").set_decimal("price", price, "EUR"),
+        )?;
+        cents(tx)?;
+        tx.set_attribute_with_unit(ROOT, "small", 5u8, Unit::new("EUR", 2))?;
+        tx.set_attribute_with_unit(ROOT, "count", 5u8, "kg")?;
+        // Digits mean nothing for a float, or for a text
+        tx.set_attribute_with_unit(ROOT, "float", 19.99, Unit::new("EUR", 2))?;
+        tx.set_attribute_with_unit(ROOT, "text", "19", Unit::new("EUR", 2))?;
+        let prices = Array::new(&[2], &[1999i64, 50])?;
+        tx.set_attribute_with_unit(ROOT, "prices", prices, Unit::new("EUR", 2))
+    })
+    .unwrap();
+    let root = doc.nodes.node(ROOT).unwrap();
+    let decimal = |name| root.get::<Decimal>(name).map(|d| d.to_string());
+    let text = |text: &str| Some(text.to_string());
+    assert_eq!(decimal("price"), text("19.99"));
+    assert_eq!(decimal("small"), text("0.05"));
+    assert_eq!(decimal("count"), text("5"));
+    assert_eq!((decimal("float"), decimal("text")), (None, None));
+    let item = root.children().next().unwrap();
+    assert_eq!(item.get::<Decimal>("price"), root.get("price"));
+
+    assert_eq!(root.get("price"), Some(19.99));
+    assert_eq!(root.get("small"), Some(0.05f32));
+    assert_eq!(root.get("float"), Some(19.99));
+    assert_eq!(root.get("text"), Some("19"));
+    assert_eq!(root.get::<i64>("price"), None);
+    assert_eq!(root.get::<u8>("small"), None);
+    assert_eq!(root.get("count"), Some(5u8));
+    assert!(root.get::<Array>("prices").is_some());
+
+    // What is stored is there as well
+    let value: &AttributeValue = root.get("price").unwrap();
+    assert!(value.is_same(&1999i64.into()));
+    assert_eq!(root.unit("price"), Some(&Unit::new("EUR", 2)));
+}
+
+/// Larger than what 64 bits can have, with and without a sign
+#[test]
+fn the_largest_exact_numbers() {
+    let set = |text: &str| {
+        let mut doc = Document::default();
+        let result = doc.transact(|tx| tx.set_decimal(ROOT, "price", text.parse().unwrap(), ""));
+        result.map(|()| price(&doc))
+    };
+    assert_eq!(
+        set("184467440737095516.15").unwrap(),
+        "18446744073709551615 /2"
+    );
+    assert!(matches!(set("184467440737095516.16"), Err(Error::TooLarge)));
+    assert_eq!(
+        set("-92233720368547758.08").unwrap(),
+        "-9223372036854775808 /2"
+    );
+    assert!(matches!(set("-92233720368547758.09"), Err(Error::TooLarge)));
 }

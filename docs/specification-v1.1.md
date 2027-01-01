@@ -113,6 +113,9 @@ _Attributes_ are stored in _Nodes_ using an ID and can be of various types. The 
 
 An attribute has one value. Setting another one replaces it, also one of another type.
 
+A number or an array can have a _unit_, such as kg, and digits behind the point, so that the whole number 1999 is 19.99 EUR.
+They belong to the attribute and not to one value. See [Set Unit](#set-unit).
+
 ### Names
 
 Names of types, attributes and tags are optional, and an ID can be used before its name is defined. Two IDs of the same
@@ -682,6 +685,29 @@ Marks a comment as removed. Its answers are not.
 
 Any other byte than 0 or 1 is invalid.
 
+### Set Unit
+
+Operation ID = 167
+
+Sets what the number or the array in an attribute is measured in, and how many of its digits are behind the point.
+
+| Bytes | Type    | Payload                                                    |
+|-------|---------|------------------------------------------------------------|
+| 1+    | Node ID | node                                                       |
+| 1+    | Attr ID | attribute                                                  |
+| 1+    | string  | unit, or empty for none                                    |
+| 1     | uint8   | number of digits behind the point. If it is missing, 0.    |
+
+- The unit is a code of [UCUM](https://ucum.org/ucum), such as `kg`, `m/s` or `Cel`, or of ISO 4217 for money, such as `EUR`.
+  Any text is valid. A program shows a unit that it doesn't know as it is.
+- The digits count for whole numbers, and for arrays of them, also without a unit. With 2 digits, 1999 is 19.99. For other
+  values they mean nothing. Every number of digits is valid. A program that shows the number has to show the point as well.
+- Both stay when the attribute gets another value. They mean nothing if it is neither a number nor an array. An empty unit and 0
+  digits, or Remove Attribute, remove them.
+- If the node doesn't have the attribute, nothing happens.
+- A writer that sets a number that has a unit or digits writes this operation after it, in the same transaction, also if they
+  stay the same. Otherwise, the number of one person can get the unit of another one who changes it at the same time.
+
 ## Arrays
 
 ### Array Elements
@@ -819,7 +845,7 @@ lost.
 ### Compaction
 
 A file can be written again without the history before some revision. In the new file, the first transactions make the
-document as it was at that revision, with its names, sources and comments. All later operations follow unchanged.
+document as it was at that revision, with its names, units, sources and comments. All later operations follow unchanged.
 
 - IDs stay the same. If the highest node ID that was ever used belongs to a removed node, a node with this ID is added and
   removed again, so that no later node gets it. The highest comment ID is kept as well.
@@ -917,9 +943,10 @@ f9 06 05 04 45 67 67 73  # node 5 is called "Eggs"
 5b 13 02 ff 00 00 01 9b 76 db 92 60 08 4f 61 74 20 6d 69 6c 6b  # the text of comment 2 is another one, one minute later
 5a 02 01 01  # comment 1 is resolved
 59 02 02 01  # comment 2 is removed
+58 06 02 02 02 6b 67 01  # attribute 2 of node 2 is in kg, with 1 digit behind the point: 0.2 kg
 ```
 
-These are 574 bytes and 49 operations, and the result is:
+These are 582 bytes and 50 operations, and the result is:
 
 ```text
 type 1 "list"
@@ -938,6 +965,7 @@ node 0
   node 2 type 2 name "Milk"
    set 1 string "Oat milk"
    set 2 u8 2
+   unit 2 "kg" 1
    set 4 time 2 1799690400000 "Europe/Berlin"
    set 5 reference 1 7 "Porridge"
   node 3 type 2 name "Bread"
@@ -951,4 +979,4 @@ comment 1 node 2 time 1767225600000 author "ann" text "Which one?" resolved
 comment 2 node 2 parent 1 time 1767225600000 author "bob" text "Oat milk" edited 1767225660000 removed
 ```
 
-The hash at the end is `f9da395f56db5e8c3dea343d1ffe363542c1154351a46c71bf6c6d6cbd7dddb3`.
+The hash at the end is `29642f7a70ae79462c404f7c909848d9933b47c5313b62358c806866a98c9cdc`.

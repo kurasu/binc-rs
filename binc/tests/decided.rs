@@ -12,6 +12,7 @@ use binc::operation::{Operation, TransactionInfo};
 use binc::source::{Reference, Source};
 use binc::text::{Formats, Inherit, Text, TextId};
 use binc::time::Time;
+use binc::unit::Unit;
 
 fn decided() -> Vec<(u64, Operation, &'static str)> {
     let node = NodeId::new(1);
@@ -165,7 +166,7 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             Operation::SetUnit {
                 node: NodeId::ROOT_NODE,
                 attribute: 0,
-                unit: "kg".to_string(),
+                unit: "kg".into(),
             },
             "58 05 00 00 02 6b 67",
         ),
@@ -174,9 +175,28 @@ fn decided() -> Vec<(u64, Operation, &'static str)> {
             Operation::SetUnit {
                 node,
                 attribute: 2,
-                unit: "".to_string(),
+                unit: "".into(),
             },
             "58 03 01 02 00",
+        ),
+        // The ones in SP24, with digits behind the point
+        (
+            167,
+            Operation::SetUnit {
+                node: NodeId::ROOT_NODE,
+                attribute: 0,
+                unit: Unit::new("EUR", 2),
+            },
+            "58 07 00 00 03 45 55 52 02",
+        ),
+        (
+            167,
+            Operation::SetUnit {
+                node: NodeId::ROOT_NODE,
+                attribute: 0,
+                unit: Unit::new("", 2),
+            },
+            "58 04 00 00 00 02",
         ),
         (24, Operation::SetTag { node, tag: 2 }, "e7 02 01 02"),
         (25, Operation::RemoveTag { node, tag: 2 }, "e6 02 01 02"),

@@ -10,8 +10,8 @@ use binc::node_id::NodeId;
 use binc::node_store::{Node, NodeStore};
 use binc_repo::{DocHandle, Entry, Timeline, View};
 use binc_view::changes::{self, describe_difference, describe_edits, format_time};
-use binc_view::references::{describe_value, reference_target};
-use binc_view::units::with_unit;
+use binc_view::references::reference_target;
+use binc_view::units::{describe_attribute, digits_of, plain_text};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -59,11 +59,11 @@ fn view_at(doc: &DocHandle, version: Option<&str>) -> Result<View> {
 }
 
 /// A value on one line, which is not longer than this
-fn short(nodes: &NodeStore, value: &AttributeValue) -> String {
-    let text = match value {
+fn short(nodes: &NodeStore, node: &Node, attribute: usize) -> String {
+    let text = match node.get_attribute(attribute) {
         // Without making a copy of all of it
-        AttributeValue::String(s) => s.chars().take(LONGEST_VALUE + 1).collect(),
-        value => describe_value(nodes, value),
+        Some(AttributeValue::String(s)) => s.chars().take(LONGEST_VALUE + 1).collect(),
+        _ => describe_attribute(nodes, node, attribute),
     };
     match text.char_indices().nth(LONGEST_VALUE) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -166,11 +166,7 @@ impl Context {
             let name = self.out.dim(&format!("{name}="));
             parts.push(format!(
                 "{name}{}",
-                safe(&with_unit(
-                    short(view.nodes(), &attribute.value),
-                    node,
-                    attribute.key
-                ))
+                safe(&short(view.nodes(), node, attribute.key))
             ));
         }
         parts.push(self.out.dim(&format!("#{}", node.id)));
@@ -223,7 +219,7 @@ impl Context {
                 let json = json::attribute(view.nodes(), node, key, Contents::All)?;
                 return self.out.json(json);
             }
-            return self.print_value(view.nodes(), value);
+            return self.print_value(view.nodes(), value, digits_of(node, key));
         }
         if self.out.is_json {
             let mut json = json::node(&view, node, Contents::Sizes)?;
@@ -251,8 +247,8 @@ impl Context {
         let fields = lines.len();
         for attribute in node.attributes.iter() {
             let name = view.attribute_name(attribute.key);
-            let value = describe_value(view.nodes(), &attribute.value);
-            lines.push((name, with_unit(value, node, attribute.key)));
+            let value = describe_attribute(view.nodes(), node, attribute.key);
+            lines.push((name, value));
         }
         let width = lines
             .iter()
@@ -284,7 +280,7 @@ impl Context {
 
     /// A value as it is, for other programs
     /// Only the value, so that scripts can read it. The unit is in the JSON.
-    fn print_value(&self, nodes: &NodeStore, value: &AttributeValue) -> Result<()> {
+    fn print_value(&self, nodes: &NodeStore, value: &AttributeValue, digits: u8) -> Result<()> {
         let data = match value {
             AttributeValue::Binary(data) => data,
             AttributeValue::Image(image) => &image.data,
@@ -295,7 +291,7 @@ impl Context {
                 let text = match value {
                     // As it can be written again
                     AttributeValue::Reference(r) => reference_target(nodes, r),
-                    value => value.to_string(),
+                    value => plain_text(value, digits),
                 };
                 return match self.out.is_terminal() {
                     true => self.out.line(safe_lines(&text)),

@@ -10,11 +10,12 @@ use binc::node_id::NodeId;
 use binc::node_store::{Node, NodeStore};
 use binc::operation::Operation;
 use binc::source::Source;
+use binc::unit::Unit;
 use binc_repo::{LogEntry, View};
 use binc_view::changes::{describe_difference, describe_edits, describe_operation};
-use binc_view::input::{Typed, parse_as};
+use binc_view::input::{Known, Typed, parse_number};
 use binc_view::references::reference_target;
-use binc_view::units::unit_of;
+use binc_view::units::{digits_of, plain_text, unit_of};
 use serde_json::{Map, Number, Value, json};
 
 /// Whether images, binaries and arrays have their contents, or only their size
@@ -125,7 +126,8 @@ pub fn value(
     Ok(json!({"type": type_name, "value": value}))
 }
 
-/// The value of an attribute, with its unit (SP21), if it has one
+/// The value of an attribute, with its unit (SP21) and the digits behind the point (SP24), if it has them. Such a number is a
+/// text, because most readers of JSON would make a float out of it.
 pub fn attribute(
     nodes: &NodeStore,
     node: &Node,
@@ -136,6 +138,13 @@ pub fn attribute(
     let mut object = self::value(nodes, value, contents)?;
     if let Some(unit) = unit_of(node, attribute) {
         object["unit"] = unit.into();
+    }
+    let digits = digits_of(node, attribute);
+    if digits > 0 {
+        object["digits"] = digits.into();
+        if !matches!(value, AttributeValue::Array(_)) {
+            object["value"] = plain_text(value, digits).into();
+        }
     }
     Ok(object)
 }
@@ -150,9 +159,36 @@ pub fn source(id: usize, source: &Source) -> Value {
     })
 }
 
-/// A value that somebody wrote: with a type as above, or as an ordinary value of JSON. That gets the type of `known`, or
-/// else the one that it looks like.
-pub fn parse_value(value: &Value, known: Option<&'static str>) -> Result<AttributeValue, String> {
+/// A value that somebody wrote: with a type as above, or as an ordinary value of JSON. That gets the type that is `known`, or
+/// else the one that it looks like. Also returns how many digits are behind the point, or `None` for an array that doesn't say.
+pub fn parse_value(
+    value: &Value,
+    known: Option<Known>,
+) -> Result<(AttributeValue, Option<u8>), String> {
+    let wanted = match value.get("digits") {
+        None => None,
+        Some(digits) => {
+            let digits = digits.as_u64().and_then(|n| n.try_into().ok());
+            Some(digits.ok_or("the digits have to be a whole number from 0 to 255")?)
+        }
+    };
+    let digits = wanted.or(known.map(|known| known.digits)).unwrap_or(0);
+    let known = known.map(|known| known.type_name);
+    let (value, digits) = parse_with_digits(value, known, digits)?;
+    if wanted.is_some_and(|digits| digits > 0) && !value.can_have_digits() {
+        return Err("only a whole number can have digits behind the point".to_string());
+    }
+    Ok(match value {
+        AttributeValue::Array(_) => (value, wanted),
+        value => (value, Some(digits)),
+    })
+}
+
+fn parse_with_digits(
+    value: &Value,
+    known: Option<&'static str>,
+    digits: u8,
+) -> Result<(AttributeValue, u8), String> {
     let as_type = |type_name: &str, value: &Value| {
         let text = match value {
             Value::String(text) => text.clone(),
@@ -161,9 +197,9 @@ pub fn parse_value(value: &Value, known: Option<&'static str>) -> Result<Attribu
         };
         match (type_name, value) {
             // Not as somebody would type it, where quotes can be around it
-            ("string", _) => Ok(text.into()),
-            _ => match parse_as(type_name, &text)? {
-                Typed::Value(value) => Ok(value),
+            ("string", _) => Ok((text.into(), 0)),
+            _ => match parse_number(type_name, &text, digits)? {
+                Typed::Value(value, digits) => Ok((value, digits)),
                 _ => Err(format!(
                     "a value of the type {type_name} is written as an object"
                 )),
@@ -176,24 +212,27 @@ pub fn parse_value(value: &Value, known: Option<&'static str>) -> Result<Attribu
     if let Some(type_name) = known.filter(|t| !matches!(*t, "image" | "binary" | "reference")) {
         return as_type(type_name, value);
     }
-    match value {
-        Value::String(text) => Ok(text.as_str().into()),
-        Value::Bool(value) => Ok((*value).into()),
-        Value::Number(n) => Ok(match (n.as_i64(), n.as_u64(), n.as_f64()) {
+    let value = match value {
+        Value::String(text) => text.as_str().into(),
+        Value::Bool(value) => (*value).into(),
+        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
             (Some(n), _, _) => n.into(),
             (_, Some(n), _) => n.into(),
             (_, _, Some(n)) => n.into(),
             _ => return Err(format!("{n} is not a number for a document")),
-        }),
-        Value::Null => Err("null is not a value. To remove an attribute, use unset".to_string()),
-        _ => Err("a list is not a value. An array is an object with a type".to_string()),
-    }
+        },
+        Value::Null => {
+            return Err("null is not a value. To remove an attribute, use unset".to_string());
+        }
+        _ => return Err("a list is not a value. An array is an object with a type".to_string()),
+    };
+    Ok((value, 0))
 }
 
 fn parse_object(
     object: &Map<String, Value>,
-    as_type: impl Fn(&str, &Value) -> Result<AttributeValue, String>,
-) -> Result<AttributeValue, String> {
+    as_type: impl Fn(&str, &Value) -> Result<(AttributeValue, u8), String>,
+) -> Result<(AttributeValue, u8), String> {
     let text = |key: &str| object.get(key).and_then(Value::as_str);
     let example = r#"such as {"type": "u8", "value": 40}"#;
     let type_name =
@@ -210,7 +249,7 @@ fn parse_object(
         BASE64_STANDARD.decode(text).map_err(|_| error())
     };
     match type_name {
-        "binary" => Ok(bytes()?.into()),
+        "binary" => Ok((bytes()?.into(), 0)),
         "image" => {
             let data = bytes()?;
             let image = match object.get("format") {
@@ -225,7 +264,7 @@ fn parse_object(
                     Image { format, data }
                 }
             };
-            Ok(image.into())
+            Ok((image.into(), 0))
         }
         "array" => {
             let element = text("element").and_then(element_type);
@@ -240,7 +279,7 @@ fn parse_object(
                 .filter(|s| !s.is_empty())
                 .ok_or("the shape is missing or wrong")?;
             let array = Array::from_bytes(element, &shape, &bytes()?);
-            Ok(array.map_err(|e| e.to_string())?.into())
+            Ok((array.map_err(|e| e.to_string())?.into(), 0))
         }
         _ => as_type(type_name, value),
     }
@@ -416,10 +455,17 @@ pub fn difference(
             old: before,
             new: after,
         } => {
+            let code = |unit: &Option<Unit>| match unit {
+                Some(unit) if !unit.code.is_empty() => unit.code.to_string().into(),
+                _ => Value::Null,
+            };
+            let digits = |unit: &Option<Unit>| unit.as_ref().map_or(0, |unit| unit.digits).into();
             let fields = vec![
                 ("attribute", new.attribute_name(*id).into()),
-                ("old", before.clone().into()),
-                ("new", after.clone().into()),
+                ("old", code(before)),
+                ("new", code(after)),
+                ("old_digits", digits(before)),
+                ("new_digits", digits(after)),
             ];
             ("unit", fields)
         }
@@ -449,11 +495,18 @@ mod tests {
     use binc::attributes::attribute_type;
     use binc::time::{Time, TimeKind};
 
+    fn type_only(type_name: &'static str) -> Option<Known> {
+        Some(Known {
+            type_name,
+            digits: 0,
+        })
+    }
+
     fn is_same(value: AttributeValue) {
         let json = self::value(&NodeStore::default(), &value, Contents::All).unwrap();
         let text = json.to_string();
-        let again = parse_value(&serde_json::from_str(&text).unwrap(), Some("bool"));
-        let again = again.unwrap_or_else(|e| panic!("{text}: {e}"));
+        let again = parse_value(&serde_json::from_str(&text).unwrap(), type_only("bool"));
+        let (again, _) = again.unwrap_or_else(|e| panic!("{text}: {e}"));
         assert_eq!(attribute_type(&again), attribute_type(&value), "{text}");
         assert_eq!(format!("{again:?}"), format!("{value:?}"), "{text}");
     }
@@ -503,7 +556,7 @@ mod tests {
             bits = bits.wrapping_mul(0x9E37_79B1).wrapping_add(12345);
             let value = f32::from_bits(bits);
             let json = self::value(&NodeStore::default(), &value.into(), Contents::All).unwrap();
-            let Ok(AttributeValue::F32(again)) = parse_value(&json, None) else {
+            let Ok((AttributeValue::F32(again), _)) = parse_value(&json, None) else {
                 panic!("{json}");
             };
             assert!(again.to_bits() == bits || value.is_nan(), "{value} {json}");
@@ -513,7 +566,8 @@ mod tests {
     #[test]
     fn written_by_hand() {
         let parse = |json: Value, known| {
-            parse_value(&json, known).map(|v| (attribute_type(&v).to_string(), v.to_string()))
+            let read = parse_value(&json, known);
+            read.map(|(v, _)| (attribute_type(&v).to_string(), v.to_string()))
         };
         for (json, known, kind, text) in [
             (json!(40), None, "I64", "40"),
@@ -530,6 +584,7 @@ mod tests {
             (json!({"type": "u24", "value": 4}), None, "U24", "4"),
         ] {
             let expected = (kind.to_string(), text.to_string());
+            let known = known.and_then(type_only);
             assert_eq!(parse(json.clone(), known), Ok(expected), "{json}");
         }
         for json in [
@@ -549,6 +604,59 @@ mod tests {
         ] {
             assert!(parse(json.clone(), None).is_err(), "{json}");
         }
-        assert!(parse(json!(300), Some("u8")).is_err());
+        assert!(parse(json!(300), type_only("u8")).is_err());
+    }
+
+    /// What is stored, and how many digits are behind the point
+    #[test]
+    fn exact_numbers() {
+        let parse = |json: Value, digits| {
+            let type_name = "u16";
+            let read = parse_value(&json, Some(Known { type_name, digits }));
+            read.map(|(v, digits)| (attribute_type(&v).to_string(), v.to_string(), digits))
+        };
+        for (json, digits, kind, stored, expected) in [
+            (json!(20), 2, "U16", "2000", 2),
+            (json!("19.99"), 2, "U16", "1999", 2),
+            (json!(19.99), 2, "U16", "1999", 2),
+            (json!({"type": "i32", "value": "19.9"}), 2, "I32", "1990", 2),
+            (
+                json!({"type": "i32", "value": "1.5", "digits": 1}),
+                0,
+                "I32",
+                "15",
+                1,
+            ),
+            (
+                json!({"type": "i32", "value": 20, "digits": 0}),
+                2,
+                "I32",
+                "20",
+                0,
+            ),
+            (
+                json!({"type": "decimal", "value": "1.50"}),
+                0,
+                "I64",
+                "150",
+                2,
+            ),
+            (json!({"type": "f64", "value": 1.5}), 2, "F64", "1.5", 0),
+        ] {
+            let expected = (kind.to_string(), stored.to_string(), Some(expected));
+            assert_eq!(parse(json.clone(), digits), Ok(expected), "{json}");
+        }
+        let array = json!({"type": "array", "element": "u8", "shape": [1], "value": "AA=="});
+        assert_eq!(parse(array, 2).unwrap().2, None);
+        for json in [
+            json!(19.999),
+            json!(1000),
+            json!({"type": "i32", "value": 1, "digits": 256}),
+            json!({"type": "i32", "value": 1, "digits": "2"}),
+            json!({"type": "f64", "value": 1.5, "digits": 2}),
+            json!({"type": "string", "value": "1.5", "digits": 2}),
+        ] {
+            assert!(parse(json.clone(), 2).is_err(), "{json}");
+        }
     }
 }

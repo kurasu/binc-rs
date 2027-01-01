@@ -209,7 +209,7 @@ fn add_content<'a>(node: &'a Node, edits: &mut Vec<Edit<'a>>) {
             edits.push(Edit::Ready(Operation::SetUnit {
                 node: id,
                 attribute,
-                unit: unit.to_string(),
+                unit: unit.clone(),
             }));
         }
     }

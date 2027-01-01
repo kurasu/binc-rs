@@ -372,6 +372,9 @@ fn values() {
         tx.set_bool(id, "is done", false)?;
         tx.set_attribute(id, "count", 7u8)?;
         tx.set_attribute_with_unit(id, "ratio", 0.5f64, "Cel")?;
+        tx.set_decimal(id, "price", "12.50".parse().unwrap(), "EUR")?;
+        let prices = binc::array::Array::new(&[2], &[1999i64, 50]).unwrap();
+        tx.set_attribute_with_unit(id, "prices", prices, binc::unit::Unit::new("EUR", 2))?;
         tx.set_attribute(id, "due", "2027-01-11".parse::<binc::time::Time>().unwrap())?;
         tx.set_attribute(id, "raw", (0..40u8).collect::<Vec<_>>())?;
         let table = binc::array::Array::new(&[3, 2], &[1f32, 2., 3., 4., 5., 6.]).unwrap();
@@ -402,6 +405,14 @@ fn values() {
     test.picture("wrong number");
     assert_eq!(test.text(id, "count"), "7");
     test.fill("field count", "12");
+    // 20 is never 0.20, and nothing is cut off
+    test.fill("field price", "19.999");
+    test.keys("enter");
+    assert_eq!(test.typed(id, "price"), "I64 1250");
+    test.picture("too many digits");
+    test.fill("field price", "20");
+    test.keys("enter");
+    assert_eq!(test.typed(id, "price"), "I64 2000");
     test.click("field ratio");
     assert_eq!(test.typed(id, "count"), "U8 12");
     test.keys("cmd-a");
@@ -410,7 +421,10 @@ fn values() {
     test.click("node 0");
     assert_eq!(test.typed(id, "ratio"), "F64 0.25");
     let view = test.view();
-    assert_eq!(view.nodes().node(id).unwrap().unit("ratio"), Some("Cel"));
+    assert_eq!(
+        view.nodes().node(id).unwrap().unit("ratio"),
+        Some(&"Cel".into())
+    );
     drop(view);
     test.click(&format!("node {id}"));
     test.click("field is done");

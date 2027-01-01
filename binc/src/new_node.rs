@@ -1,6 +1,7 @@
 //! Adding nodes with everything that belongs to them.
 
 use crate::attributes::AttributeValue;
+use crate::unit::{Decimal, Unit};
 
 /// What a new node is going to be, for [`Transaction::add`](crate::transaction::Transaction::add). A type is enough,
 /// so `"item"` can be used instead of `NewNode::new("item")`.
@@ -10,7 +11,8 @@ pub struct NewNode {
     pub(crate) name: String,
     pub(crate) index: Option<usize>,
     pub(crate) attributes: Vec<(String, AttributeValue)>,
-    pub(crate) units: Vec<(String, String)>,
+    pub(crate) units: Vec<(String, Unit)>,
+    pub(crate) decimals: Vec<(String, Decimal, String)>,
     pub(crate) tags: Vec<String>,
 }
 
@@ -49,11 +51,22 @@ impl NewNode {
         mut self,
         attribute: impl Into<String>,
         value: impl Into<AttributeValue>,
-        unit: impl Into<String>,
+        unit: impl Into<Unit>,
     ) -> NewNode {
         let attribute = attribute.into();
         self.units.push((attribute.clone(), unit.into()));
         self.set(attribute, value)
+    }
+
+    /// Give it an exact number, see [`Transaction::set_decimal`](crate::transaction::Transaction::set_decimal)
+    pub fn set_decimal(
+        mut self,
+        attribute: impl Into<String>,
+        number: Decimal,
+        unit: impl Into<String>,
+    ) -> NewNode {
+        self.decimals.push((attribute.into(), number, unit.into()));
+        self
     }
 
     pub fn tag(mut self, tag: impl Into<String>) -> NewNode {

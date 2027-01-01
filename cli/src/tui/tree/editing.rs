@@ -12,9 +12,9 @@ use binc::node_id::NodeId;
 use binc::operation::TransactionInfo;
 use binc::transaction::Transaction;
 use binc_repo::{DocHandle, Location, LoginInfo, Notice, ServerStatus, View};
-use binc_view::input::{Typed, parse_attribute, parse_like};
+use binc_view::input::{Typed, known, parse_attribute, parse_like};
 use binc_view::references::reference_target;
-use binc_view::units::set_value;
+use binc_view::units::{digits_by_name, plain_text, set_value};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -654,8 +654,9 @@ impl Tree {
                 if matches!(old, AttributeValue::Reference(_)) {
                     return self.set_reference(id, &name, &text);
                 }
-                let new = parse_like(&text, &old)?;
-                self.edit(|tx| set_value(tx, id, &name, new))
+                let digits = digits_by_name(self.view().nodes(), id, &name);
+                let new = parse_like(&text, &old, digits)?;
+                self.edit(|tx| set_value(tx, id, &name, new, Some(digits)))
             }
             Target::Comment { node, parent } => {
                 if trimmed.is_empty() {
@@ -690,23 +691,18 @@ impl Tree {
         let (name, typed) = {
             let view = self.view();
             // The attribute has the same type everywhere, unless somebody wants another one
-            let known = |name: &str| {
-                let key = view.nodes().attribute_names.get_index(name)?;
-                let mut nodes = view.nodes().nodes();
-                nodes.find_map(|node| node.get_attribute(key).cloned())
-            };
-            parse_attribute(text, known)?
+            parse_attribute(text, |name| known(view.nodes(), id, name))?
         };
         let field = Field::Attribute(name.clone());
-        if let Typed::Value(value) = typed {
-            self.edit(|tx| set_value(tx, id, &name, value))?;
+        if let Typed::Value(value, digits) = typed {
+            self.edit(|tx| set_value(tx, id, &name, value, Some(digits)))?;
         } else if let Typed::Reference(text) = typed {
             self.set_reference(id, &name, &text)?;
         } else {
             // A file can be large, or on a slow disk
             let (doc, sender) = (self.doc.clone(), self.sender.clone());
             thread::spawn(move || {
-                let result = read_value(typed).and_then(|value| {
+                let result = read_value(typed).and_then(|(value, _)| {
                     let result = doc.transact(|tx| tx.set_attribute(id, &name, value));
                     result.map_err(|e| e.to_string())
                 });
@@ -915,7 +911,7 @@ fn current_text(view: &View, target: &Target) -> Option<String> {
         Target::Attribute(id, name) => Some(match value(view, *id, name)? {
             // As it can be typed
             AttributeValue::Reference(reference) => reference_target(view.nodes(), &reference),
-            value => value.to_string(),
+            value => plain_text(&value, digits_by_name(view.nodes(), *id, name)),
         }),
         Target::CommentText(id) => Some(view.nodes().comment(*id)?.text.clone()),
         _ => None,

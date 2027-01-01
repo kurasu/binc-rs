@@ -930,7 +930,7 @@ fn arrays() -> Result<Document> {
         for (attribute, value, unit) in attributes {
             match unit.is_empty() {
                 true => tx.set_attribute(id, attribute, value.clone())?,
-                false => tx.set_attribute_with_unit(id, attribute, value.clone(), unit)?,
+                false => tx.set_attribute_with_unit(id, attribute, value.clone(), *unit)?,
             }
         }
         Ok(id)

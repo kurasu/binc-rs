@@ -79,6 +79,11 @@ def is_position(text):
     return all(value == "wgs84" for name, _, value in others if name == "crs")
 
 
+def scaled(number, digits):
+    """A whole number of which so many digits are behind the point"""
+    return number / 10**digits if digits else number
+
+
 def elements(array):
     """Some elements of an array as numbers, and NaN as None"""
     kind, size = ELEMENTS[array.element]
@@ -122,13 +127,23 @@ class Conventions:
         """A number and its unit (SP21)"""
         kind, value = node.attributes.get(self.names.get(name), (None, None))
         if kind in INTEGER_TYPES:
-            return int(value), self.unit(node, name)
+            return scaled(int(value), self.digits(node, name)), self.unit(node, name)
         if kind in FLOAT_TYPES:
             return struct.unpack(">f" if kind == "f32" else ">d", bytes.fromhex(value))[0], self.unit(node, name)
         return None
 
     def unit(self, node, name):
-        return node.units.get(self.names.get(name)) or None
+        return node.units.get(self.names.get(name), ("", 0))[0] or None
+
+    def digits(self, node, name):
+        """How many digits of a whole number are behind the point (SP24)"""
+        return node.units.get(self.names.get(name), ("", 0))[1]
+
+    def numbers(self, node, name, array):
+        """The elements of an array. Digits mean nothing for floats."""
+        is_whole = ELEMENTS[array.element][0] in INTEGER_TYPES
+        digits = self.digits(node, name) if is_whole else 0
+        return (scaled(n, digits) for n in elements(array))
 
     def reference(self, node, name):
         value = self.value(node, name, "reference")
@@ -332,7 +347,7 @@ class Conventions:
         values, missing = self.value(node, "values", "array"), self.number(node, "missing")
         axes = []
         if values:
-            first = [None if missing and n == missing[0] else n for n in islice(elements(values), 10)]
+            first = [None if missing and n == missing[0] else n for n in islice(self.numbers(node, "values", values), 10)]
             shown = {"type": ELEMENTS[values.element][0], "size": values.sizes, "first": first}
             unit = self.unit(node, "values")
             shown.update({"unit": unit} if unit else {})
@@ -360,7 +375,7 @@ class Conventions:
         if has("values"):
             if not values or values.sizes != [size]:
                 return plain
-            distances, unit = list(islice(elements(values), 10)), self.unit(node, "values")
+            distances, unit = list(islice(self.numbers(node, "values", values), 10)), self.unit(node, "values")
         else:
             step = self.number(node, "step") if has("step") else (1, None)
             if step is None or step[0] == 0 or not math.isfinite(step[0]):

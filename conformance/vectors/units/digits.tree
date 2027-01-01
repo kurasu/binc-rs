@@ -1,0 +1,16 @@
+node 0
+ set 0 i16 1999
+ unit 0 "EUR" 2
+ set 1 i16 110
+ unit 1 "" 2
+ set 2 i16 5
+ unit 2 "JPY"
+ set 3 i16 5
+ set 4 i16 5
+ unit 4 "kg"
+ set 5 i16 5
+ unit 5 "EUR" 255
+ set 6 array u8 3 3 010203
+ unit 6 "EUR" 1
+ set 7 string "x"
+ unit 7 "m" 2

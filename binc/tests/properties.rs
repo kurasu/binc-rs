@@ -17,6 +17,7 @@ use binc::source::{Reference, Source};
 use binc::summary::{LastChange, Summary};
 use binc::text::{Field, Formats, Inherit, Text, TextId};
 use binc::time::{Time, TimeKind};
+use binc::unit::Unit;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -309,10 +310,12 @@ fn operation() -> impl Strategy<Value = Operation> {
         set_source(number(), any::<u128>()),
         (node_id(), number())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
-        (node_id(), number(), text()).prop_map(|(node, attribute, unit)| Operation::SetUnit {
-            node,
-            attribute,
-            unit
+        (node_id(), number(), text(), any::<u8>()).prop_map(|(node, attribute, code, digits)| {
+            Operation::SetUnit {
+                node,
+                attribute,
+                unit: Unit::new(code, digits),
+            }
         }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
@@ -363,8 +366,9 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         }),
         1 => (node(), id())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
-        3 => (node(), 0..2usize, name())
-            .prop_map(|(node, attribute, unit)| Operation::SetUnit { node, attribute, unit }),
+        3 => (node(), 0..2usize, name(), 0..3u8).prop_map(|(node, attribute, code, digits)| {
+            Operation::SetUnit { node, attribute, unit: Unit::new(code, digits) }
+        }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         5 => comment_edit(0..5usize, node()),

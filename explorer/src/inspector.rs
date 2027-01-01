@@ -20,7 +20,7 @@ use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
 use binc_view::search::Query;
-use binc_view::units::{describe_unit, unit_of};
+use binc_view::units::{describe_unit, digits_of, unit_of};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ScrollHandle, SharedString, Subscription,
     Window, div, img, prelude::*, px,
@@ -388,10 +388,15 @@ impl Inspector {
             }
         };
         let mut kind = attribute_type(value).to_lowercase();
-        let unit = {
+        let (unit, digits) = {
             let node = self.store(cx).shown().get(id);
-            node.and_then(|node| unit_of(node, key).map(|unit| describe_unit(unit).to_string()))
+            let unit = node.and_then(|node| unit_of(node, key));
+            let unit = unit.map(|unit| describe_unit(unit).to_string());
+            (unit, node.map_or(0, |node| digits_of(node, key)))
         };
+        if digits > 0 {
+            kind = format!("decimal {kind}");
+        }
         if let Some(unit) = unit {
             kind = format!("{kind} in {unit}");
         }

@@ -35,6 +35,7 @@ Until 2026-12-27, v1.1 was called v2, and [v1.2](binc-v1.2.md) was called v3. Ol
 | Times as attributes: moments, times on the clock with a time zone, days, and lengths | [SP16](sp16-times.md) | 85 |
 | Other documents as sources, and references to nodes as attributes, in the same document and in sources | [SP17](sp17-references.md) | 33, 86 |
 | Comments, with answers, next to the nodes | [SP14](sp14-comments.md) | 163–166 |
+| The unit of an attribute with a number or an array, and exact numbers with digits behind the point | [SP21](sp21-units.md), [SP24](sp24-decimal.md) | 167 |
 | Compaction: removing the history before some point, and keeping the rest | [SP11](sp11-compaction.md) | |
 | Lists of documents on a server with their size, time, id and type | [SP15](sp15-document-lists.md) | |
 | Moving and deleting documents on a server, with a trash | [SP18](sp18-move-and-delete.md) | |

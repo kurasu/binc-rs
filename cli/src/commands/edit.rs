@@ -10,13 +10,14 @@ use crate::values::{now, read_value};
 use binc::attributes::AttributeValue;
 use binc::comments::CommentId;
 use binc::node_id::NodeId;
-use binc::node_store::{Node, NodeStore};
+use binc::node_store::Node;
 use binc::operation::TransactionInfo;
 use binc::source::{Reference, Source};
 use binc::transaction::Transaction;
+use binc::unit::Unit;
 use binc_repo::{DocHandle, Event, Location, SourceTarget, source_address};
 use binc_view::changes::format_time;
-use binc_view::input::{Typed, parse_attribute, type_of};
+use binc_view::input::{self, Known, Typed, parse_attribute, type_of};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,7 @@ pub struct Editing<'a, 'b> {
     pub tx: &'a mut Transaction<'b>,
     labels: HashMap<String, NodeId>,
     /// The type that an attribute has elsewhere, or `None` if there is no such attribute
-    known: HashMap<String, Option<&'static str>>,
+    known: HashMap<String, Option<Known>>,
     author: String,
     context: &'a Context,
     pub location: Location,
@@ -129,13 +130,6 @@ pub struct Editing<'a, 'b> {
 pub struct Added {
     pub nodes: Vec<(NodeId, Option<String>)>,
     pub comments: Vec<CommentId>,
-}
-
-/// The type and a value of an attribute with this name somewhere in the document
-fn known_value(nodes: &NodeStore, name: &str) -> Option<AttributeValue> {
-    let key = nodes.attribute_names.get_index(name)?;
-    let mut nodes = nodes.nodes();
-    nodes.find_map(|node| node.get_attribute(key).cloned())
 }
 
 /// The unit in the JSON of a value (SP21), if it says anything about that
@@ -198,12 +192,14 @@ impl Editing<'_, '_> {
         Ok((parent, index + offset))
     }
 
-    fn known_type(&mut self, name: &str) -> Option<&'static str> {
-        if let Some(known) = self.known.get(name) {
+    fn known(&mut self, id: NodeId, name: &str) -> Option<Known> {
+        let nodes = self.tx.nodes();
+        if self.value(id, name).is_none()
+            && let Some(known) = self.known.get(name)
+        {
             return *known;
         }
-        let known = known_value(self.tx.nodes(), name);
-        let known = known.as_ref().and_then(type_of);
+        let known = input::known(nodes, id, name);
         self.known.insert(name.to_string(), known);
         known
     }
@@ -230,13 +226,15 @@ impl Editing<'_, '_> {
             .any(|t| nodes.tag_name(*t) == tag))
     }
 
-    /// Without a unit, the attribute keeps the one that it has. An empty one is none.
+    /// Without a unit, the attribute keeps the one that it has. An empty one is none. The same goes for the digits behind the
+    /// point.
     pub fn set_value(
         &mut self,
         id: NodeId,
         name: &str,
         value: AttributeValue,
         unit: Option<&str>,
+        digits: Option<u8>,
     ) -> Result<()> {
         if name.is_empty() {
             return Err(Failure::usage("the name of an attribute can't be empty"));
@@ -244,8 +242,18 @@ impl Editing<'_, '_> {
         let kind = type_of(&value);
         let is_same = self.value(id, name).is_some_and(|old| old.is_same(&value));
         let now = self.tx.nodes().node(id).and_then(|n| n.unit(name));
-        let now = now.unwrap_or_default().to_string();
-        let new = unit.unwrap_or(&now);
+        let now = now.cloned().unwrap_or_default();
+        let new = Unit {
+            code: unit.map_or(now.code.clone(), Into::into),
+            digits: match value.can_have_digits() {
+                true => digits.unwrap_or(now.digits),
+                false => 0,
+            },
+        };
+        let known = kind.map(|type_name| Known {
+            type_name,
+            digits: new.digits,
+        });
         if unit.is_some_and(|unit| !unit.is_empty()) && !value.can_have_unit() {
             let text = format!("{name} is not a number or an array, so it can't have a unit");
             return Err(Failure::usage(text));
@@ -255,27 +263,27 @@ impl Editing<'_, '_> {
         } else if is_same && matches!(value, AttributeValue::Array(_)) {
             // It can be large
             self.tx.set_unit(id, name, new)?;
-        } else if new.is_empty() && now.is_empty() {
+        } else if new.is_none() && now.is_none() {
             self.tx.set_attribute(id, name, value)?;
         } else {
             self.tx.set_attribute_with_unit(id, name, value, new)?;
         }
         // The next one with this name gets the same type
-        let known = self.known.entry(name.to_string()).or_default();
-        *known = known.or(kind);
+        let first = self.known.entry(name.to_string()).or_default();
+        *first = first.or(known);
         Ok(())
     }
 
     pub fn set_attributes(&mut self, id: NodeId, attributes: &Map<String, Value>) -> Result<()> {
         for (name, value) in attributes {
-            let known = self.known_type(name);
+            let known = self.known(id, name);
             let unit = unit_in(attributes, name)?;
-            let value = match reference_line(value, known) {
-                Some(line) => line.and_then(|line| self.reference(line)),
+            let value = match reference_line(value, known.map(|known| known.type_name)) {
+                Some(line) => line.and_then(|line| Ok((self.reference(line)?, Some(0)))),
                 None => parse_value(value, known).map_err(Failure::usage),
             };
-            let value = value.map_err(|e| e.at(name))?;
-            self.set_value(id, name, value, unit)?;
+            let (value, digits) = value.map_err(|e| e.at(name))?;
+            self.set_value(id, name, value, unit, digits)?;
         }
         Ok(())
     }
@@ -312,20 +320,20 @@ impl Editing<'_, '_> {
         }
         for text in typed {
             let nodes = self.tx.nodes();
-            let parsed = parse_attribute(text, |name| known_value(nodes, name));
+            let parsed = parse_attribute(text, |name| input::known(nodes, id, name));
             let (name, typed) = parsed.map_err(Failure::usage)?;
-            let value = match typed {
-                Typed::Reference(text) => self.find_reference(&text).map_err(|e| e.at(&name))?,
+            let (value, digits) = match typed {
+                Typed::Reference(text) => (self.find_reference(&text).map_err(|e| e.at(&name))?, 0),
                 typed => read_value(typed).map_err(Failure::usage)?,
             };
             let unit = unit_of.remove(name.as_str());
-            self.set_value(id, &name, value, unit)?;
+            self.set_value(id, &name, value, unit, Some(digits))?;
         }
         // Those of attributes that are there already
         for (name, unit) in unit_of {
             let missing = || Failure::new(Kind::NotFound, format!("there is no {name}"));
             let value = self.value(id, name).cloned().ok_or_else(missing)?;
-            self.set_value(id, name, value, Some(unit))?;
+            self.set_value(id, name, value, Some(unit), None)?;
         }
         Ok(())
     }

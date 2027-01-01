@@ -11,9 +11,9 @@ use binc::array::{Array, ElementType};
 use binc::attributes::{AttributeValue, Image};
 use binc::node_id::NodeId;
 use binc::time::Time;
-use binc_view::input::{TYPES, Typed, parse_as, type_of};
+use binc_view::input::{self, Known, TYPES, Typed, parse_as, parse_number};
 use binc_view::search::Query;
-use binc_view::units::set_value;
+use binc_view::units::{digits_by_name, plain_text, set_value};
 use binc_view::values::{is_picture, read_image};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, PathPromptOptions, Pixels, Point, SharedString,
@@ -55,13 +55,8 @@ pub fn pick_attribute(
     });
 }
 
-/// The type of the same attribute elsewhere, which this one most likely has as well
-fn usual_type(store: &Store, name: &str) -> Option<&'static str> {
-    let nodes = store.shown().nodes();
-    let key = nodes.attribute_names.get_index(name)?;
-    let mut values = nodes.nodes().filter_map(|n| n.get_attribute(key));
-    values.find_map(type_of)
-}
+/// How many digits of a new amount of money are behind the point
+const DIGITS: u8 = 2;
 
 /// Choose the type of an attribute, which is new or has another type now. A value stays if it can be one of the new type.
 pub fn pick_type(
@@ -73,10 +68,15 @@ pub fn pick_type(
     cx: &mut Context<Inspector>,
 ) {
     let store = inspector.store(cx);
-    let old = crate::conventions::attribute(store.shown().nodes(), id, &name);
-    let old = old.map(ToString::to_string);
+    let nodes = store.shown().nodes();
+    let old = crate::conventions::attribute(nodes, id, &name);
+    let old = old.map(|value| plain_text(value, digits_by_name(nodes, id, &name)));
+    // The same attribute elsewhere, or here
+    let known = input::known(nodes, id, &name);
+    let digits = known.map_or(0, |known| known.digits);
     let mut types: Vec<_> = TYPES.split(", ").chain(["array"]).collect();
-    if let (Some(usual), None) = (usual_type(store, &name), &old) {
+    if let (Some(Known { type_name, .. }), None) = (known, &old) {
+        let usual = if digits > 0 { "decimal" } else { type_name };
         types.retain(|t| *t != usual);
         types.insert(0, usual);
     }
@@ -95,6 +95,7 @@ pub fn pick_type(
                         &name,
                         type_name,
                         old.as_deref(),
+                        digits,
                         position,
                         window,
                         cx,
@@ -117,6 +118,7 @@ fn about(type_name: &str) -> &'static str {
         "reference" => "another node",
         "i64" => "a whole number",
         "f64" => "a number",
+        "decimal" => "an exact number, such as 12.50",
         "image" => "from a file",
         "binary" => "from a file",
         "array" => "a table of numbers",
@@ -131,6 +133,7 @@ fn set_type(
     name: &str,
     type_name: &'static str,
     old: Option<&str>,
+    digits: u8,
     position: Option<Point<Pixels>>,
     window: &mut Window,
     cx: &mut Context<Inspector>,
@@ -158,22 +161,35 @@ fn set_type(
         },
         // All numbers can be 0
         number => match parse_as(number, "0") {
-            Ok(Typed::Value(value)) => value,
+            Ok(Typed::Value(value, _)) => value,
             _ => return,
         },
     };
-    let kept = old.and_then(|text| match parse_as(type_name, text) {
-        Ok(Typed::Value(value)) => Some(value),
-        _ => None,
+    let digits = match type_name {
+        "decimal" if digits == 0 => DIGITS,
+        "decimal" => digits,
+        // An ordinary number
+        _ => 0,
+    };
+    let kept = old.and_then(|text| {
+        // 20.00 can become 20
+        let whole = text.split_once('.').filter(|(_, part)| {
+            type_name.starts_with(['i', 'u']) && part.bytes().all(|b| b == b'0')
+        });
+        let text = whole.map_or(text, |(whole, _)| whole);
+        match parse_number(type_name, text, digits) {
+            Ok(Typed::Value(value, digits)) => Some((value, digits)),
+            _ => None,
+        }
     });
     if old.is_some_and(|text| !text.is_empty()) && kept.is_none() {
         let text = format!("The value of {name} can't be one of the type {type_name}.");
         return store.update(cx, |store, cx| store.tell(text, cx));
     }
-    let value = kept.unwrap_or(start);
+    let (value, digits) = kept.unwrap_or((start, digits));
     let has_field = !matches!(value, AttributeValue::Bool(_));
     let is_set = store.update(cx, |store, cx| {
-        store.try_edit(cx, |tx| set_value(tx, id, name, value))
+        store.try_edit(cx, |tx| set_value(tx, id, name, value, Some(digits)))
     });
     if has_field && is_set.is_some() {
         inspector.focus_next = Some((id, Slot::Value(name.to_string())));

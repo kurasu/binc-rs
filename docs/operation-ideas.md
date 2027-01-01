@@ -14,7 +14,7 @@ Which other operations could the format get in [v1.2](spec-proposals/binc-v1.2.m
 | | Idea | Verdict | Reason |
 |---|---|---|---|
 | 1 | [Marks on ranges of a text](#1-mark-text) | **For v1.2** | Comments on words, suggestions and bookmarks all need a range that follows the text and can overlap. SP19 lists it as a limit. |
-| 2 | [An exact number](#2-set-decimal) | **For v1.2** | `12.50 EUR` is a float today. It is one more type of value, and those are cheapest to add before v1.2 is out. |
+| 2 | [An exact number](#2-set-decimal) | **Decided** on 2027-01-02, as [digits in the unit](spec-proposals/sp24-decimal.md), for v1.1 | `12.50 EUR` is a float today. It is one more type of value, and those are cheapest to add before v1.2 is out. |
 | 3 | [A condition on a change](#3-a-condition-on-a-change) | **Not an operation:** to the protocol, with version 3 | Claims, safe removals, and changes made offline that should not overwrite newer ones |
 | 4 | [Copy Node](#4-copy-node) | Later | Duplicating a page, a sheet or a layer sends everything again today. The rules for new ids come first. |
 | 5 | [Add To Number](#5-add-to-number) | Later, with the first program that counts | The only way for two people to add to the same number. No program needs it yet. |

@@ -1,0 +1,21 @@
+# Exact numbers, with digits behind the point (SP24)
+
+62 69 6e 63 00 00 00 01  # file header
+b6 04 00 00 07 cf  # attribute 0 of node 0: 1999
+58 07 00 00 03 45 55 52 02  # in EUR with 2 digits behind the point, so it is 19.99
+b6 04 00 01 00 6e  # attribute 1: 110
+58 04 00 01 00 02  # 2 digits and no unit: 1.10
+b6 04 00 02 00 05  # attribute 2: 5
+58 07 00 02 03 45 55 52 02  # in EUR with 2 digits
+58 06 00 02 03 4a 50 59  # and now in JPY without digits
+b6 04 00 03 00 05  # attribute 3: 5
+58 07 00 03 03 45 55 52 02  # in EUR with 2 digits
+58 03 00 03 00  # and now without both
+b6 04 00 04 00 05  # attribute 4: 5
+58 06 00 04 02 6b 67 00  # in kg with 0 digits, which are written
+b6 04 00 05 00 05  # attribute 5: 5
+58 09 00 05 03 45 55 52 ff 07 08  # as many digits as possible, and two bytes that a later version may add
+ad 0a 00 06 43 01 03 00 03 01 02 03  # attribute 6: an array with 3 elements
+58 07 00 06 03 45 55 52 01  # of which each has 1 digit behind the point
+f6 04 00 07 01 78  # attribute 7: "x"
+58 05 00 07 01 6d 02  # digits mean nothing for a text, but are kept

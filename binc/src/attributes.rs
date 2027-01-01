@@ -1,7 +1,8 @@
-use crate::array::Array;
+use crate::array::{Array, ElementType};
 use crate::source::Reference;
 use crate::text::Text;
 use crate::time::Time;
+use crate::unit::{Decimal, Unit};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -120,13 +121,20 @@ impl From<&str> for AttributeValue {
 /// What an attribute can be read as, see [`NodeRef::get`](crate::node_ref::NodeRef::get)
 ///
 /// - An integer can be read from an integer of any size, if the number fits.
-/// - A float can be read from every number, and is rounded if needed.
+/// - A float can be read from every number, and is rounded if needed. So can a [`Decimal`] from every integer, exactly.
+/// - **If the unit says that some digits are behind the point,** 1999 is 19.99 for both of them, and can't be read as an
+///   integer, because whoever does that has probably not thought of it.
 /// - Everything else only from its own type. `&AttributeValue` is whatever there is.
 ///
 /// An application can implement this for types of its own, such as a list of states.
 pub trait FromValue<'a>: Sized {
     /// `None` if the value isn't one of these
     fn from_value(value: &'a AttributeValue) -> Option<Self>;
+
+    /// The same for a whole number of which so many digits are behind the point, see [`Unit`]. Only numbers need this.
+    fn from_value_with_digits(value: &'a AttributeValue, _digits: u8) -> Option<Self> {
+        Self::from_value(value)
+    }
 }
 
 /// Do the same with a number of any type
@@ -162,16 +170,38 @@ macro_rules! numbers_from_value {
             fn from_value(value: &AttributeValue) -> Option<Self> {
                 with_number!(value, n => (*n).try_into().ok(), _n => None)
             }
+
+            fn from_value_with_digits(value: &AttributeValue, digits: u8) -> Option<Self> {
+                if digits == 0 { Self::from_value(value) } else { None }
+            }
         })*
         $(impl FromValue<'_> for $float {
             fn from_value(value: &AttributeValue) -> Option<Self> {
                 with_number!(value, n => Some(*n as $float), n => Some(*n as $float))
+            }
+
+            fn from_value_with_digits(value: &AttributeValue, digits: u8) -> Option<Self> {
+                match Decimal::from_value_with_digits(value, digits) {
+                    Some(number) if digits > 0 => Some(number.to_f64() as $float),
+                    _ => Self::from_value(value),
+                }
             }
         })*
     };
 }
 
 numbers_from_value!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize; f32, f64);
+
+/// Not from floats, which are not exact
+impl FromValue<'_> for Decimal {
+    fn from_value(value: &AttributeValue) -> Option<Self> {
+        Self::from_value_with_digits(value, 0)
+    }
+
+    fn from_value_with_digits(value: &AttributeValue, digits: u8) -> Option<Self> {
+        with_number!(value, n => Some(Decimal::new(*n, digits)), _n => None)
+    }
+}
 
 macro_rules! copies_from_value {
     ($($type:ty => $variant:ident),*) => {
@@ -285,6 +315,18 @@ impl AttributeValue {
         }
     }
 
+    /// Whether some of its digits can be behind the point (SP24): it is a whole number, or an array of them
+    pub fn can_have_digits(&self) -> bool {
+        match self {
+            AttributeValue::F32(_) | AttributeValue::F64(_) => false,
+            AttributeValue::Array(array) => !matches!(
+                array.element(),
+                ElementType::Bool | ElementType::F16 | ElementType::F32 | ElementType::F64
+            ),
+            _ => self.can_have_unit(),
+        }
+    }
+
     pub(crate) fn too_long_for_display(&self) -> bool {
         match self {
             AttributeValue::String(s) => s.len() > 100,
@@ -357,7 +399,7 @@ pub struct AttributeStore {
 
 /// The units of attributes (SP21), by the id of the attribute
 #[derive(Debug, Clone, Default)]
-struct Units(Vec<(usize, Arc<str>)>);
+struct Units(Vec<(usize, Unit)>);
 
 #[derive(Debug, Clone)]
 pub struct AttributeEntry {
@@ -380,24 +422,24 @@ impl AttributeStore {
 
     pub fn remove(&mut self, key: usize) {
         self.attributes.retain(|a| a.key != key);
-        self.set_unit(key, "");
+        self.set_unit(key, &Unit::default());
     }
 
     /// An empty one is none
-    pub(crate) fn set_unit(&mut self, key: usize, unit: &str) {
-        if unit.is_empty() && self.units.is_none() {
+    pub(crate) fn set_unit(&mut self, key: usize, unit: &Unit) {
+        if unit.is_none() && self.units.is_none() {
             return;
         }
         let units = &mut self.units.get_or_insert_default().0;
         units.retain(|(k, _)| *k != key);
-        if !unit.is_empty() {
-            units.push((key, unit.into()));
+        if !unit.is_none() {
+            units.push((key, unit.clone()));
         } else if units.is_empty() {
             self.units = None;
         }
     }
 
-    pub fn unit(&self, key: usize) -> Option<&Arc<str>> {
+    pub fn unit(&self, key: usize) -> Option<&Unit> {
         let units = &self.units.as_ref()?.0;
         units.iter().find(|(k, _)| *k == key).map(|(_, unit)| unit)
     }

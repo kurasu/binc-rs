@@ -2,6 +2,7 @@
 
 use binc::array::{Array, ElementType};
 use binc::attributes::{AttributeValue, Image};
+use binc::unit::Decimal;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -155,7 +156,16 @@ fn half(bits: u16) -> f32 {
     }
 }
 
-fn element_text(element: ElementType, bytes: &[u8]) -> String {
+/// So many digits of a whole number are behind the point
+fn element_text(element: ElementType, bytes: &[u8], digits: u8) -> String {
+    let text = number_text(element, bytes);
+    match text.parse::<i128>() {
+        Ok(number) if digits > 0 => Decimal::new(number, digits).to_string(),
+        _ => text,
+    }
+}
+
+fn number_text(element: ElementType, bytes: &[u8]) -> String {
     macro_rules! number {
         ($type:ty) => {
             bytes
@@ -191,8 +201,9 @@ fn element_text(element: ElementType, bytes: &[u8]) -> String {
     }
 }
 
-/// The start of an array. With more than two dimensions, the others are 0.
-pub fn table(array: &Array) -> Table {
+/// The start of an array. With more than two dimensions, the others are 0. The digits are those behind the point, see
+/// [`digits_of`](crate::units::digits_of).
+pub fn table(array: &Array, digits: u8) -> Table {
     let size = array.size();
     let axes = size.len();
     let mut count = vec![1; axes];
@@ -215,7 +226,7 @@ pub fn table(array: &Array) -> Table {
     let bytes = part.to_bytes();
     let element = array.element();
     let elements = bytes.chunks_exact(element.size());
-    let elements: Vec<_> = elements.map(|e| element_text(element, e)).collect();
+    let elements: Vec<_> = elements.map(|e| element_text(element, e, digits)).collect();
     let rows = elements.chunks(columns.max(1)).map(<[_]>::to_vec);
     Table {
         rows: rows.collect(),
@@ -296,13 +307,15 @@ mod tests {
     #[test]
     fn arrays_as_tables() {
         let list = Array::new(&[100], &[1.5f32; 100]).unwrap();
-        let list = table(&list);
+        let list = table(&list, 0);
         assert_eq!((list.rows.len(), list.rows[0].len()), (ROWS, 1));
         assert_eq!(list.more, [true, false]);
         for size in [&[0][..], &[0, 5], &[5, 0], &[0, 2, 2], &[2, 1, 0]] {
             let array = Array::zeros(ElementType::F64, size).unwrap();
-            assert!(table(&array).rows.is_empty(), "{size:?}");
+            assert!(table(&array, 0).rows.is_empty(), "{size:?}");
         }
+        let prices = Array::new(&[2, 1], &[1999i64, -5]).unwrap();
+        assert_eq!(table(&prices, 2).rows, [["19.99"], ["-0.05"]]);
         // 1, -2, the largest, the smallest, and infinity
         let numbers = [0x3C00, 0xC000, 0x7BFF, 0x0001, 0x7C00].map(half);
         let expected = [1.0, -2.0, 65504.0, 5.960_464_5e-8, f32::INFINITY];

@@ -7,6 +7,7 @@ use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::operation::Operation;
 use crate::source::Source;
+use crate::unit::Unit;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -523,9 +524,10 @@ impl Node {
     }
 
     /// What a number or the elements of an array are measured in (SP21): a code of UCUM such as `kg`, or of ISO 4217 for
-    /// money. It is as it was stored, and means nothing if the attribute has [another value](AttributeValue::can_have_unit).
-    pub fn get_unit(&self, key: usize) -> Option<&str> {
-        self.attributes.unit(key).map(|unit| &**unit)
+    /// money, and how many digits of a whole number are behind the point. It is as it was stored, and means nothing if the
+    /// attribute has [another value](AttributeValue::can_have_unit).
+    pub fn get_unit(&self, key: usize) -> Option<&Unit> {
+        self.attributes.unit(key)
     }
 
     pub fn get_string_attribute(&self, key: usize) -> Option<&str> {

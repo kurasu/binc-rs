@@ -380,6 +380,35 @@ impl Shift {
         )
     }
 
+    /// What this is if it inserts something right behind what `other` moves to the same place. `None` if the places are
+    /// different.
+    fn behind(&self, other: &Shift) -> Option<Shift> {
+        let Shift::Move {
+            from,
+            length,
+            to,
+            at,
+            ..
+        } = *other
+        else {
+            return None;
+        };
+        let mut result = *self;
+        let (text, place) = match &mut result {
+            Shift::Splice { text, start, .. } => (*text, start),
+            Shift::Move {
+                from: source,
+                to,
+                at,
+                ..
+            } if *source != from => (*to, at),
+            _ => return None,
+        };
+        let is_same = (text, *place) == (to, at);
+        *place += length;
+        is_same.then_some(result)
+    }
+
     /// `None` if the range is in the other text already, because somebody else has moved it there
     fn move_past(&self, other: &Shift, is_later: bool) -> Option<Vec<(Shift, bool)>> {
         let Shift::Move {
@@ -737,6 +766,12 @@ pub(crate) trait Movable: Sized {
 
     fn with_ranges(self, ranges: Vec<(TextId, Range<usize>)>) -> Vec<Self>;
 
+    /// Whether what this moves to another text goes in front of what others have inserted at the same place. Usually it goes
+    /// behind that.
+    fn goes_in_front(&self) -> bool {
+        false
+    }
+
     /// What becomes of this if nobody knows its positions any more
     fn lost(self) -> Result<Vec<Self>, Lost>;
 }
@@ -778,6 +813,11 @@ fn cross_single<T: Movable>(
             _ => None,
         };
         return Ok((vec![item], rest.into_iter().collect()));
+    }
+    if item.goes_in_front()
+        && let Some(first) = first.behind(&own)
+    {
+        return Ok((vec![item], vec![first]));
     }
     // Otherwise, the first one can be made after the opposite of the item
     let instead: Vec<_> = own.inverse().into_iter().chain([*first]).collect();

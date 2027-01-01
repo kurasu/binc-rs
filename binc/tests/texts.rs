@@ -1144,3 +1144,42 @@ fn undo_of_moving_text_past_other_paragraphs() {
     a.redo();
     assert_eq!(paragraphs(a.nodes()), ["ef", "cd", "ab"]);
 }
+
+/// Somebody has named a paragraph that came back with undo, so redo joins its text with the one before, but leaves it there,
+/// empty. Somebody types in it. When the text comes back again, it is in front of that, as it was in between.
+#[test]
+fn undo_of_a_join_after_typing_in_the_empty_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["ab", "cd"]);
+    join(&mut a, 1);
+    a.undo();
+    exchange(&mut server, &mut a, &mut b);
+    let second = paragraph(&b, 1);
+    b.transact(|tx| tx.set_name(second, "name")).unwrap();
+    exchange(&mut server, &mut b, &mut a);
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", ""]);
+
+    type_in(&mut b, 1, 0, "e");
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", "e"]);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cde"]);
+    // What was typed there is still at the right place for the steps before and after
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", "e"]);
+    b.undo();
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", ""]);
+}
+
+/// The same if somebody joins the next paragraph with the empty one
+#[test]
+fn undo_of_a_join_after_another_one_with_the_empty_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["ab", "cd", "ef"]);
+    let (first, second) = (paragraph(&a, 0), paragraph(&a, 1));
+    a.transact(|tx| tx.move_text(second, "text", 0, 2, first, 2))
+        .unwrap();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", "", "ef"]);
+    join(&mut b, 2);
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", "ef"]);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cdef"]);
+}

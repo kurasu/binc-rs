@@ -317,10 +317,10 @@ impl<'a> Transaction<'a> {
                 length,
                 to,
                 at,
-                had_text_between,
+                is_next,
             } => {
                 // Others have put a paragraph there since, maybe with text that was behind this one. The order would change.
-                if !had_text_between && has_text_between(self.nodes, from, to) {
+                if is_next && has_text_between(self.nodes, from, to) == Some(true) {
                     return Ok(());
                 }
                 self.apply(Operation::MoveText {

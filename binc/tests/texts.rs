@@ -40,12 +40,17 @@ impl Server {
     }
 
     fn update_to(&self, client: &mut Replica, revision: usize) {
+        self.send_to(client, revision);
+        client.update_view();
+    }
+
+    /// Without updating the view, as when more is about to arrive
+    fn send_to(&self, client: &mut Replica, revision: usize) {
         let journal = &self.0.journal;
         let mut bytes = vec![];
         let range = client.revision()..revision;
         journal.write_operations(range, &mut bytes).unwrap();
         client.receive(&bytes).unwrap();
-        client.update_view();
     }
 
     /// Accept what a client has not sent yet. It hears of that with the next `update`.
@@ -1043,4 +1048,53 @@ fn undo_goes_on_after_a_node_came_back() {
     assert!(has_text(&doc));
     doc.redo();
     assert!(doc.nodes.get(node).is_none());
+}
+
+/// Two parts arrive before the view is updated: what somebody else has changed in a paragraph, and then that the server has the
+/// new paragraph to which its text was moved here. That had no real id yet when the first part arrived.
+fn receive_in_two_parts(server: &mut Server, client: &mut Replica, other: &Replica) {
+    server.accept(other).unwrap();
+    let revision = server.0.num_operations();
+    server.accept(client).unwrap();
+    server.send_to(client, revision);
+    server.send_to(client, server.0.num_operations());
+    client.update_view();
+    assert_eq!(client.drafts().len(), 0);
+    assert_eq!(paragraphs(client.nodes()), paragraphs(&server.0.nodes));
+}
+
+#[test]
+fn undo_of_typing_in_a_new_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["bd"]);
+    type_in(&mut a, 0, 1, "c");
+    exchange(&mut server, &mut a, &mut b);
+    split(&mut a, 0, 0);
+    let cursor = |a: &Replica, at: usize| {
+        let attribute = a.nodes().attribute_names.get_index("text").unwrap();
+        let text = TextId::attribute(paragraph(a, 1), attribute);
+        Some(Selection::cursor(TextPosition { text, at }))
+    };
+    a.set_selection(cursor(&a, 2));
+    type_in(&mut b, 0, 0, "a");
+    receive_in_two_parts(&mut server, &mut a, &b);
+    assert_eq!(paragraphs(a.nodes()), ["", "abcd"]);
+    assert_eq!(a.selection(), cursor(&a, 3));
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["abcd"]);
+    // Not the letter of the other one
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["abd"]);
+}
+
+#[test]
+fn undo_of_a_split_of_a_new_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["bcd"]);
+    split(&mut a, 0, 0);
+    split(&mut a, 1, 2);
+    type_in(&mut b, 0, 0, "a");
+    receive_in_two_parts(&mut server, &mut a, &b);
+    assert_eq!(paragraphs(a.nodes()), ["", "abc", "d"]);
+    // The letters keep their order
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["", "abcd"]);
 }

@@ -624,6 +624,18 @@ impl Shifts {
         }
     }
 
+    /// Use the real ids of what had an alias when these changes were noted
+    pub fn resolve(&mut self, aliases: &AliasMap) {
+        let are_known = self.are_known;
+        let list = std::mem::take(&mut self.list).into_iter();
+        let resolved = list.map(|mut shift| {
+            shift.resolve(aliases);
+            shift
+        });
+        *self = resolved.collect();
+        self.are_known = are_known;
+    }
+
     /// These changes for a view that doesn't have them, but shows operations that were made after them. The texts that those
     /// have replaced or removed are other ones there, so the changes are about the old ones, which get ids from `OLD_TEXT` and
     /// are added to `old`. What was in another text can still go there, and leave it again.

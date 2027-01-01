@@ -1136,6 +1136,11 @@ impl Replica {
                     *place = self.aliases.resolve_place(*place);
                 }
             }
+            // They are only needed when the view is updated. Steps and selections have the real ids then, and would miss
+            // those of a text that still had an alias when others changed it.
+            for pending in &mut self.pending {
+                pending.shifts.resolve(&self.aliases);
+            }
         }
         if !all_moved.is_empty() {
             let reversals = self.undo.iter_mut().chain(&mut self.redo);

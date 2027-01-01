@@ -93,6 +93,17 @@ any other one, a program opens the document read-only. binc-rs already did both.
 
 The full text of the live sync protocol is accepted as well, with all of its [additions](live-sync-protocol.md#decisions), since 2027-01-01.
 
+## To be decided
+
+Written on 2027-01-01, and nothing of it is built. Each has its questions at the end.
+
+| Proposal | What | For |
+|---|---|---|
+| [SP22](sp22-large-media.md) | References to large media | v1.2 |
+| [SP23](sp23-marks.md) | Marks on ranges of a text | v1.2 |
+| [SP24](sp24-decimal.md) | Exact numbers | v1.1 or v1.2 |
+| [SP25](sp25-conditions.md) | Conditions on a change | version 3 of the live sync protocol |
+
 ## What changed from the roadmap
 
 Checking the ideas against the published spec and the Java code changed three of them:

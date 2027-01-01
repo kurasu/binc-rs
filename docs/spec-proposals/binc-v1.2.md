@@ -18,6 +18,11 @@ The answers in SP19 are where it stands. All of them can still change, until v1.
 
 - **References to large media** outside of the document, for applications that don't want them in the file, such as the pictures in a text. That they are not embedded there was decided on 2026-12-22. Still open: what a reference looks like.
   It should have a hash of the contents. The spec owner moved this here from v1.1 on 2026-12-27. [SP22](sp22-large-media.md) is a proposal for it, which is not decided.
+- **Marks on ranges of a text,** which comments on words and suggestions need: [SP23](sp23-marks.md), a proposal of 2027-01-01, which is not decided.
+- **Exact numbers,** for money: [SP24](sp24-decimal.md), a proposal of 2027-01-01, which is not decided. It suggests v1.1 for them instead.
+- **Conditions on a change,** "only if nobody has changed this since", for version 3 of the live sync protocol: [SP25](sp25-conditions.md), a proposal of 2027-01-01, which is not decided.
+
+The ideas behind them, and those that were left out, are in [operation-ideas.md](../operation-ideas.md).
 
 ## Until then
 

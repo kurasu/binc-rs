@@ -1,5 +1,6 @@
 //! The selected node: its name, type and tags, and then a form if its type has one, or else all of its values
 
+use crate::calendar;
 use crate::comments::Comments;
 use crate::conventions;
 use crate::fields::{Fields, LONGEST, Slot, bound_field};
@@ -122,7 +123,19 @@ impl Inspector {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        bound_field(&self.fields, id, slot, placeholder, is_long, window, cx)
+        let Parts { store, overlays } = &self.parts;
+        let calendar = calendar::button(store, overlays, &self.fields, id, &slot, cx);
+        let field = bound_field(&self.fields, id, slot, placeholder, is_long, window, cx);
+        match calendar {
+            Some(calendar) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .child(field)
+                .child(calendar)
+                .into_any_element(),
+            None => field,
+        }
     }
 
     fn header(

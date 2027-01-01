@@ -1,5 +1,6 @@
 pub mod app;
 pub mod browser;
+pub mod calendar;
 pub mod comments;
 pub mod conventions;
 pub mod editing;

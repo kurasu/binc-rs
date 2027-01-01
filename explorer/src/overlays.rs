@@ -1,5 +1,6 @@
 //! What is in front of the window: menus, questions, dialogs with fields, and lists to pick something from
 
+use crate::calendar::{Calendar, Chosen};
 use crate::field::{Field, FieldEvent, bind};
 use crate::icons::Icon;
 use crate::store::Store;
@@ -81,6 +82,8 @@ pub struct Input {
     pub label: &'static str,
     pub text: String,
     pub is_secret: bool,
+    /// A day, with a calendar below the fields
+    pub is_day: bool,
 }
 
 impl Input {
@@ -89,6 +92,7 @@ impl Input {
             label,
             text: text.into(),
             is_secret: false,
+            is_day: false,
         }
     }
 }
@@ -108,6 +112,7 @@ enum Overlay {
         title: SharedString,
         text: SharedString,
         inputs: Vec<(&'static str, Entity<Field>)>,
+        calendar: Option<Entity<Calendar>>,
         action: &'static str,
         error: Option<String>,
         accept: Accept,
@@ -238,6 +243,7 @@ impl Overlays {
         cx: &mut Context<Self>,
     ) {
         let mut subscriptions = vec![];
+        let mut calendar = None;
         let inputs = inputs.into_iter().map(|input| {
             let field = cx.new(|cx| {
                 let mut field = Field::new("", window, cx);
@@ -254,6 +260,23 @@ impl Overlays {
                     _ => {}
                 }),
             );
+            if input.is_day {
+                let chosen = input.text.parse().ok();
+                let days = cx.new(|cx| Calendar::new(chosen, false, cx));
+                let field = field.clone();
+                subscriptions.push(cx.subscribe_in(
+                    &days,
+                    window,
+                    move |_, days, Chosen(day), window, cx| {
+                        days.update(cx, |days, cx| days.choose(day.clone(), cx));
+                        field.update(cx, |field, cx| {
+                            field.set_text(&day.to_string(), cx);
+                            field.focus(window, cx);
+                        });
+                    },
+                ));
+                calendar = Some(days);
+            }
             (input.label, field)
         });
         let inputs = inputs.collect();
@@ -261,6 +284,7 @@ impl Overlays {
             title: title.into(),
             text: text.into(),
             inputs,
+            calendar,
             action,
             error: None,
             accept: Rc::new(accept),
@@ -558,6 +582,7 @@ impl Render for Overlays {
                 title,
                 text,
                 inputs,
+                calendar,
                 action,
                 error,
                 ..
@@ -585,6 +610,7 @@ impl Render for Overlays {
                         popup.child(div().text_color(theme.muted).child(text.clone()))
                     })
                     .children(rows)
+                    .children(calendar.clone())
                     .children(
                         error
                             .clone()

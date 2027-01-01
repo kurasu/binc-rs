@@ -1,6 +1,7 @@
 //! The windows of the program, and all commands
 
 use crate::browser::Browser;
+use crate::calendar;
 use crate::field::{Field, FieldEvent, bind};
 use crate::history::History;
 use crate::icons::Icon;
@@ -129,6 +130,7 @@ pub fn init(services: Services, cx: &mut App) {
     keys.extend(overlays::key_bindings(cx));
     keys.extend(tree::key_bindings(cx));
     keys.extend(table::key_bindings(cx));
+    keys.extend(calendar::key_bindings(cx));
     for command in COMMANDS.iter().filter(|c| !c.keys.is_empty()) {
         let action = (command.action)();
         let context =

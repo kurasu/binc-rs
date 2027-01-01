@@ -889,6 +889,74 @@ fn rules() {
     assert!(test.view().get(new).is_none());
 }
 
+/// Days that are chosen and not typed
+fn calendar() {
+    let today = binc_explorer::services::today().unwrap();
+    let mut test = Test::new();
+    test.click("start New");
+    let at = |text: &str| text.parse::<binc::time::Time>().unwrap();
+    let (event, person, other) = test.transact(|tx| {
+        let event = tx.add_node("binc.event", ROOT)?;
+        tx.set_attribute(event, "start", at("2027-01-27T19:00[Europe/Berlin]"))?;
+        tx.set_string(event, "repeat", "FREQ=WEEKLY")?;
+        let person = tx.add_node("binc.person", ROOT)?;
+        let other = tx.add_node("thing", ROOT)?;
+        tx.set_attribute(other, "built", at("2027-01-27"))?;
+        tx.set_attribute(other, "length", at("PT1H"))?;
+        Ok((event, person, other))
+    });
+    test.store(|store, cx| store.select(event, cx));
+    test.click("calendar start");
+    test.picture("calendar");
+    test.click("Next month");
+    test.click("day 2027-02-10");
+    let start = "2027-02-10T19:00:00[Europe/Berlin]";
+    assert_eq!(test.text(event, "start"), start);
+    assert!(!test.is_drawn("years"));
+    // With the keys, and what was typed before counts
+    test.fill("field start", "2027-05-31 08:00");
+    test.click("calendar start");
+    test.keys("pagedown right down enter");
+    assert_eq!(test.text(event, "start"), "2027-07-08T08:00:00");
+    test.click("calendar start");
+    test.keys("left escape");
+    assert_eq!(test.text(event, "start"), "2027-07-08T08:00:00");
+
+    test.click("end of the rule");
+    test.click("choice On a day…");
+    test.click("Next month");
+    test.click("years");
+    test.click("year 2028");
+    test.picture("calendar for the end of a rule");
+    let month = test
+        .cx
+        .update(|_| binc_explorer::services::today().unwrap());
+    let (_, month, _) = month.date().unwrap();
+    let month = month % 12 + 1;
+    test.click(&format!("day 2028-{month:02}-15"));
+    test.picture("end of a rule on a day");
+    test.click("accept");
+    let rule = test.text(event, "repeat");
+    assert!(rule.starts_with("FREQ=WEEKLY;UNTIL=2028"), "{rule}");
+
+    test.store(|store, cx| store.select(person, cx));
+    test.click("calendar birthday");
+    test.click("Earlier years");
+    test.click("Earlier years");
+    test.picture("calendar for a birthday");
+    test.click("year 1985");
+    let (_, month, _) = today.date().unwrap();
+    test.click(&format!("day 1985-{month:02}-03"));
+    let birthday = format!("Time 1985-{month:02}-03");
+    assert_eq!(test.typed(person, "birthday"), birthday);
+
+    test.store(|store, cx| store.select(other, cx));
+    assert!(!test.is_drawn("calendar length"));
+    test.click("calendar built");
+    test.click("today");
+    assert_eq!(test.text(other, "built"), today.to_string());
+}
+
 /// Tasks, people and events can be added anywhere, but in a document of another application only after a question
 fn adding() {
     let mut test = Test::new();
@@ -1828,7 +1896,7 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 19] = [
+    let all: [(&str, fn()); 20] = [
         ("typing", typing),
         ("values", values),
         ("tables", tables),
@@ -1836,6 +1904,7 @@ fn main() {
         ("tasks", tasks),
         ("events", events),
         ("rules", rules),
+        ("calendar", calendar),
         ("adding", adding),
         ("people", people),
         ("bookmarks", bookmarks),

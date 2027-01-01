@@ -210,7 +210,7 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
             }
         };
         // Both ask for one more thing
-        let ask = |label: &'static str, end_of: EndOf| {
+        let ask = |label: &'static str, is_day: bool, end_of: EndOf| {
             let (parts, rule, start) = (parts.clone(), rule.clone(), start.clone());
             move |window: &mut Window, cx: &mut App| {
                 let (store, rule, start) = (parts.store.clone(), rule.clone(), start.clone());
@@ -221,7 +221,8 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
                         store.edit(cx, |tx| tx.set_string(id, "repeat", &rule))
                     })
                 };
-                let inputs = vec![Input::new(label, "")];
+                let input = Input::new(label, "");
+                let inputs = vec![Input { is_day, ..input }];
                 parts.overlays.update(cx, |overlays, cx| {
                     overlays.dialog(
                         "End of the repetition",
@@ -237,8 +238,8 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
         };
         let entries = vec![
             Entry::new("There is no end", None, never),
-            Entry::new("On a day…", None, ask("Last day", end_on)),
-            Entry::new("After some times…", None, ask("Times", end_after)),
+            Entry::new("On a day…", None, ask("Last day", true, end_on)),
+            Entry::new("After some times…", None, ask("Times", false, end_after)),
         ];
         parts.overlays.update(cx, |overlays, cx| {
             overlays.menu(event.position(), entries, window, cx);

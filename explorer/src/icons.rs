@@ -17,6 +17,7 @@ icons! {
     Copy = "M9 9h11v11H9zM5 15H4V4h11v1";
     Close = "M6 6l12 12M18 6 6 18";
     Right = "M9.5 6l6 6-6 6";
+    Left = "M14.5 6l-6 6 6 6";
     Down = "M6 9.5l6 6 6-6";
     Up = "M12 19V5M6 11l6-6 6 6";
     Back = "M19 12H5M11 6l-6 6 6 6";

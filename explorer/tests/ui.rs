@@ -803,6 +803,92 @@ fn events() {
     test.picture("a change of a wrong time");
 }
 
+/// One time and all that follow, and rules that aren't usual
+fn rules() {
+    let mut test = Test::new();
+    test.click("start New");
+    let at = |text: &str| text.parse::<binc::time::Time>().unwrap();
+    let id = test.transact(|tx| {
+        let id = tx.add_node("binc.event", ROOT)?;
+        tx.set_name(id, "Choir")?;
+        tx.set_string(id, "location", "Church")?;
+        // Far away, so that the day of the test doesn't matter
+        tx.set_attribute(id, "start", at("2090-01-27T19:00[Europe/Berlin]"))?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let rule = |test: &mut Test, id| test.text(id, "repeat");
+    let open = |test: &mut Test| {
+        test.click("choice of repeat 1");
+        test.click("choice Another rule…");
+    };
+    open(&mut test);
+    test.picture("rule dialog");
+    test.click("rule last");
+    test.click("rule Friday");
+    test.picture("rule last Friday");
+    test.click("accept");
+    assert_eq!(rule(&mut test, id), "FREQ=MONTHLY;BYDAY=-1FR");
+    test.picture("event with last Friday");
+
+    // It starts with what is there
+    open(&mut test);
+    test.click("rule year");
+    test.click("rule day from Monday to Friday");
+    test.click("rule Mar");
+    test.fill("input interval", "2");
+    test.picture("rule for years");
+    test.keys("enter");
+    let text = "FREQ=YEARLY;INTERVAL=2;BYMONTH=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1";
+    assert_eq!(rule(&mut test, id), text);
+    test.picture("event with a long rule");
+    open(&mut test);
+    test.click("rule months");
+    test.click("rule Days");
+    test.fill("input days of the month", "1, 40");
+    test.click("accept");
+    assert!(test.is_drawn("accept"), "there is no day 40");
+    test.picture("rule with a wrong day");
+    test.fill("input days of the month", "1, last");
+    test.fill("input interval", "1");
+    test.click("accept");
+    assert_eq!(rule(&mut test, id), "FREQ=MONTHLY;BYMONTHDAY=1,-1");
+    open(&mut test);
+    test.click("rule week");
+    test.click("rule Mon");
+    test.picture("rule for weeks");
+    test.click("accept");
+    // The start is on a Friday
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;BYDAY=MO,FR");
+    open(&mut test);
+    test.keys("escape");
+    assert!(!test.is_drawn("accept"));
+
+    // One time is cancelled, and everything from the one before it gets another place
+    test.transact(|tx| tx.set_string(id, "repeat", "FREQ=WEEKLY;COUNT=6"));
+    assert!(!test.is_drawn("change from time 0"));
+    test.click("cancel time 3");
+    test.click("change from time 2");
+    let new = test.read(Store::selected);
+    assert_ne!(new, id);
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;UNTIL=20900203T180000Z");
+    assert_eq!(rule(&mut test, new), "FREQ=WEEKLY;COUNT=4");
+    assert_eq!(
+        test.text(new, "start"),
+        "2090-02-10T19:00:00[Europe/Berlin]"
+    );
+    assert_eq!(test.text(new, "location"), "Church");
+    assert_eq!(test.view().get(new).unwrap().children.len(), 1);
+    test.fill("field location", "School");
+    test.picture("event from one time on");
+    assert_eq!(test.text(id, "location"), "Church");
+    test.keys("escape");
+    test.act(app::Undo);
+    test.act(app::Undo);
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;COUNT=6");
+    assert!(test.view().get(new).is_none());
+}
+
 /// Tasks, people and events can be added anywhere, but in a document of another application only after a question
 fn adding() {
     let mut test = Test::new();
@@ -1742,13 +1828,14 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 18] = [
+    let all: [(&str, fn()); 19] = [
         ("typing", typing),
         ("values", values),
         ("tables", tables),
         ("mouse", mouse),
         ("tasks", tasks),
         ("events", events),
+        ("rules", rules),
         ("adding", adding),
         ("people", people),
         ("bookmarks", bookmarks),

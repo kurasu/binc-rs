@@ -6,7 +6,7 @@ use crate::store::Store;
 use crate::theme::Theme;
 use crate::widgets::{Marked, field_box, icon, text_button};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyBinding, MouseButton, Pixels, Point,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyBinding, MouseButton, Pixels, Point,
     ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, actions, anchored,
     deferred, div, prelude::*, px, uniform_list,
 };
@@ -113,6 +113,12 @@ enum Overlay {
         accept: Accept,
         _subscriptions: Vec<Subscription>,
     },
+    /// Something with its own view, such as a calendar
+    Panel {
+        /// In the middle of the window without one
+        position: Option<Point<Pixels>>,
+        view: AnyView,
+    },
     Picker {
         /// In the middle of the window without one
         position: Option<Point<Pixels>>,
@@ -163,6 +169,8 @@ impl Overlays {
         }
         match &overlay {
             Overlay::Menu { .. } | Overlay::Question { .. } => self.focus_handle.focus(window, cx),
+            // Whoever opens it does that
+            Overlay::Panel { .. } => {}
             Overlay::Dialog { inputs, .. } => {
                 if let Some((_, field)) = inputs.first() {
                     field.update(cx, |field, cx| field.focus(window, cx));
@@ -259,6 +267,18 @@ impl Overlays {
             _subscriptions: subscriptions,
         };
         self.show(dialog, window, cx);
+    }
+
+    pub fn panel(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        view: AnyView,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Overlay::Panel { position, view }, window, cx);
+        focus_handle.focus(window, cx);
     }
 
     pub fn pick(
@@ -376,7 +396,8 @@ impl Overlays {
                     });
                 });
             }
-            None => return,
+            // It does that itself
+            Some(Overlay::Panel { .. }) | None => return,
         };
         self.run(run, window, cx);
     }
@@ -578,6 +599,19 @@ impl Render for Overlays {
                             .child(cancel),
                     );
                 in_middle(popup.into_any_element())
+            }
+            Overlay::Panel { position, view } => {
+                let popup = popup
+                    .when(position.is_some(), |popup| {
+                        popup.on_mouse_down_out(
+                            cx.listener(|this, _, window, cx| this.close(window, cx)),
+                        )
+                    })
+                    .child(view.clone());
+                match position {
+                    Some(position) => div().child(at(*position, popup)),
+                    None => in_middle(popup.into_any_element()),
+                }
             }
             Overlay::Picker {
                 position,

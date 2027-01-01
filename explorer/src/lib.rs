@@ -15,6 +15,7 @@ pub mod overlays;
 pub mod pictures;
 pub mod places;
 pub mod references;
+pub mod rules;
 pub mod services;
 pub mod store;
 pub mod table;

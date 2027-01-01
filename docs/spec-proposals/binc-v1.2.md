@@ -17,7 +17,7 @@ The answers in SP19 are where it stands. All of them can still change, until v1.
 ## To be worked out
 
 - **References to large media** outside of the document, for applications that don't want them in the file, such as the pictures in a text. That they are not embedded there was decided on 2026-12-22. Still open: what a reference looks like.
-  It should have a hash of the contents. The spec owner moved this here from v1.1 on 2026-12-27.
+  It should have a hash of the contents. The spec owner moved this here from v1.1 on 2026-12-27. [SP22](sp22-large-media.md) is a proposal for it, which is not decided.
 
 ## Until then
 

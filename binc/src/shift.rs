@@ -380,6 +380,35 @@ impl Shift {
         )
     }
 
+    /// What this is if it inserts something right behind what `other` moves to the same place. `None` if the places are
+    /// different.
+    fn behind(&self, other: &Shift) -> Option<Shift> {
+        let Shift::Move {
+            from,
+            length,
+            to,
+            at,
+            ..
+        } = *other
+        else {
+            return None;
+        };
+        let mut result = *self;
+        let (text, place) = match &mut result {
+            Shift::Splice { text, start, .. } => (*text, start),
+            Shift::Move {
+                from: source,
+                to,
+                at,
+                ..
+            } if *source != from => (*to, at),
+            _ => return None,
+        };
+        let is_same = (text, *place) == (to, at);
+        *place += length;
+        is_same.then_some(result)
+    }
+
     /// `None` if the range is in the other text already, because somebody else has moved it there
     fn move_past(&self, other: &Shift, is_later: bool) -> Option<Vec<(Shift, bool)>> {
         let Shift::Move {
@@ -599,6 +628,9 @@ pub(crate) struct Shifts {
     /// The nodes of these texts
     nodes: BTreeSet<NodeId>,
     removed: BTreeSet<NodeId>,
+    /// What is moved past these was made with them, although its positions are without them: what it inserts at the same place
+    /// comes behind.
+    pub are_known: bool,
 }
 
 impl Shifts {
@@ -619,6 +651,18 @@ impl Shifts {
             }
             self.list.push(shift);
         }
+    }
+
+    /// Use the real ids of what had an alias when these changes were noted
+    pub fn resolve(&mut self, aliases: &AliasMap) {
+        let are_known = self.are_known;
+        let list = std::mem::take(&mut self.list).into_iter();
+        let resolved = list.map(|mut shift| {
+            shift.resolve(aliases);
+            shift
+        });
+        *self = resolved.collect();
+        self.are_known = are_known;
     }
 
     /// These changes for a view that doesn't have them, but shows operations that were made after them. The texts that those
@@ -722,14 +766,22 @@ pub(crate) trait Movable: Sized {
 
     fn with_ranges(self, ranges: Vec<(TextId, Range<usize>)>) -> Vec<Self>;
 
+    /// Whether what this moves to another text goes in front of what others have inserted at the same place. Usually it goes
+    /// behind that.
+    fn goes_in_front(&self) -> bool {
+        false
+    }
+
     /// What becomes of this if nobody knows its positions any more
     fn lost(self) -> Result<Vec<Self>, Lost>;
 }
 
-/// Returns what becomes of the item after the change that came first, and of that change if it is made after the item instead
+/// Returns what becomes of the item after the change that came first, and of that change if it is made after the item instead.
+/// `is_later` is as for `Shift::past`.
 fn cross_single<T: Movable>(
     item: T,
     first: &Shift,
+    is_later: bool,
     aliases: &AliasMap,
 ) -> Result<(Vec<T>, Vec<Shift>), Lost> {
     let Some(own) = item.shift(aliases) else {
@@ -746,7 +798,7 @@ fn cross_single<T: Movable>(
         return Ok((vec![item], vec![*first]));
     }
     if let Shift::Replace { .. } | Shift::Remove { .. } = own {
-        if matches!(own.past(first, true), Carried::Lost) {
+        if matches!(own.past(first, is_later), Carried::Lost) {
             let instead = own.inverse().into_iter().chain([*first]);
             return Ok((item.lost()?, instead.collect()));
         }
@@ -762,13 +814,18 @@ fn cross_single<T: Movable>(
         };
         return Ok((vec![item], rest.into_iter().collect()));
     }
+    if item.goes_in_front()
+        && let Some(first) = first.behind(&own)
+    {
+        return Ok((vec![item], vec![first]));
+    }
     // Otherwise, the first one can be made after the opposite of the item
     let instead: Vec<_> = own.inverse().into_iter().chain([*first]).collect();
-    Ok(match own.past(first, true) {
+    Ok(match own.past(first, is_later) {
         Carried::Parts(parts) => {
             let shifts =
                 |parts: &[(Shift, bool)]| parts.iter().map(|(s, _)| *s).collect::<Vec<_>>();
-            let rest = match first.past(&own, false) {
+            let rest = match first.past(&own, !is_later) {
                 Carried::Parts(rest) => shifts(&rest),
                 Carried::Lost => instead.into_iter().chain(shifts(&parts)).collect(),
             };
@@ -783,6 +840,7 @@ fn cross_single<T: Movable>(
 fn cross_one<T: Movable>(
     item: T,
     shifts: Vec<Shift>,
+    is_later: bool,
     aliases: &AliasMap,
 ) -> Result<(Vec<T>, Vec<Shift>), Lost> {
     let mut items = vec![item];
@@ -793,8 +851,8 @@ fn cross_one<T: Movable>(
         for item in items {
             let (new, after) = match left.as_slice() {
                 [] => (vec![item], vec![]),
-                [shift] => cross_single(item, shift, aliases)?,
-                _ => cross_one(item, left, aliases)?,
+                [shift] => cross_single(item, shift, is_later, aliases)?,
+                _ => cross_one(item, left, is_later, aliases)?,
             };
             moved.extend(new);
             left = after;
@@ -828,9 +886,11 @@ pub(crate) fn cross<T: Movable>(
     for item in std::mem::take(items) {
         if concerns(&item, shifts) {
             let list = std::mem::take(&mut shifts.list);
-            let (moved, after) = cross_one(item, list, aliases)?;
+            let (moved, after) = cross_one(item, list, !shifts.are_known, aliases)?;
             items.extend(moved);
+            let are_known = shifts.are_known;
             *shifts = after.into_iter().collect();
+            shifts.are_known = are_known;
         } else {
             items.push(item);
         }

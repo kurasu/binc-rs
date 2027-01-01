@@ -420,6 +420,12 @@ impl Setup {
         let place = Place::parse(&format!("{}/{name}", self.top)).unwrap();
         self.app.start(place);
         self.wait_for("● live");
+        // What is known about the document can be told before its contents are shown
+        self.wait_until(|app| {
+            app.document
+                .as_ref()
+                .is_some_and(|(_, tree)| tree.is_complete())
+        });
     }
 
     fn enter(&mut self, text: &str) {

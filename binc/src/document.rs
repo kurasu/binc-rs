@@ -148,7 +148,7 @@ impl Document {
         let mut invalid = None;
         if let Err((index, reason)) = Operation::apply_all(journal.operations(), &mut nodes) {
             let revision = index + 1;
-            let problem = Problem::Invalid { revision, reason };
+            let problem = Problem::invalid(revision, reason, nodes.is_complete());
             invalid = Some((journal.previous_boundary(revision), problem));
         }
 
@@ -156,7 +156,8 @@ impl Document {
             let end = journal.len();
             if let Err((index, reason)) = Operation::apply_all(&incomplete, &mut nodes) {
                 let revision = end + index + 1;
-                invalid = Some((end, Problem::Invalid { revision, reason }));
+                let problem = Problem::invalid(revision, reason, nodes.is_complete());
+                invalid = Some((end, problem));
             }
             nodes = compute_nodes(&journal, end);
         }
@@ -292,11 +293,14 @@ impl Document {
         {
             // Typing a name is one edit per key. Only keep the last one. In a text, a word becomes one edit.
             let joined = operations[0].joined(last);
-            if joined.is_some() || operations[0].can_replace(last) {
+            let replaces = joined.is_some() || operations[0].can_replace(last);
+            let new = joined.as_ref().unwrap_or(&operations[0]);
+            // Somebody who reads the file has to know all ids that were used
+            if replaces && !last.is_last_use(new, &self.nodes) {
                 self.journal.truncate(length - 1);
-            }
-            if let Some(joined) = joined {
-                operations = vec![joined];
+                if let Some(joined) = joined {
+                    operations = vec![joined];
+                }
             }
         }
         self.journal.append(Journal::from_operations(operations)?);
@@ -385,7 +389,8 @@ impl Document {
         let operations = &self.journal.operations()[from..];
         if let Err((index, reason)) = Operation::apply_all(operations, &mut self.nodes) {
             let revision = from + index + 1;
-            problem = Some(Problem::Invalid { revision, reason });
+            let is_complete = self.nodes.is_complete();
+            problem = Some(Problem::invalid(revision, reason, is_complete));
         }
         if problem.is_none() {
             let wrong = self.journal.find_wrong_checkpoint(from);
@@ -417,8 +422,7 @@ impl Document {
 
     /// The identity of the document, if it has one (SP4)
     pub fn id(&self) -> Option<Uuid> {
-        let id = self.string_attribute(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE)?;
-        Uuid::parse_str(id).ok()
+        self.nodes.document_id()
     }
 
     /// The identity of the document. It gets a new one if it has none.
@@ -432,7 +436,7 @@ impl Document {
     /// Give the document a new identity. Only for a copy that continues as a separate document.
     pub fn assign_new_id(&mut self) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
-        self.transact(|tx| tx.set_string(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE, &id.to_string()))?;
+        self.transact(|tx| tx.set_attribute(NodeId::ROOT_NODE, Self::ID_ATTRIBUTE, id))?;
         Ok(id)
     }
 

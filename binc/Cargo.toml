@@ -2,6 +2,9 @@
 name = "binc"
 version = "0.1.0"
 edition = "2024"
+description = "The binc file format: documents as a journal of operations, which make a tree of nodes"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [dependencies]
 sha2 = "0.11"

@@ -14,9 +14,10 @@ use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::{repair, rescue};
 use binc::source::{Reference, Source};
-use binc::summary::Summary;
+use binc::summary::{LastChange, Summary};
 use binc::text::{Field, Formats, Inherit, Text, TextId};
 use binc::time::{Time, TimeKind};
+use binc::unit::Unit;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -309,10 +310,12 @@ fn operation() -> impl Strategy<Value = Operation> {
         set_source(number(), any::<u128>()),
         (node_id(), number())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
-        (node_id(), number(), text()).prop_map(|(node, attribute, unit)| Operation::SetUnit {
-            node,
-            attribute,
-            unit
+        (node_id(), number(), text(), any::<u8>()).prop_map(|(node, attribute, code, digits)| {
+            Operation::SetUnit {
+                node,
+                attribute,
+                unit: Unit::new(code, digits),
+            }
         }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         (node_id(), number()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
@@ -363,8 +366,9 @@ fn likely_operation() -> impl Strategy<Value = Operation> {
         }),
         1 => (node(), id())
             .prop_map(|(node, attribute)| Operation::RemoveAttribute { node, attribute }),
-        3 => (node(), 0..2usize, name())
-            .prop_map(|(node, attribute, unit)| Operation::SetUnit { node, attribute, unit }),
+        3 => (node(), 0..2usize, name(), 0..3u8).prop_map(|(node, attribute, code, digits)| {
+            Operation::SetUnit { node, attribute, unit: Unit::new(code, digits) }
+        }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::SetTag { node, tag }),
         1 => (node(), id()).prop_map(|(node, tag)| Operation::RemoveTag { node, tag }),
         5 => comment_edit(0..5usize, node()),
@@ -415,14 +419,16 @@ fn fit(mut operation: Operation, doc: &Document) -> Operation {
 
 /// Edits of what a summary has (SP15), also with the wrong kinds of values and swapped names
 fn summary_edit() -> impl Strategy<Value = Operation> {
-    let id = || 0..3usize;
+    let key = || 0..3usize;
     let name = prop::sample::select(vec!["binc.id", "binc.type", "other", ""]);
-    let text = prop_oneof![
-        any::<[u8; 16]>().prop_map(|b| uuid::Uuid::from_bytes(b).to_string()),
-        "[a-c]{0,2}",
+    let id = || any::<[u8; 16]>().prop_map(uuid::Uuid::from_bytes);
+    let value = prop_oneof![
+        2 => id().prop_map(AttributeValue::Uuid),
+        // This is no id
+        1 => id().prop_map(|id| AttributeValue::String(id.to_string())),
+        2 => "[a-c]{0,2}".prop_map(AttributeValue::String),
+        1 => attribute_value(),
     ];
-    let text = text.prop_map(AttributeValue::String);
-    let value = prop_oneof![5 => text, 1 => attribute_value()];
     let node = (0..2usize).prop_map(NodeId::new);
     // Also of its name, and of numbers, where it isn't possible
     let splice =
@@ -439,13 +445,13 @@ fn summary_edit() -> impl Strategy<Value = Operation> {
             }
         });
     prop_oneof![2 => splice,
-        2 => (id(), name).prop_map(|(id, name)| {
+        2 => (key(), name).prop_map(|(id, name)| {
             Operation::DefineAttributeName { id, name: name.to_string() }
         }),
-        4 => (node, id(), value).prop_map(|(node, attribute, value)| {
+        4 => (node, key(), value).prop_map(|(node, attribute, value)| {
             Operation::SetAttribute { node, attribute, value }
         }),
-        1 => id().prop_map(|attribute| {
+        1 => key().prop_map(|attribute| {
             Operation::RemoveAttribute { node: NodeId::ROOT_NODE, attribute }
         }),
     ]
@@ -1005,10 +1011,13 @@ proptest! {
         cut in proptest::option::of(any::<prop::sample::Index>()),
     ) {
         let mut doc = Document::default();
-        for (operations, together, other) in edits {
+        for (i, (operations, together, other)) in edits.into_iter().enumerate() {
             apply_edit(&mut doc, other);
+            if i % 4 == 1 {
+                doc.add_checkpoint();
+            }
             if together {
-                let info = TransactionInfo::default();
+                let info = TransactionInfo::new("text").by(format!("person {i}")).at(i as u64);
                 apply_edit(&mut doc, Edit::Transact { operations, info, fail: false });
             } else {
                 operations.into_iter().for_each(|o| _ = doc.apply(o));
@@ -1022,6 +1031,7 @@ proptest! {
         let expected = Summary {
             id: doc.id(),
             document_type: doc.string_attribute(NodeId::ROOT_NODE, "binc.type").map(Into::into),
+            last_change: LastChange::of(&doc.journal),
         };
         let summary = Summary::read(std::io::Cursor::new(bytes)).unwrap();
         prop_assert_eq!(summary, Some(expected));

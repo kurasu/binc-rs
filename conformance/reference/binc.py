@@ -297,7 +297,7 @@ class Node:
         self.type_id = type_id
         self.name = ""
         self.attributes = {}  # the type, and the value as text or an Array
-        self.units = {}  # by the attribute (SP21)
+        self.units = {}  # the code and the digits behind the point, by the attribute (SP21, SP24)
         self.tags = set()
         self.children = []
 
@@ -560,11 +560,12 @@ class Document:
         elif operation == 166:  # Remove Comment (SP14)
             comment_id, removed = r.id(), r.flag()
             self.comment(comment_id).removed = removed
-        elif operation == 167:  # Set Unit (SP21)
+        elif operation == 167:  # Set Unit (SP21), with the digits behind the point (SP24)
             node_id, attribute, unit = r.id(), r.id(), r.string()
+            digits = r.bytes(1)[0] if r.position < len(r.data) else 0
             node = self.node(node_id)
             if attribute in node.attributes:
-                node.units[attribute] = unit
+                node.units[attribute] = (unit, digits)
         elif not 160 <= operation <= 191:  # SP8
             self.complete = False
 
@@ -679,8 +680,9 @@ class File:
             yield f"{indent}node {node_id}{type_id}{name}"
             for attribute, (kind, value) in sorted(node.attributes.items()):
                 yield f"{indent} set {attribute} {kind} {show(kind, value)}"
-                if node.units.get(attribute):
-                    yield f"{indent} unit {attribute} {quote(node.units[attribute])}"
+                unit, digits = node.units.get(attribute, ("", 0))
+                if unit or digits:
+                    yield f"{indent} unit {attribute} {quote(unit)}" + (f" {digits}" if digits else "")
             for tag in sorted(node.tags):
                 yield f"{indent} tag {tag}"
             to_print += [(child, indent + " ") for child in reversed(node.children)]

@@ -65,7 +65,7 @@ fn list_of_operations() {
         .chain([20, 24, 25, 33])
         .chain(66..=76)
         .chain(78..=86)
-        .chain(160..=166);
+        .chain(160..=167);
     assert_eq!(listed, expected.collect());
 }
 

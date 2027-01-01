@@ -133,3 +133,4 @@ By the spec owner on 2026-12-24:
 ## Changes
 
 - 2026-12-24: The first version, and folders with a type
+- 2027-01-01: One with [`about`](about.md) belongs to that, and isn't a link of what it is in

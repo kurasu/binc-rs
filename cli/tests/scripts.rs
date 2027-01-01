@@ -494,6 +494,35 @@ fn moving_and_deleting() {
 }
 
 #[test]
+fn rights() {
+    let s = Script::new("rights");
+    let (_server, url) = s.server();
+    let url = url.replace("/recipes.binc", "");
+    let folder = format!("{url}/team");
+    let ran = s.run(&["rights", &folder]);
+    assert!(ran.error.contains("no rights of its own"), "{}", ran.error);
+    assert!(ran.output.is_empty());
+    // Nobody could change them any more
+    assert_eq!(s.run(&["rights", &folder, "everybody=read"]).failed().0, 6);
+    assert_eq!(s.run(&["rights", &folder, "everybody"]).failed().0, 2);
+    assert_eq!(s.run(&["rights", &folder, "everybody=all"]).failed().0, 2);
+    assert_eq!(s.run(&["rights", "team"]).failed().0, 2);
+    let set = ["rights", &folder, "everybody=manage", "group:family=read"];
+    let text = "manage  everybody\nread    group:family\n";
+    assert_eq!(s.run(&set).text(), text);
+    assert_eq!(s.run(&["rights", &folder]).text(), text);
+    s.run(&["rights", &folder, "group:family="]).text();
+    let rights = s.run(&["rights", &folder, "--json"]).json();
+    assert_eq!(rights.len(), 1);
+    assert_eq!(rights[0]["who"], "everybody");
+    assert_eq!(rights[0]["may"], "manage");
+    // A name that nobody has
+    let ran = s.run(&["rights", &folder, "Ann=read"]);
+    assert!(ran.error.contains("Ann"), "{}", ran.error);
+    assert_eq!(s.run(&["ls", &url]).text(), "team/\n");
+}
+
+#[test]
 fn watching() {
     let s = Script::new("watch");
     let (_server, url) = s.server();
@@ -987,4 +1016,58 @@ fn units() {
     }
     let text = ["set", node, "note=warm", "--unit=note=kg", "--json"];
     assert_eq!(run(&text).failed(), (2, "usage".to_string()));
+}
+
+#[test]
+fn exact_numbers() {
+    let s = Script::new("exact numbers");
+    let run = |arguments: &[&str]| s.run(arguments);
+    run(&["new", "a.binc"]).text();
+    let coffee = ["price:decimal=12.50", "--unit=price=EUR", "--name=Coffee"];
+    run(&[&["add", "a.binc"], &coffee[..]].concat()).text();
+    let node = "a.binc#1";
+    let price = |of: &str| run(&["cat", of, "price"]).text().to_string();
+    assert!(run(&["cat", node]).text().contains("price  12.50 EUR\n"));
+    assert!(run(&["tree", "a.binc"]).text().contains("price=12.50 EUR"));
+    assert_eq!(price(node), "12.50\n");
+    let json = |value: &str, unit: &str, digits: u8| json!({"version": 1, "type": "i64", "value": value, "unit": unit, "digits": digits});
+    let read = || run(&["cat", node, "price", "--json"]).json()[0].clone();
+    assert_eq!(read(), json("12.50", "EUR", 2));
+
+    // 20 is never 0.20
+    run(&["set", node, "price=20"]).text();
+    assert_eq!(read(), json("20.00", "EUR", 2));
+    let edit = r#"{"op": "set", "node": 1, "attributes": {"price": 7}}"#;
+    run_edit(&s, "a.binc", edit).text();
+    assert_eq!(read(), json("7.00", "EUR", 2));
+    run(&["set", node, "--unit=price=USD"]).text();
+    assert_eq!(read(), json("7.00", "USD", 2));
+    // Nothing is cut off without asking
+    let too_many = run(&["set", node, "price=19.999", "--json"]).failed();
+    assert_eq!(too_many, (2, "usage".to_string()));
+    run(&["snapshot", "a.binc", "Before"]).text();
+    run(&["set", node, "price:decimal=19.999"]).text();
+    assert_eq!(read(), json("19.999", "USD", 3));
+    let changes = run(&["diff", "a.binc"]).text().to_string();
+    assert!(
+        changes.contains("price: 7.00 USD ➡ 19.999 USD"),
+        "{changes}"
+    );
+    assert!(
+        changes.contains("USD with 2 digits ➡ USD with 3 digits"),
+        "{changes}"
+    );
+
+    // The same attribute of another node has the same digits, but nobody has said that it is the same money
+    run(&["add", "a.binc", "--name=Tea", "price=4"]).text();
+    assert_eq!(price("a.binc#2"), "4.000\n");
+
+    let exported = run(&["export", "a.binc"]).text().to_string();
+    run(&["new", "b.binc"]).text();
+    s.run_with(&["import", "-", "b.binc"], &exported).text();
+    assert_eq!(price("b.binc#1"), "19.999\n");
+    assert_eq!(price("b.binc#2"), "4.000\n");
+    // The root has another id
+    let nodes = |text: &str| text.split_once('\n').unwrap().1.to_string();
+    assert_eq!(nodes(run(&["export", "b.binc"]).text()), nodes(&exported));
 }

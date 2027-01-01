@@ -1,7 +1,7 @@
 # Live sync protocol, version 2
 
-Status: **draft for the spec owner.** The outline was accepted on 2026-12-21; this is the complete text, with
-some additions listed [at the end](#to-be-decided). A separately versioned appendix to the spec. Implemented in
+Status: **accepted.** The outline was accepted on 2026-12-21, and the rest until 2027-01-01, with the
+additions listed [at the end](#decisions). A separately versioned appendix to the spec. Implemented in
 [`protocol/`](../../protocol/src/lib.rs). Depends on SP1, SP4, SP5, SP6 and SP12.
 
 Version 2 has the same messages as version 1, but the hash is that of [SP12](sp12-checkpoints.md), a client doesn't have to compute it, and
@@ -72,12 +72,14 @@ From the client:
 | 7 | Present | varint channel, string name, varints ids of the selected nodes | Done |
 | 8 | Move | string path, uuid document id or none, string [new path](#moving-and-deleting) | Done |
 | 9 | Delete | string path, uuid document id or none | Done |
+| 10 | Follow | string path of a [directory](#following-a-folder), empty for the top, bool whether also everything below it, varint [details](sp15-document-lists.md) that are wanted | Listing |
+| 11 | Unfollow | varint request id of the `Follow` | Done |
 
 From the server:
 
 | Type | Message | Fields |
 |---|---|---|
-| 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows |
+| 65 | Connected | varint protocol version to use, string server name, varint size of the largest message, varints ids of all operations that the server knows, and for people who have [logged in](#logging-in) the number of their names and string for each, the current one first |
 | 66 | Listing | varint count, then for each entry: bool is a directory, string name. Then the [details](sp15-document-lists.md): varint which, and those of all entries for each. |
 | 67 | Done | |
 | 68 | Opened | varint channel, uuid document id or none, varint start revision, varint current revision |
@@ -86,6 +88,8 @@ From the server:
 | 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. For code 2 also where to [log in](#logging-in), if that is possible. For code 6 also string path where it is now, or empty. |
 | 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
 | 73 | Moved | varint channel, string new path, or empty if the document is gone |
+| 74 | Changed | varint request id of the `Follow`, varint count, then for each entry: bool whether it is gone, bool is a directory, string path. Then the [details](sp15-document-lists.md), as in `Listing`, of all that are not gone. |
+| 75 | May | varint channel, varint [right](#rights) of this person: 0 nothing, 1 read, 3 write, 4 manage |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
 this connection, which the server picks.
@@ -107,6 +111,7 @@ characters.
 | 10 | The contents for a new document are invalid, or have no id | No |
 | 11 | The token is valid, but this person may not use the server | Yes |
 | 12 | The server can't let anybody in at the moment, and the client should try again later | Yes |
+| 13 | This person may see what is there, but not [do that](#rights) | No |
 
 An `Error` that is not a reply has request id 0.
 
@@ -160,6 +165,8 @@ bool true | string issuer | string client id | string scopes | string audience
   again, as after any lost connection.
 - The server knows the name of somebody who has logged in, and uses it for [presence](#presence), and as the author of
   every transaction and every new comment (SP14) in a `Submit`. The contents of `Create` stay as they are.
+- **A name belongs to the first person who came with it** ([SP27](sp27-rights.md#first-who-is-who)). Somebody else with the same one gets a number behind it. `Connected` tells the client all names of its user, so that it also recognizes what they wrote before
+  they had another one.
 - A session belongs to one person. While there is a connection of the same session for somebody else, the server
   refuses a new one with `Error` 12. Clients don't send the changes of one person with the token of another.
 
@@ -180,7 +187,8 @@ that didn't get the reply can send the same message again.
    revision 0, and the client discards its confirmed copy. Changes it hasn't sent yet are kept, and so
    is what the user sees until everything has been received. The id can still match, because the server may have
    [removed old history](#removing-old-history).
-3. The server sends everything from the start revision as a series of `Appended`, each holding whole
+3. The server tells with `May` what this person may do with the document, see [rights](#rights).
+4. It sends everything from the start revision as a series of `Appended`, each holding whole
    transactions, and larger than the size limit only if a single transaction is, and then new ones as they happen.
 
 There is no difference between catching up and following along.
@@ -340,6 +348,31 @@ above it, and follows those that came later than the one before. If that doesn't
   path in `Error` 6 is in the trash, or empty.
 - A client can send `Submit`, `Present` or `Close` for a channel that the server has just closed. The answer to the first two is `Error` 6, and to `Close` it is `Done`.
 
+## Following a folder
+
+[SP26](sp26-following.md) has the reasons, and an example.
+
+- **`Follow`** asks the server to tell what changes in a directory, or also in everything below it. The answer is what is there now, and nothing is missed between that and the first `Changed`. If there is no such directory, the answer is an empty `Listing`, and the
+  client hears about it once there is one.
+- **`Changed`** has what is new, what has other details now, and what is gone. The paths begin after that of the directory. An entry of a directory is there before those in it. What was in a directory that is gone is gone as well, and isn't listed. If the path is empty, that is
+  the directory itself, which can come back.
+- What is gone comes first, and a client uses the entries in their order. So if a directory was moved away and there is another one now, it comes as gone, and then with what is in it.
+- The server sends at most one `Changed` for a `Follow` in a second, with the last state of each entry, and the first one at once. Nothing is sent before it would survive a crash.
+- Names that start with a dot, such as `.trash`, are left out, unless they are in the path of the `Follow`.
+- A `Follow` ends with `Unfollow` or the connection. A connection can have at most 100. More, or the request id of one that hasn't ended, is `Error` 3.
+- After a lost connection, a client follows again, and uses the new `Listing` in place of what it knew.
+
+## Rights
+
+A document `.rights.binc` in a folder says who may do what there. [SP27](sp27-rights.md) has its contents and the reasons. A server can also do without.
+
+- **`May`** comes after every `Opened`, before the first `Appended`, and again when the right changes. A server that has no rights for a document still sends it, so that a client can tell it from an older one, which shows everything to everybody. With 0, the
+  channel is closed, and the client keeps its copy, as after `Moved` with an empty path.
+- A client treats a number that it doesn't know like the next lower one. 2 is reserved.
+- **What somebody may not read isn't there for them.** `Open`, `Move` and `Delete` answer with error 6 and without a path, and lists, `Changed` and `Moved` leave it out. `Create` is refused with error 13 in such a folder, because it must not put anything there.
+- **What somebody may read but not change** is refused with error 13. A `Submit` is answered with `Accepted`, with nothing accepted and the reason why the first one was rejected.
+- **A `.rights.binc` is changed like any other document.** The server rejects a transaction after which it couldn't be understood, or nobody could change it.
+
 ## Losing the connection
 
 If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
@@ -362,7 +395,8 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each document, also for deleting it for good.
+- Only changing what is one's own: [SP28](sp28-own-nodes.md), which is not decided.
+- Files that other programs change in the folder of a server. Nobody hears of them, neither those who have them open nor those who follow the folder.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -372,7 +406,9 @@ A server that removes history by age sets the time of submitted transactions and
 - Telling the user when a server lost confirmed changes, for example because of a restored backup.
 - Finding out in a browser that a connection is dead. Pages can't see or send WebSocket pings.
 
-## To be decided
+## Decisions
+
+Everything here is accepted, points 3 to 12 on 2027-01-01.
 
 The two questions from the outline:
 
@@ -415,3 +451,9 @@ And also **accepted 2026-12-22**:
 
 15. **[Moving and deleting](#moving-and-deleting)** (SP18), with `Move`, `Delete` and `Moved`, and the path in error 6. Older clients ignore
     `Moved`, and older servers answer with error 5, so it needs no new protocol version.
+
+**Accepted 2027-01-01**:
+
+16. **Names that belong to one person** (SP27), with the names at the end of `Connected`. Older clients ignore them, so it needs no new protocol version.
+17. **[Following a folder](#following-a-folder)** (SP26), with `Follow`, `Unfollow` and `Changed`, and the last change as detail 4. Older servers answer with error 5, so it needs no new protocol version.
+18. **[Rights](#rights)** for each folder (SP27), with `May` and error 13. Older clients ignore `May`, and show the text of the error, so it needs no new protocol version.

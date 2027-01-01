@@ -10,8 +10,8 @@ use binc::source::Reference;
 use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc_protocol::message::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
 use binc_repo::{
-    Details, DocHandle, DocumentUrl, Entry, Error, Event, Kind, Location, Notice, Repo,
-    ServerStatus,
+    Details, DocHandle, DocumentUrl, Entry, Error, Event, FollowedFolder, Kind, Location, Notice,
+    Repo, ServerStatus,
 };
 use binc_server::{Config, start};
 use proxy::Proxy;
@@ -1169,4 +1169,62 @@ fn lists_with_details() {
     server.kill();
     server.start();
     assert_eq!(list(&repo, &url).len(), 3);
+}
+
+#[test]
+fn following_folders() {
+    let mut server = Server::new(&[]);
+    let here = server.folder.join("server");
+    let repo = Repo::new();
+    let create = |path: &str| {
+        let doc = Repo::new().create();
+        doc.upload(&server.url(path)).unwrap();
+    };
+    create("chat/a/1.binc");
+    let details = Details::LAST_CHANGE;
+    let folder = repo.follow(server.url("chat"), true, details).unwrap();
+    let missing = repo.follow(server.url("later"), false, details).unwrap();
+    // The same for a folder here
+    let local = repo.follow(here.join("chat"), true, details).unwrap();
+    let paths = |folder: &FollowedFolder| -> Vec<String> {
+        let entries = folder.entries().unwrap_or_default();
+        entries.keys().cloned().collect()
+    };
+    let wait = |what: &str, folder: &FollowedFolder, expected: &[&str]| {
+        wait_until(what, || paths(folder) == expected);
+    };
+    wait("the first list", &folder, &["a", "a/1.binc"]);
+    wait("the first list here", &local, &["a", "a/1.binc"]);
+    wait_until("there is none", || missing.entries().is_some());
+    assert_eq!(folder.status(), ServerStatus::Live);
+    let changes = folder.subscribe();
+
+    // Somebody else changes a document, and only the time of the last change tells
+    let revision = |folder: &FollowedFolder| {
+        let entries = folder.entries().unwrap();
+        entries["a/1.binc"].last_change.as_ref().unwrap().revision
+    };
+    let before = revision(&folder);
+    let doc = open(&Repo::new(), &server.url("chat/a/1.binc"));
+    add(&doc, "new");
+    wait_until("the change", || revision(&folder) > before);
+    wait_until("the change here", || revision(&local) == revision(&folder));
+    assert!(changes.try_recv().is_ok());
+    create("chat/b/1.binc");
+    create("later/x.binc");
+    wait("a new folder", &folder, &["a", "a/1.binc", "b", "b/1.binc"]);
+    wait("it is there now", &missing, &["x.binc"]);
+    repo.delete(&server.url("chat/a"), None).unwrap();
+    wait("a folder is gone", &folder, &["b", "b/1.binc"]);
+    wait("it is gone here", &local, &["b", "b/1.binc"]);
+
+    // The server was away, and something has changed meanwhile
+    server.kill();
+    wait_until("no connection", || {
+        matches!(folder.status(), ServerStatus::Offline(_))
+    });
+    assert_eq!(paths(&folder), ["b", "b/1.binc"]);
+    fs::create_dir(here.join("chat/c")).unwrap();
+    server.start();
+    wait("connected again", &folder, &["b", "b/1.binc", "c"]);
 }

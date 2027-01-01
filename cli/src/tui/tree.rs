@@ -236,11 +236,17 @@ impl Tree {
         self.go_to_wanted();
     }
 
+    /// Whether the rows are those of the document as it is now
+    #[cfg(test)]
+    pub fn is_complete(&self) -> bool {
+        self.rows.len() > 1 || self.view().nodes().len() == 1
+    }
+
     fn update_document(&mut self) {
         let mut has_changed = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
-                binc_repo::Event::Changed => has_changed = true,
+                binc_repo::Event::Changed | binc_repo::Event::Right => has_changed = true,
                 binc_repo::Event::People => self.people = self.doc.people(),
                 binc_repo::Event::Rejected { reason } => {
                     self.message = Some(format!("The server didn't accept a change: {reason}"));
@@ -686,6 +692,9 @@ impl Tree {
             n => format!(", {n} changes wait"),
         };
         Some(match status {
+            ServerStatus::Live if !self.doc.can_edit() => {
+                ("● live, only for reading".to_string(), Color::Green, false)
+            }
             ServerStatus::Live => (format!("● live{waiting}"), Color::Green, false),
             ServerStatus::Opening => {
                 let spinner = style::spinner(self.opened.elapsed());

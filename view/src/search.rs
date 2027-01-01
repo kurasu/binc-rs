@@ -1,5 +1,6 @@
 //! Finding things by words
 
+use crate::units::{digits_of, plain_text};
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
 use binc_repo::View;
@@ -87,7 +88,9 @@ pub fn find(view: &View, query: &Query, at: NodeId) -> (Vec<NodeId>, usize) {
                 | AttributeValue::Binary(_)
                 | AttributeValue::Image(_)
                 | AttributeValue::Array(_) => {}
-                number => numbers.push(number.to_string()),
+                number => {
+                    numbers.push(plain_text(number, digits_of(node, attribute.key)));
+                }
             }
         }
         texts.extend(comments.get(&node.id).into_iter().flatten());

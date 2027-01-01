@@ -1,13 +1,14 @@
 //! The forms for `binc.event`, and for a single time of one that is different
 
 use super::bookmark::links;
-use super::{choice, choice_of_text, field_row, form, note, others, people, warning};
+use super::{choice_of_text, field_row, form, note, others, people, warning};
 use crate::conventions::{BOOKMARK, EVENT_CHANGE, PARTICIPANT, TimeUse, children, text, time};
 use crate::events::{self, RULES};
 use crate::fields::Slot;
 use crate::icons::Icon;
 use crate::inspector::{Inspector, remove_button, row};
 use crate::overlays::{Entry, Input};
+use crate::rules::{Plan, is_start};
 use crate::services::{time_zone, today};
 use crate::store::Store;
 use crate::theme::Theme;
@@ -16,7 +17,7 @@ use crate::widgets::{Marked, heading, icon, icon_button, link, text_button};
 use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc::time::{Time, TimeKind};
-use binc_conventions::edit;
+use binc_conventions::edit::{self, Split};
 use binc_conventions::event::{Event, Repeat};
 use binc_repo::View;
 use gpui::{AnyElement, App, Context, SharedString, Window, div, prelude::*};
@@ -99,29 +100,8 @@ fn repetition(
 ) -> Vec<AnyElement> {
     let nodes = view.nodes();
     let rule = text(nodes, id, "repeat").unwrap_or_default().to_string();
-    let base = edit::rule_without_end(&rule);
-    let is_usual = RULES.iter().any(|(usual, _)| *usual == base);
-    const OTHER: (&str, &str) = ("other", "By another rule");
-    let mut options = RULES.to_vec();
-    if !rule.is_empty() && !is_usual {
-        options.push(OTHER);
-    }
-    let current = match (rule.is_empty(), is_usual) {
-        (true, _) => None,
-        (_, true) => Some(base.as_str()),
-        (_, false) => Some(OTHER.0),
-    };
-    let old = rule.clone();
-    let set = move |store: &mut Store, value: Option<&'static str>, cx: &mut Context<Store>| {
-        let end = edit::end_of_rule(&old);
-        store.try_edit(cx, |tx| match value {
-            Some("other") => Ok(()),
-            Some(value) => tx.set_string(id, "repeat", &edit::with_end(value, end)),
-            None => tx.remove_attribute(id, "repeat"),
-        });
-    };
-    let button = choice("repeat", id, current, "Never", &options, set, inspector, cx);
-    let mut rows = vec![row("Repeats", button, cx)];
+    let start = time(nodes, id, "start").filter(|time| is_start(time));
+    let mut rows = vec![row("Repeats", rules(inspector, id, start, &rule, cx), cx)];
     if rule.is_empty() {
         return rows;
     }
@@ -137,6 +117,65 @@ fn repetition(
         rows.push(warning(text, cx));
     }
     rows
+}
+
+/// The rule in words, with the usual ones to choose from, and the dialog for others
+fn rules(
+    inspector: &Inspector,
+    id: NodeId,
+    start: Option<&Time>,
+    rule: &str,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<Theme>().clone();
+    let text = match Plan::read(rule) {
+        _ if rule.is_empty() => "Never".to_string(),
+        Some(plan) => plan.describe(),
+        None => "By another rule".to_string(),
+    };
+    // It can be longer than a line
+    let text = div().min_w_0().child(text);
+    let button = text_button("repeats", "", cx).mark(|| format!("choice of repeat {id}"));
+    let button = button
+        .flex()
+        .items_center()
+        .flex_shrink(1.)
+        .min_w_0()
+        .child(text);
+    if !inspector.store(cx).is_editable() {
+        return button.into_any_element();
+    }
+    let (parts, start, rule) = (inspector.parts.clone(), start.cloned(), rule.to_string());
+    let button = button.child(icon(Icon::Down, 11., theme.muted).ml_1());
+    let button = button.on_click(move |event, window, cx| {
+        let set = |new: Option<&'static str>| {
+            let new = new.map(|new| edit::with_end(new, edit::end_of_rule(&rule)));
+            let store = parts.store.clone();
+            move |_: &mut Window, cx: &mut App| {
+                store.update(cx, |store, cx| {
+                    store.try_edit(cx, |tx| match &new {
+                        Some(new) => tx.set_string(id, "repeat", new),
+                        None => tx.remove_attribute(id, "repeat"),
+                    });
+                });
+            }
+        };
+        let mut entries = vec![Entry::new("Never", None, set(None))];
+        let usual = RULES.iter();
+        entries.extend(usual.map(|(rule, text)| Entry::new(*text, None, set(Some(rule)))));
+        // Which days a rule means depends on the start
+        if let Some(start) = &start {
+            let (parts, start, rule) = (parts.clone(), start.clone(), rule.clone());
+            entries.push(Entry::Line);
+            entries.push(Entry::new("Another rule…", None, move |window, cx| {
+                super::rule::open(&parts, id, &start, &rule, window, cx);
+            }));
+        }
+        parts.overlays.update(cx, |overlays, cx| {
+            overlays.menu(event.position(), entries, window, cx);
+        });
+    });
+    button.into_any_element()
 }
 
 /// How long the rule applies
@@ -171,7 +210,7 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
             }
         };
         // Both ask for one more thing
-        let ask = |label: &'static str, end_of: EndOf| {
+        let ask = |label: &'static str, is_day: bool, end_of: EndOf| {
             let (parts, rule, start) = (parts.clone(), rule.clone(), start.clone());
             move |window: &mut Window, cx: &mut App| {
                 let (store, rule, start) = (parts.store.clone(), rule.clone(), start.clone());
@@ -182,7 +221,8 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
                         store.edit(cx, |tx| tx.set_string(id, "repeat", &rule))
                     })
                 };
-                let inputs = vec![Input::new(label, "")];
+                let input = Input::new(label, "");
+                let inputs = vec![Input { is_day, ..input }];
                 parts.overlays.update(cx, |overlays, cx| {
                     overlays.dialog(
                         "End of the repetition",
@@ -198,8 +238,8 @@ fn end(inspector: &Inspector, view: &View, id: NodeId, rule: &str, cx: &App) -> 
         };
         let entries = vec![
             Entry::new("There is no end", None, never),
-            Entry::new("On a day…", None, ask("Last day", end_on)),
-            Entry::new("After some times…", None, ask("Times", end_after)),
+            Entry::new("On a day…", None, ask("Last day", true, end_on)),
+            Entry::new("After some times…", None, ask("Times", false, end_after)),
         ];
         parts.overlays.update(cx, |overlays, cx| {
             overlays.menu(event.position(), entries, window, cx);
@@ -223,6 +263,17 @@ fn end_after(text: &str, _: &str, _: Option<&Time>) -> Result<String, String> {
     let count = text.parse::<u32>().ok().filter(|count| *count > 0);
     let count = count.ok_or("Write how often it takes place, such as 5")?;
     Ok(format!("COUNT={count}"))
+}
+
+/// Make another event of one time and all that follow, and show it
+fn split(store: &mut Store, id: NodeId, of: &Time, cx: &mut Context<Store>) {
+    let split = match Split::new(store.shown().nodes(), id, of) {
+        Ok(split) => split,
+        Err(reason) => return store.tell(reason, cx),
+    };
+    if let Some(new) = store.try_edit(cx, |tx| split.apply(tx)) {
+        store.select(new, cx);
+    }
 }
 
 /// The next times, where each can be changed, and those that are different
@@ -250,10 +301,14 @@ fn times(
         (_, false) => "The next times",
     };
     let mut rows = vec![heading(title, [], cx).into_any_element()];
+    let start = time(nodes, id, "start");
     for (i, occurrence) in next.into_iter().enumerate() {
+        // Before the first one is nothing that could stay as it is
+        let can_split = event.repeat() == Repeat::Yes && Some(&occurrence.of) != start;
         let text = events::show_occurrence(&occurrence, &zone);
         let is_changed = !occurrence.changes.is_empty();
         let buttons = is_editable.then(|| {
+            let of = occurrence.of.clone();
             let (of_change, of_cancel) = (occurrence.clone(), occurrence);
             let (to_change, to_cancel) = (store.clone(), store.clone());
             let change = icon_button(("change", i), Icon::Pencil, "Change only this time", cx)
@@ -276,7 +331,16 @@ fn times(
                         });
                     });
                 });
-            div().flex().child(change).child(cancel)
+            let says = "Change this and all that follow. They become an event of their own.";
+            let follow = can_split.then(|| {
+                let store = store.clone();
+                icon_button(("follow", i), Icon::Following, says, cx)
+                    .mark(|| format!("change from time {i}"))
+                    .on_click(move |_, _, cx| {
+                        store.update(cx, |store, cx| split(store, id, &of, cx));
+                    })
+            });
+            div().flex().child(change).children(follow).child(cancel)
         });
         rows.push(
             div()

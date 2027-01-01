@@ -10,11 +10,12 @@ use crate::node_store::NodeStore;
 use crate::operation::Operation;
 use crate::place::{Place, place_of, set_index};
 use crate::reverse::{
-    ArrayStep, Before, Position, Step, changed_node, comments_on, has_same_content, is_same_value,
-    is_still_set, reverse,
+    ArrayStep, Before, Position, Step, changed_node, comments_on, has_same_content,
+    has_text_between, is_same_value, is_still_set, reverse,
 };
 use crate::source::Source;
 use crate::text::{Formats, Inherit, Selection, Text, TextId};
+use crate::unit::{Decimal, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use uuid::Uuid;
@@ -131,6 +132,8 @@ impl<'a> Transaction<'a> {
     /// Make the steps of undoing or redoing a transaction
     pub(crate) fn apply_steps(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<()> {
         let mut left_out: Vec<ArrayStep> = vec![];
+        // Attributes that others have changed. What the edit had set there before could be the same as their value.
+        let mut changed = BTreeSet::new();
         // Nodes whose text stays there
         let mut kept = BTreeSet::new();
         let steps: Vec<_> = steps.into_iter().collect();
@@ -149,6 +152,8 @@ impl<'a> Transaction<'a> {
                 _ => {}
             }
         }
+        // Something else of its text can still be moved back, if several steps do that
+        missing.retain(|id| !sources.contains_key(id));
         for mut step in steps {
             if let Step::Add {
                 operations,
@@ -185,6 +190,21 @@ impl<'a> Transaction<'a> {
                 Step::Keep { from, .. } => Some(*from),
                 _ => None,
             };
+            let attribute = match &step {
+                Step::SetAttribute {
+                    node, attribute, ..
+                }
+                | Step::SetUnit {
+                    node, attribute, ..
+                } => Some((
+                    self.nodes.resolve(*node),
+                    self.nodes.resolve_id(IdKind::Attribute, *attribute),
+                )),
+                _ => None,
+            };
+            if attribute.is_some_and(|attribute| changed.contains(&attribute)) {
+                continue;
+            }
             let count = self.operations.len();
             let array = match &step {
                 Step::Array(step) => Some(step.clone()),
@@ -193,6 +213,7 @@ impl<'a> Transaction<'a> {
             self.apply_step(step)?;
             if self.operations.len() == count {
                 left_out.extend(array);
+                changed.extend(attribute);
                 kept.extend(source.map(|id| self.nodes.resolve(id)));
             }
         }
@@ -256,7 +277,7 @@ impl<'a> Transaction<'a> {
                     Some(unit) => self.apply(Operation::SetUnit {
                         node,
                         attribute,
-                        unit: unit.to_string(),
+                        unit,
                     }),
                     None => Ok(()),
                 }
@@ -283,7 +304,7 @@ impl<'a> Transaction<'a> {
                 self.apply(Operation::SetUnit {
                     node,
                     attribute,
-                    unit: to.as_deref().unwrap_or_default().to_string(),
+                    unit: to.unwrap_or_default(),
                 })
             }
             Step::Keep { .. } => Ok(()),
@@ -297,13 +318,20 @@ impl<'a> Transaction<'a> {
                 length,
                 to,
                 at,
-            } => self.apply(Operation::MoveText {
-                from,
-                start,
-                length,
-                to,
-                at,
-            }),
+                is_next,
+            } => {
+                // Others have put a paragraph there since, maybe with text that was behind this one. The order would change.
+                if is_next && has_text_between(self.nodes, from, to) == Some(true) {
+                    return Ok(());
+                }
+                self.apply(Operation::MoveText {
+                    from,
+                    start,
+                    length,
+                    to,
+                    at,
+                })
+            }
             Step::SpliceText {
                 text,
                 start,
@@ -610,7 +638,10 @@ impl<'a> Transaction<'a> {
             self.set_attribute(id, &attribute, value)?;
         }
         for (attribute, unit) in node.units {
-            self.set_unit(id, &attribute, &unit)?;
+            self.set_unit(id, &attribute, unit)?;
+        }
+        for (attribute, number, unit) in node.decimals {
+            self.set_decimal(id, &attribute, number, &unit)?;
         }
         node.tags.iter().try_for_each(|tag| self.set_tag(id, tag))
     }
@@ -638,6 +669,10 @@ impl<'a> Transaction<'a> {
         self.apply(Operation::SetType { node, type_id })
     }
 
+    /// Set the value of an attribute as it is stored. If it has a unit, that stays.
+    ///
+    /// **An integer doesn't get the digits behind the point that the attribute has:** if there are two, 20 is 0.20. Use
+    /// [`set_decimal`](Self::set_decimal) for attributes with exact numbers (SP24).
     pub fn set_attribute(
         &mut self,
         node: NodeId,
@@ -932,16 +967,42 @@ impl<'a> Transaction<'a> {
         node: NodeId,
         attribute: &str,
         value: impl Into<AttributeValue>,
-        unit: &str,
+        unit: impl Into<Unit>,
     ) -> Result<()> {
         self.set_attribute(node, attribute, value)?;
         self.set_unit(node, attribute, unit)
     }
 
+    /// Set an exact number, such as an amount of money, together with what it is measured in (SP24). The number is stored as
+    /// a whole one, and the unit says how many digits are behind the point. `unit` can be empty.
+    ///
+    /// ```
+    /// use binc::document::Document;
+    /// use binc::node_id::ROOT;
+    /// use binc::unit::Decimal;
+    ///
+    /// let mut doc = Document::default();
+    /// doc.transact(|tx| tx.set_decimal(ROOT, "price", "19.99".parse().unwrap(), "EUR"))?;
+    /// let root = doc.nodes.node(ROOT).unwrap();
+    /// assert_eq!(root.get::<Decimal>("price").unwrap().to_string(), "19.99");
+    /// assert_eq!(root.get::<f64>("price"), Some(19.99));
+    /// # Ok::<(), binc::error::Error>(())
+    /// ```
+    pub fn set_decimal(
+        &mut self,
+        node: NodeId,
+        attribute: &str,
+        number: Decimal,
+        unit: &str,
+    ) -> Result<()> {
+        let value = number.to_value().ok_or(InvalidOperation::TooLarge)?;
+        self.set_attribute_with_unit(node, attribute, value, Unit::new(unit, number.digits()))
+    }
+
     /// Say what a number or an array is measured in (SP21): a code of [UCUM](https://ucum.org/ucum) such as `kg`, `Cel` or
     /// `m/s`, or of ISO 4217 for money, such as `EUR`. An empty one is none. The attribute must have been set before, and the
     /// unit stays when it is set again. The number isn't converted.
-    pub fn set_unit(&mut self, node: NodeId, attribute: &str, unit: &str) -> Result<()> {
+    pub fn set_unit(&mut self, node: NodeId, attribute: &str, unit: impl Into<Unit>) -> Result<()> {
         let (attribute, exists) = self.find_or_next(IdKind::Attribute, attribute);
         let node = self.nodes.resolve(node);
         let content = self.nodes.get(node);
@@ -952,7 +1013,7 @@ impl<'a> Transaction<'a> {
         self.apply(Operation::SetUnit {
             node,
             attribute,
-            unit: unit.to_string(),
+            unit: unit.into(),
         })
     }
 

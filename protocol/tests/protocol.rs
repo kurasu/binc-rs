@@ -1,5 +1,7 @@
 //! The protocol step by step, without a simulated network
 
+mod common;
+
 use binc::array::{Array, ElementType};
 use binc::attributes::AttributeValue;
 use binc::document::Document;
@@ -9,33 +11,25 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
 use binc::replica::{Replica, Unconfirmed};
+use binc::summary::LastChange;
 use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
-use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
+use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, FolderId, Status};
 use binc_protocol::message::{
-    ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
+    Change, ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
     Presence, RemoteError, ServerMessage,
 };
-use binc_protocol::moves::{Moves, after_move, is_below};
+use binc_protocol::moves::Moves;
+use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
-use std::collections::BTreeMap;
+use common::Memory;
 use std::io;
 use uuid::Uuid;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
-#[derive(Default)]
-struct Memory(BTreeMap<String, Vec<u8>>, Moves);
-
-impl Memory {
-    fn below(&self, path: &str) -> Vec<String> {
-        let paths = self.0.keys().filter(|p| is_below(p, path));
-        paths.cloned().collect()
-    }
-}
-
 /// Keeps the last request for a list
-struct Recorder<'a>(&'a mut Option<ListRequest>);
+struct Recorder<'a>(&'a mut Option<ListRequest>, People, Moves);
 
 impl Storage for Recorder<'_> {
     fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
@@ -60,7 +54,7 @@ impl Storage for Recorder<'_> {
     fn truncate(&mut self, _: &str, _: u64) -> io::Result<()> {
         unreachable!()
     }
-    fn find(&mut self, _: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, _: &str, _: Details) -> io::Result<Option<Entry>> {
         unreachable!()
     }
     fn rename(&mut self, _: &str, _: &str) -> io::Result<()> {
@@ -70,100 +64,27 @@ impl Storage for Recorder<'_> {
         unreachable!()
     }
     fn moves(&self) -> &Moves {
-        unreachable!()
-    }
-    fn trash(&mut self) -> io::Result<Vec<String>> {
-        unreachable!()
-    }
-}
-
-impl Storage for Memory {
-    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        if list.path == "later" {
-            return None;
-        }
-        let entry = |(name, data): (&String, &Vec<u8>)| Entry {
-            name: name.clone(),
-            is_directory: false,
-            file: Some(FileInfo {
-                size: data.len() as u64,
-                time: 5,
-            }),
-            kind: Some(Kind::Other),
-        };
-        Some(Ok(self.0.iter().map(entry).collect()))
+        &self.2
     }
 
-    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        if self.0.contains_key(path) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        self.0.insert(path.to_string(), data.to_vec());
-        Ok(())
-    }
-
-    fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        let file = self.0.get(path);
-        file.cloned().ok_or(io::ErrorKind::NotFound.into())
-    }
-
-    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.0.get_mut(path).unwrap().extend(data);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        *self.0.get_mut(path).unwrap() = data.to_vec();
-        Ok(())
-    }
-
-    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
-        self.0.get_mut(path).unwrap().truncate(length as usize);
-        Ok(())
-    }
-
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
-        Ok(match self.0.get(path) {
-            Some(data) => match Document::read(&mut data.as_slice()) {
-                Ok(document) => Some(Kind::Document {
-                    id: document.id(),
-                    document_type: None,
-                }),
-                Err(_) => Some(Kind::Other),
-            },
-            None => (!self.below(path).is_empty()).then_some(Kind::Unknown),
-        })
-    }
-
-    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
-        if !self.below(new).is_empty() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        for old in self.below(path) {
-            let data = self.0.remove(&old).unwrap();
-            self.0.insert(after_move(&old, path, new).unwrap(), data);
-        }
-        self.1.add(path, new);
-        Ok(())
-    }
-
-    fn remove(&mut self, path: &str) -> io::Result<()> {
-        self.0.retain(|p, _| !is_below(p, path));
-        Ok(())
-    }
-
-    fn moves(&self) -> &Moves {
+    fn people(&self) -> &People {
         &self.1
     }
 
+    fn add_name(&mut self, _: &str, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
     fn trash(&mut self) -> io::Result<Vec<String>> {
-        let names = self.0.keys().filter_map(|p| p.strip_prefix(".trash/"));
-        let names = names.filter_map(|p| p.split('/').next());
-        Ok(names.map(str::to_string).collect())
+        unreachable!()
+    }
+    fn rights(&mut self) -> Vec<String> {
+        vec![]
+    }
+    fn had_rights(&self) -> bool {
+        false
+    }
+    fn note_rights(&mut self) -> io::Result<()> {
+        unreachable!()
     }
 }
 
@@ -226,7 +147,11 @@ impl Setup {
                             "b" => "ä".repeat(200),
                             _ => format!("Name of {token}"),
                         };
-                        let person = Person { id: token, name };
+                        let person = Person {
+                            id: token,
+                            name,
+                            groups: vec![],
+                        };
                         let actions = self.server.checked(connection, Ok(person));
                         self.to_clients.extend(actions);
                         continue;
@@ -412,10 +337,12 @@ fn lists_with_details() {
         path: String::new(),
         details,
     };
-    assert_eq!(hex(&list(Details::ALL).encode(5)), "02050003");
+    let both = Details::FILE.or(Details::KIND);
+    assert_eq!(hex(&list(both).encode(5)), "02050003");
     // As before there were any
     assert_eq!(hex(&list(Details::NONE).encode(5)), "020500");
     let entry = |name: &str, size, kind| Entry {
+        last_change: None,
         name: name.to_string(),
         is_directory: size == 0,
         file: Some(FileInfo {
@@ -440,15 +367,15 @@ fn lists_with_details() {
         entries: entries.clone(),
         details,
     };
-    let bytes = listing(&entries, Details::ALL).encode(5);
+    let bytes = listing(&entries, both).encode(5);
     assert_eq!(hex(&bytes), format!("{names}03{files}{kinds}"));
     let bytes = listing(&entries, Details::FILE).encode(5);
     assert_eq!(hex(&bytes), format!("{names}01{files}"));
 
     // A client that doesn't know them stops after the names. One from now ignores later ones.
-    let mut later = message_bytes(&format!("{names}07{files}{kinds}"));
+    let mut later = message_bytes(&format!("{names}0b{files}{kinds}"));
     later.extend([9; 20]);
-    let expected = (5, Some(listing(&entries, Details::ALL)));
+    let expected = (5, Some(listing(&entries, both)));
     assert_eq!(ServerMessage::decode(&later).unwrap(), expected);
     for entry in &mut entries {
         (entry.file, entry.kind) = (None, None);
@@ -484,7 +411,7 @@ fn a_list_can_come_later() {
     assert_eq!(server.receive(connection, &list("../a").encode(4)).len(), 1);
     // The storage returns what it got
     let mut request = None;
-    let storage = Recorder(&mut request);
+    let storage = Recorder(&mut request, People::default(), Moves::default());
     let mut other = Server::new(storage, "test", "secret", 1000);
     let id = other.connect();
     other.receive(id, &connect(2, "secret").encode(1));
@@ -664,6 +591,7 @@ fn gives_up_on_a_document_it_cannot_read() {
                     server: String::new(),
                     max_size: 1000,
                     operations: vec![],
+                    names: vec![],
                 },
                 ClientMessage::Open { .. } => {
                     opened += 1;
@@ -954,6 +882,7 @@ fn server_that_does_not_know_an_operation() {
             server: String::new(),
             max_size: 1000,
             operations: v1,
+            names: vec![],
         },
         ServerMessage::Opened {
             channel: 1,
@@ -1134,6 +1063,12 @@ fn messages_can_be_read_again() {
             path: text(),
             id: None,
         },
+        ClientMessage::Follow {
+            path: text(),
+            below: true,
+            details: Details::ALL,
+        },
+        ClientMessage::Unfollow { follow: 300 },
     ];
     for message in client {
         let mut bytes = message.encode(1000);
@@ -1145,6 +1080,14 @@ fn messages_can_be_read_again() {
     }
 
     let entry = |kind| Entry {
+        last_change: Some(match kind {
+            Kind::Document { .. } => LastChange {
+                revision: 1 << 40,
+                author: text(),
+                time: 1 << 41,
+            },
+            _ => LastChange::default(),
+        }),
         name: text(),
         is_directory: kind == Kind::Unknown,
         file: Some(FileInfo {
@@ -1160,6 +1103,26 @@ fn messages_can_be_read_again() {
             server: text(),
             max_size: 1 << 20,
             operations: vec![1, 300],
+            names: vec![text(), "x".to_string()],
+        },
+        ServerMessage::Changed {
+            follow: 300,
+            changes: vec![
+                Change::Gone {
+                    path: text(),
+                    is_directory: true,
+                },
+                Change::Is(entry(Kind::Unknown)),
+                Change::Gone {
+                    path: String::new(),
+                    is_directory: false,
+                },
+                Change::Is(entry(Kind::Document {
+                    id,
+                    document_type: None,
+                })),
+            ],
+            details: Details::ALL,
         },
         ServerMessage::Listing {
             entries: vec![
@@ -1234,6 +1197,16 @@ fn messages_can_be_read_again() {
         let expected = (0, Some(message));
         assert_eq!(ServerMessage::decode(&bytes).unwrap(), expected);
     }
+    // From a server without names
+    let message = ServerMessage::Connected {
+        version: PROTOCOL_VERSION,
+        server: text(),
+        max_size: 1,
+        operations: vec![1],
+        names: vec![],
+    };
+    let bytes = message.encode(0);
+    assert_eq!(ServerMessage::decode(&bytes).unwrap(), (0, Some(message)));
     assert_eq!(ServerMessage::decode(&[100, 5]).unwrap(), (5, None));
 }
 
@@ -1390,6 +1363,7 @@ fn server_from_before_presence() {
             server: String::new(),
             max_size: 1000,
             operations: vec![],
+            names: vec![],
         },
         ServerMessage::Opened {
             channel: 1,
@@ -1515,6 +1489,7 @@ fn logins() {
     let person = |id: &str| Person {
         id: id.to_string(),
         name: format!("Name of {id}"),
+        groups: vec![],
     };
     let new = |token| Server::new(Memory::default(), "test", token, 10_000).with_login(login());
     let mut server = new("");
@@ -1625,8 +1600,8 @@ fn the_server_knows_the_names() {
         }
         _ => None,
     });
-    // One name is longer than a presence can have
-    let long = "ä".repeat(200);
+    // One name is too long
+    let long = "ä".repeat(120);
     let expected = [("claimed", "text"), ("Name of a", "text"), (&long, "text")];
     assert_eq!(authors.collect::<Vec<_>>(), expected);
     let comments = stored.nodes.comments();
@@ -1636,7 +1611,92 @@ fn the_server_knows_the_names() {
     assert_eq!(comments, expected);
     let people = setup.clients[0].0.people(documents[0]).unwrap();
     let names: Vec<_> = people.values().map(|p| p.name.clone()).collect();
-    assert_eq!(names, ["Name of a".to_string(), "ä".repeat(128)]);
+    assert_eq!(names, ["Name of a", &long]);
+    assert_eq!(setup.clients[0].0.names(), [] as [String; 0]);
+    assert_eq!(setup.clients[2].0.names(), [long]);
+}
+
+/// A name belongs to the first person who came with it (SP27)
+#[test]
+fn nobody_takes_the_name_of_somebody_else() {
+    let names = |storage: Memory, id: &str, name: &str| {
+        let mut server = Server::new(storage, "test", "", 10_000).with_login(login());
+        let connection = server.connect();
+        server.receive(connection, &connect(1, "token").encode(1));
+        let person = Person {
+            id: id.to_string(),
+            name: name.to_string(),
+            groups: vec![],
+        };
+        let actions = server.checked(connection, Ok(person));
+        let [Action::Send(_, message)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        let Some(ServerMessage::Connected { names, .. }) =
+            ServerMessage::decode(message).unwrap().1
+        else {
+            panic!("{message:?}");
+        };
+        (server.into_storage(), names)
+    };
+    let storage = Memory::default();
+    let (storage, ann) = names(storage, "1", "Ann");
+    let (storage, other) = names(storage, "2", "ann ");
+    let (storage, new) = names(storage, "1", "Ann Berg");
+    let (storage, third) = names(storage, "3", "Ann");
+    assert_eq!(
+        [ann, other, new, third],
+        [
+            vec!["Ann"],
+            vec!["ann (2)"],
+            vec!["Ann Berg", "Ann"],
+            vec!["Ann (3)"]
+        ]
+    );
+
+    // Somebody with the shared token says that they are Ann, and then that they are Ben
+    let mut server = Server::new(storage, "test", "secret", 10_000).with_login(login());
+    let mut client = Client::new("test", "secret", Uuid::from_u128(1));
+    client.connected();
+    let connection = server.connect();
+    let mut setup = Setup {
+        server,
+        clients: vec![(client, connection)],
+        to_clients: vec![],
+    };
+    setup.deliver_all();
+    let mut document = Document::default();
+    assert!(
+        setup.clients[0]
+            .0
+            .create("doc.binc", &mut document)
+            .unwrap()
+    );
+    setup.deliver_all();
+    let document = setup.clients[0].0.open("doc.binc");
+    setup.deliver_all();
+    for author in ["Ann", "Ben"] {
+        let info = TransactionInfo {
+            author: author.to_string(),
+            message: "text".to_string(),
+            ..TransactionInfo::default()
+        };
+        let client = &mut setup.clients[0].0;
+        let edit = |tx: &mut Transaction| {
+            tx.add_node("", ROOT)?;
+            tx.add_comment(ROOT, None, 1, author, "text")
+        };
+        client.transact(document, info, edit).unwrap();
+        setup.deliver_all();
+    }
+    let stored = setup.stored();
+    let authors = stored.journal.operations().iter().filter_map(|o| match o {
+        Operation::Transaction { info, .. } if !info.message.is_empty() => Some(&info.author),
+        _ => None,
+    });
+    assert_eq!(authors.collect::<Vec<_>>(), ["", "Ben"]);
+    let authors = stored.nodes.comments().map(|c| &c.author);
+    assert_eq!(authors.collect::<Vec<_>>(), ["", "Ben"]);
 }
 
 /// An edit of an array whose elements have moved in the meantime is rejected, instead of changing others (SP10)
@@ -2174,4 +2234,129 @@ fn the_trash_is_emptied_by_age() {
         assert_eq!(status == Some(Status::Live), is_there);
         assert_eq!(setup.server.storage().0.is_empty(), !is_there);
     }
+}
+
+/// What a client knows about a folder: the paths, and the revision of each document
+fn known(setup: &Setup, i: usize, folder: FolderId) -> Vec<(String, u64)> {
+    let entries = setup.clients[i].0.folder(folder).unwrap().iter();
+    let entries = entries.map(|(path, entry)| {
+        let change = entry.last_change.as_ref();
+        (path.clone(), change.map_or(0, |c| c.revision))
+    });
+    entries.collect()
+}
+
+/// What the server does from time to time
+fn tell(setup: &mut Setup, time: u64) {
+    setup.server.set_time(time);
+    let actions = setup.server.tell();
+    setup.to_clients.extend(actions);
+    setup.deliver_all();
+}
+
+#[test]
+fn following_a_folder() {
+    let (mut setup, documents) = Setup::new(2);
+    let create = |setup: &mut Setup, path: &str| {
+        let client = &mut setup.clients[0].0;
+        assert!(client.create(path, &mut Document::default()).unwrap());
+        setup.deliver_all();
+    };
+    create(&mut setup, "team/a.binc");
+    let details = Details::LAST_CHANGE;
+    let client = &mut setup.clients[1].0;
+    let all = client.follow("", true, details);
+    let team = client.follow("team", false, details);
+    let new = client.follow("new/inner", true, details);
+    assert!(client.folder(all).is_none());
+    setup.deliver_all();
+    let known = |setup: &Setup, folder| known(setup, 1, folder);
+    let is = |path: &str, revision| (path.to_string(), revision);
+    let a = is("team/a.binc", 3);
+    assert_eq!(known(&setup, all), [is("doc.binc", 3), is("team", 0), a]);
+    assert_eq!(known(&setup, team), [is("a.binc", 3)]);
+    assert_eq!(known(&setup, new), []);
+    let folders = |setup: &mut Setup| {
+        let events = setup.events(1).into_iter();
+        let folders = events.filter_map(|e| match e {
+            Event::Folder(id) => Some(id),
+            _ => None,
+        });
+        folders.collect::<Vec<_>>()
+    };
+    assert_eq!(folders(&mut setup), [all, team, new]);
+
+    // The first change is told at once, and those after it together
+    setup.edit(0, documents[0], |tx| tx.set_name(ROOT, "1"));
+    setup.deliver_all();
+    tell(&mut setup, 10_000);
+    assert_eq!(known(&setup, all)[0], is("doc.binc", 5));
+    assert_eq!(folders(&mut setup), [all]);
+    for i in 0..3 {
+        setup.edit(0, documents[0], |tx| tx.add_node(&format!("{i}"), ROOT));
+        setup.deliver_all();
+        tell(&mut setup, 10_100);
+    }
+    assert_eq!(folders(&mut setup), []);
+    assert_eq!(setup.server.next_time(), Some(11_000));
+    tell(&mut setup, 11_000);
+    assert_eq!(folders(&mut setup), [all]);
+    let revision = setup.stored().num_operations() as u64;
+    assert_eq!(known(&setup, all)[0], is("doc.binc", revision));
+    assert_eq!(setup.server.next_time(), None);
+
+    // A folder is moved, with an open document in it, to where somebody waits for one
+    let client = &mut setup.clients[0].0;
+    client.move_to("team", None, "new/inner");
+    setup.deliver_all();
+    tell(&mut setup, 13_000);
+    let inner = [is("new", 0), is("new/inner", 0), is("new/inner/a.binc", 3)];
+    assert_eq!(known(&setup, all)[1..], inner);
+    assert_eq!(known(&setup, team), []);
+    assert_eq!(known(&setup, new), [is("a.binc", 3)]);
+
+    // What is in the trash is only for those who follow that
+    let trash = setup.clients[1].0.follow(".trash", true, Details::NONE);
+    setup.clients[0].0.delete("new/inner/a.binc", None);
+    setup.deliver_all();
+    tell(&mut setup, 15_000);
+    assert_eq!(known(&setup, new), []);
+    let paths: Vec<_> = known(&setup, trash).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths.len(), 4, "{paths:?}");
+    assert!(paths[3].ends_with("Z/new/inner/a.binc"));
+    setup.clients[0].0.delete(".trash", None);
+    setup.deliver_all();
+    tell(&mut setup, 17_000);
+    assert_eq!(known(&setup, trash), []);
+
+    // Nothing comes after the end, and what was known stays over a lost connection
+    let client = &mut setup.clients[1].0;
+    client.unfollow(all);
+    client.unfollow(trash);
+    assert!(client.folder(all).is_none());
+    setup.deliver_all();
+    setup.events(1);
+    create(&mut setup, "team/b.binc");
+    tell(&mut setup, 19_000);
+    assert_eq!(folders(&mut setup), [team]);
+    let (client, connection) = &mut setup.clients[1];
+    setup.server.disconnect(*connection);
+    client.disconnected();
+    create(&mut setup, "team/c.binc");
+    tell(&mut setup, 21_000);
+    assert_eq!(known(&setup, team), [is("b.binc", 3)]);
+    let connection = setup.server.connect();
+    setup.clients[1].1 = connection;
+    setup.clients[1].0.connected();
+    setup.deliver_all();
+    assert_eq!(known(&setup, team), [is("b.binc", 3), is("c.binc", 3)]);
+    // Only for the one that is different now
+    assert_eq!(folders(&mut setup), [team]);
+
+    // An invalid path, and too many of them
+    let client = &mut setup.clients[1].0;
+    client.follow("a//b", true, details);
+    setup.deliver_all();
+    let failed = |e: &Event| matches!(e, Event::FolderFailed { error, .. } if error.code == ErrorCode::InvalidPath);
+    assert!(setup.events(1).iter().any(failed));
 }

@@ -40,12 +40,17 @@ impl Server {
     }
 
     fn update_to(&self, client: &mut Replica, revision: usize) {
+        self.send_to(client, revision);
+        client.update_view();
+    }
+
+    /// Without updating the view, as when more is about to arrive
+    fn send_to(&self, client: &mut Replica, revision: usize) {
         let journal = &self.0.journal;
         let mut bytes = vec![];
         let range = client.revision()..revision;
         journal.write_operations(range, &mut bytes).unwrap();
         client.receive(&bytes).unwrap();
-        client.update_view();
     }
 
     /// Accept what a client has not sent yet. It hears of that with the next `update`.
@@ -512,6 +517,34 @@ fn undo_of_a_split_and_a_join() {
 }
 
 /// Nothing disappears because somebody removes a paragraph that has got the text of another one in the meantime
+/// Somebody splits the last paragraph and joins the others into the first one, in one step. Then somebody else joins the new one
+/// as well. Undo finds no text there, but the last paragraph still gets its own back, or the order would change.
+#[test]
+fn undo_of_several_joins_and_a_split() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["", "ab", "cd"]);
+    let nodes = [0, 1, 2].map(|i| paragraph(&a, i));
+    a.transact(|tx| {
+        let new = tx.insert_node("paragraph", ROOT, 3)?;
+        tx.move_text(nodes[2], "text", 2, 0, new, 0)?;
+        tx.move_text(nodes[1], "text", 0, 2, nodes[0], 0)?;
+        tx.remove_node(nodes[1])?;
+        tx.move_text(nodes[2], "text", 0, 2, nodes[0], 2)?;
+        tx.remove_node(nodes[2])
+    })
+    .unwrap();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", ""]);
+    type_in(&mut b, 1, 0, "e");
+    join(&mut b, 1);
+    while b.drafts().len() > 0 {
+        server.accept(&b).unwrap();
+        server.update(&mut b);
+    }
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["abcde"]);
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["", "ab", "cde"]);
+}
+
 #[test]
 fn removing_a_paragraph() {
     let (mut server, mut a, mut b) = with_paragraphs(&["ab", "", "cd"]);
@@ -872,4 +905,281 @@ fn editing_an_array_in_an_older_copy() {
         let last = a.drafts().last().unwrap();
         assert_eq!(last.known.is_some(), is_replaced);
     }
+}
+
+/// Others have moved the rows that an edit changes, which isn't in the view yet. So that edit can't be undone, but the one before
+/// it can, and its letter isn't where it was.
+#[test]
+fn undo_before_an_edit_that_was_given_up() {
+    let rows = |n: usize| Array::new(&[n], &vec![7u32; n]).unwrap();
+    let mut server = Server::new("b");
+    server.change(|tx| tx.set_attribute(ROOT, "rows", rows(4)));
+    let mut a = server.client(1);
+    a.transact(splice(0, 0, "a")).unwrap();
+    server.accept(&a).unwrap();
+    server.update(&mut a);
+
+    let known = a.revision();
+    server.change(|tx| tx.splice_array(ROOT, "rows", 0, 0, 1, &rows(0)));
+    let mut bytes = vec![];
+    let journal = &server.0.journal;
+    journal
+        .write_operations(known..journal.len(), &mut bytes)
+        .unwrap();
+    a.receive(&bytes).unwrap();
+    a.transact(|tx| {
+        splice(0, 1, "")(tx)?;
+        tx.update_array(ROOT, "rows", &[0], &rows(1))
+    })
+    .unwrap();
+    assert_eq!(show(&a), "b");
+    a.undo();
+    assert_eq!(show(&a), "b");
+    a.update_view();
+    assert_eq!(show(&a), "ab");
+}
+
+/// A change that was sent is given up here, because somebody has removed the node that it names. When they undo that before the
+/// server has the change, it is accepted after all.
+#[test]
+fn a_change_that_is_accepted_after_it_was_given_up() {
+    let start = || {
+        let mut server = Server::new("bc");
+        server.change(|tx| tx.add_node("", ROOT).map(|_| ()));
+        let mut a = server.client(1);
+        let node = a.nodes().root().children[0];
+        a.transact(|tx| {
+            splice(1, 0, "x")(tx)?;
+            tx.set_name(node, "name")
+        })
+        .unwrap();
+        (server, a, node)
+    };
+    // Returns what is shown before the server accepts what was sent
+    let give_up_and_accept = |server: &mut Server, a: &mut Replica, sent: &Replica, node| {
+        server.0.mark_synced();
+        server.change(|tx| tx.remove_node(node));
+        server.update(a);
+        assert_eq!(a.drafts().next().unwrap().known, None);
+        let shown = show(a);
+        server.0.undo();
+        server.accept(sent).unwrap();
+        server.update(a);
+        shown
+    };
+    let copy = |a: &Replica| {
+        let session = Uuid::from_u128(2);
+        Replica::resume(session, a.confirmed().clone(), a.unconfirmed())
+    };
+
+    // The server knows that the second letter was typed after the first one, because they were sent together
+    let (mut server, mut a, node) = start();
+    a.set_selection(Some(cursor(&a, 2)));
+    a.transact(splice(2, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 3)));
+    a.mark_sent(2);
+    let sent = copy(&a);
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("byc", "bxyc"));
+    assert_eq!(a.selection(), Some(cursor(&a, 3)));
+    a.undo();
+    assert_eq!(show(&a), "bxc");
+
+    // Here it was typed in front of the first one
+    let (mut server, mut a, node) = start();
+    a.transact(splice(1, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 2)));
+    a.mark_sent(2);
+    let sent = copy(&a);
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("byc", "byxc"));
+    assert_eq!(a.selection(), Some(cursor(&a, 2)));
+    a.undo();
+    assert_eq!(show(&a), "bxc");
+
+    // The same if they are removed again
+    let (mut server, mut a, node) = start();
+    a.transact(splice(0, 2, "")).unwrap();
+    a.mark_sent(2);
+    let sent = copy(&a);
+    a.transact(splice(1, 0, "y")).unwrap();
+    a.set_selection(Some(cursor(&a, 2)));
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("cy", "cy"));
+    assert_eq!(a.selection(), Some(cursor(&a, 2)));
+    a.undo();
+    assert_eq!(show(&a), "c");
+
+    // What was not sent is made without it, so it doesn't remove its letter
+    let (mut server, mut a, node) = start();
+    a.mark_sent(1);
+    let sent = copy(&a);
+    a.transact(splice(0, 2, "")).unwrap();
+    let shown = give_up_and_accept(&mut server, &mut a, &sent, node);
+    assert_eq!((&*shown, &*show(&a)), ("c", "xc"));
+    server.accept(&a).unwrap();
+    server.update(&mut a);
+    assert_eq!((&*show(&a), a.drafts().len()), ("xc", 0));
+}
+
+/// Undo of a removed node sets its text again, and that isn't a change by somebody else. So what was typed there before can
+/// still be undone.
+#[test]
+fn undo_goes_on_after_a_node_came_back() {
+    let mut doc = Document::default();
+    let node = doc.transact(|tx| tx.add_node("note", ROOT)).unwrap();
+    doc.mark_synced();
+    doc.transact(|tx| {
+        tx.set_attribute(node, "text", Text::new())?;
+        tx.splice_text(node, "text", 0, 0, "abc", Inherit::None)
+    })
+    .unwrap();
+    doc.transact(|tx| tx.remove_node(node)).unwrap();
+    let has_text = |doc: &Document| {
+        let node = doc.nodes.get(node).expect("the node is there");
+        node.attributes.iter().next().is_some()
+    };
+    doc.undo();
+    assert!(has_text(&doc));
+    doc.undo();
+    assert!(!has_text(&doc));
+    assert!(!doc.can_undo());
+    doc.redo();
+    assert!(has_text(&doc));
+    doc.redo();
+    assert!(doc.nodes.get(node).is_none());
+}
+
+/// Two parts arrive before the view is updated: what somebody else has changed in a paragraph, and then that the server has the
+/// new paragraph to which its text was moved here. That had no real id yet when the first part arrived.
+fn receive_in_two_parts(server: &mut Server, client: &mut Replica, other: &Replica) {
+    server.accept(other).unwrap();
+    let revision = server.0.num_operations();
+    server.accept(client).unwrap();
+    server.send_to(client, revision);
+    server.send_to(client, server.0.num_operations());
+    client.update_view();
+    assert_eq!(client.drafts().len(), 0);
+    assert_eq!(paragraphs(client.nodes()), paragraphs(&server.0.nodes));
+}
+
+#[test]
+fn undo_of_typing_in_a_new_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["bd"]);
+    type_in(&mut a, 0, 1, "c");
+    exchange(&mut server, &mut a, &mut b);
+    split(&mut a, 0, 0);
+    let cursor = |a: &Replica, at: usize| {
+        let attribute = a.nodes().attribute_names.get_index("text").unwrap();
+        let text = TextId::attribute(paragraph(a, 1), attribute);
+        Some(Selection::cursor(TextPosition { text, at }))
+    };
+    a.set_selection(cursor(&a, 2));
+    type_in(&mut b, 0, 0, "a");
+    receive_in_two_parts(&mut server, &mut a, &b);
+    assert_eq!(paragraphs(a.nodes()), ["", "abcd"]);
+    assert_eq!(a.selection(), cursor(&a, 3));
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["abcd"]);
+    // Not the letter of the other one
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["abd"]);
+}
+
+#[test]
+fn undo_of_a_split_of_a_new_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["bcd"]);
+    split(&mut a, 0, 0);
+    split(&mut a, 1, 2);
+    type_in(&mut b, 0, 0, "a");
+    receive_in_two_parts(&mut server, &mut a, &b);
+    assert_eq!(paragraphs(a.nodes()), ["", "abc", "d"]);
+    // The letters keep their order
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["", "abcd"]);
+}
+
+/// Somebody has named a new paragraph, so it stays without text when the split is undone. Then the text that it had is split
+/// again at another place. What is left of it in the first paragraph can't go past the rest with redo.
+#[test]
+fn redo_of_a_split_after_another_one() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["abcd"]);
+    split(&mut a, 0, 2);
+    exchange(&mut server, &mut a, &mut b);
+    let second = paragraph(&b, 1);
+    b.transact(|tx| tx.set_name(second, "name")).unwrap();
+    exchange(&mut server, &mut b, &mut a);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd"]);
+    // Nothing is in between, so this is possible
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cd"]);
+    a.undo();
+    exchange(&mut server, &mut a, &mut b);
+
+    split(&mut b, 0, 3);
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abc", "d"]);
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abc", "d", ""]);
+    b.undo();
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", ""]);
+}
+
+/// Text that was moved past others comes back to where it was
+#[test]
+fn undo_of_moving_text_past_other_paragraphs() {
+    let (_, mut a, _) = with_paragraphs(&["ab", "cd", "ef"]);
+    let (first, last) = (paragraph(&a, 0), paragraph(&a, 2));
+    a.transact(|tx| tx.move_text(last, "text", 0, 2, first, 2))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(paragraphs(a.nodes()), ["abef", "cd", ""]);
+        a.undo();
+        assert_eq!(paragraphs(a.nodes()), ["ab", "cd", "ef"]);
+        a.redo();
+    }
+    a.transact(|tx| tx.move_text(first, "text", 0, 2, last, 0))
+        .unwrap();
+    a.undo();
+    a.redo();
+    assert_eq!(paragraphs(a.nodes()), ["ef", "cd", "ab"]);
+}
+
+/// Somebody has named a paragraph that came back with undo, so redo joins its text with the one before, but leaves it there,
+/// empty. Somebody types in it. When the text comes back again, it is in front of that, as it was in between.
+#[test]
+fn undo_of_a_join_after_typing_in_the_empty_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["ab", "cd"]);
+    join(&mut a, 1);
+    a.undo();
+    exchange(&mut server, &mut a, &mut b);
+    let second = paragraph(&b, 1);
+    b.transact(|tx| tx.set_name(second, "name")).unwrap();
+    exchange(&mut server, &mut b, &mut a);
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", ""]);
+
+    type_in(&mut b, 1, 0, "e");
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", "e"]);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cde"]);
+    // What was typed there is still at the right place for the steps before and after
+    a.redo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", "e"]);
+    b.undo();
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", ""]);
+}
+
+/// The same if somebody joins the next paragraph with the empty one
+#[test]
+fn undo_of_a_join_after_another_one_with_the_empty_paragraph() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["ab", "cd", "ef"]);
+    let (first, second) = (paragraph(&a, 0), paragraph(&a, 1));
+    a.transact(|tx| tx.move_text(second, "text", 0, 2, first, 2))
+        .unwrap();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", "", "ef"]);
+    join(&mut b, 2);
+    assert_eq!(exchange(&mut server, &mut b, &mut a), ["abcd", "ef"]);
+    a.undo();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["ab", "cdef"]);
 }

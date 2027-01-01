@@ -4,6 +4,7 @@ use crate::events::{Event, Subscribers};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file::ReadFile;
 use crate::file::{OpenFile, canonical, read};
+use crate::folder::{self, FollowedFolder};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::lists::Lists;
 use crate::remote::{self, Remote, ServerStatus};
@@ -23,10 +24,9 @@ use binc::text::Selection;
 use binc::transaction::Transaction;
 #[cfg(not(target_arch = "wasm32"))]
 use binc_protocol::directory;
-#[cfg(not(target_arch = "wasm32"))]
-use binc_protocol::message::Details;
-use binc_protocol::message::{Entry, Presence};
+use binc_protocol::message::{Details, Entry, Presence};
 use binc_protocol::moves::is_in_trash;
+use binc_protocol::rights::Right;
 use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,7 @@ pub(crate) struct Shared {
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
     remotes: Vec<Weak<Remote>>,
+    folders: Vec<Weak<folder::Shared>>,
     permissions: Permissions,
     permissions_folder: Option<PathBuf>,
     /// Files that are only read, because they are sources (SP17)
@@ -218,6 +219,11 @@ impl Repo {
                 remote.tokens_changed();
             }
         }
+        for folder in shared.folders.iter().filter_map(Weak::upgrade) {
+            if folder.server.as_ref() == Some(&server) {
+                folder.tokens_changed(&shared.access.fixed);
+            }
+        }
         Ok(())
     }
 
@@ -358,6 +364,55 @@ impl Repo {
         };
         let url = parse_url(url)?;
         self.lists(&url)?.get(&url.path, details)
+    }
+
+    /// Hear about everything that changes in a directory (SP26), or also in those below it, on this computer or on a server.
+    /// The paths of the entries begin after that of the directory, which doesn't have to exist yet. Doesn't wait:
+    /// `FollowedFolder::entries` has what is there as soon as it is known.
+    ///
+    /// The connection to the server is open until the result is dropped, so follow a directory and everything below it rather
+    /// than many of them. With `Details::LAST_CHANGE`, an application sees which documents somebody has changed, and who.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow(
+        &self,
+        path: impl AsRef<Path>,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        let path = path.as_ref();
+        if let Some(url) = path.to_str().filter(|p| p.contains("://")) {
+            return self.follow_on_server(url, below, details);
+        }
+        let known = lock(&self.shared).summaries.clone();
+        FollowedFolder::on_this_computer(path.to_path_buf(), move |path| match below {
+            true => directory::list_below(path, details, &known),
+            false => directory::list(path, details, true, &known),
+        })
+    }
+
+    /// Hear about everything that changes in a directory of a server (SP26), or also in those below it.
+    /// `FollowedFolder::entries` has what is there as soon as it is known.
+    #[cfg(target_arch = "wasm32")]
+    pub fn follow(
+        &self,
+        url: &str,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        self.follow_on_server(url, below, details)
+    }
+
+    fn follow_on_server(
+        &self,
+        url: &str,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        let folder = FollowedFolder::on_server(parse_url(url)?, below, details, self.access())?;
+        let mut shared = lock(&self.shared);
+        shared.folders.retain(|folder| folder.strong_count() > 0);
+        shared.folders.push(Arc::downgrade(&folder.shared));
+        Ok(folder)
     }
 
     /// The connection for the lists of a server
@@ -615,6 +670,7 @@ impl DocHandle {
                 Ok(result)
             }
             Inner::Remote(remote) => {
+                self.check_right()?;
                 let result = remote.edit(|client, id| client.transact(id, info, edit))??;
                 if !is_empty {
                     remote.subscribe(|s| s.send(&Event::Changed));
@@ -639,6 +695,7 @@ impl DocHandle {
                 state.changed();
             }
             Inner::Remote(remote) => {
+                self.check_right()?;
                 remote.edit(|client, id| client.add_snapshot(id, info))??;
                 remote.subscribe(|s| s.send(&Event::Changed));
             }
@@ -692,6 +749,9 @@ impl DocHandle {
     }
 
     pub fn can_undo(&self) -> bool {
+        if !self.can_edit() {
+            return false;
+        }
         match &self.inner {
             Inner::Local(state) => lock(state).document.can_undo(),
             Inner::Remote(remote) => remote.read(|s| s.replica().can_undo()),
@@ -699,6 +759,9 @@ impl DocHandle {
     }
 
     pub fn can_redo(&self) -> bool {
+        if !self.can_edit() {
+            return false;
+        }
         match &self.inner {
             Inner::Local(state) => lock(state).document.can_redo(),
             Inner::Remote(remote) => remote.read(|s| s.replica().can_redo()),
@@ -817,6 +880,35 @@ impl DocHandle {
                 status: state.status(),
                 pending: state.replica().drafts().len(),
             }),
+        }
+    }
+
+    /// What this person may do with the document on the server (SP27). `None` for files, and as long as the server has not told,
+    /// which older ones never do. `Event::Right` tells when it changes. With `Right::None`, this person may not even read it any
+    /// more. Then there is nothing new from the server, and `location` has the reason. When it is opened the next time, it isn't
+    /// there for them.
+    ///
+    /// **An application that promises that something is private has to check that this is there,** because a server that
+    /// doesn't know rights shows everything to everybody.
+    pub fn right(&self) -> Option<Right> {
+        match &self.inner {
+            Inner::Local(_) => None,
+            Inner::Remote(remote) => remote.read(|state| state.client.right(state.id)),
+        }
+    }
+
+    /// Whether this person may change the document. Otherwise `transact` fails, and an application shouldn't let anybody start
+    /// typing.
+    pub fn can_edit(&self) -> bool {
+        self.right().is_none_or(|right| right >= Right::Write)
+    }
+
+    fn check_right(&self) -> Result<(), Error> {
+        match self.can_edit() {
+            true => Ok(()),
+            false => Err(Error::NoRight(
+                "you may only read this document".to_string(),
+            )),
         }
     }
 
@@ -1065,6 +1157,17 @@ impl DocHandle {
         match &self.inner {
             Inner::Local(state) => lock(state).selection = selection,
             Inner::Remote(remote) => remote.set_selection(selection),
+        }
+    }
+
+    /// The names that belong to the user on the server, if somebody has logged in. Others see the first one, and it is the
+    /// author of what the user does now. The others are from before. It can be another one than at the provider, because a name
+    /// belongs to the first person who came with it. Empty for a document that is not on a server, and before the
+    /// first connection.
+    pub fn names(&self) -> Vec<String> {
+        match &self.inner {
+            Inner::Local(_) => vec![],
+            Inner::Remote(remote) => remote.read(|state| state.names()),
         }
     }
 

@@ -7,6 +7,7 @@ mod bookmark;
 mod event;
 mod people;
 mod person;
+mod rule;
 mod task;
 
 use crate::conventions::{

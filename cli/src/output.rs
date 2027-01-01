@@ -168,15 +168,16 @@ impl From<binc_repo::Error> for Failure {
                 let text = format!("{e}. Use this command first: binc login <address>");
                 return Failure::new(Kind::LoginNeeded, text);
             }
-            Error::Server(_) | Error::OnlyServer => Kind::Refused,
+            Error::Server(_) | Error::NoRight(_) | Error::OnlyServer => Kind::Refused,
             Error::InUse | Error::ChangedOnDisk => Kind::InUse,
             Error::Unclear => Kind::Unclear,
             Error::NeedsPath => Kind::Failed,
             Error::SourceElsewhere { .. } => Kind::NeedsYes,
             Error::OtherDocument => Kind::NotFound,
             Error::NoId => {
-                let text =
-                    format!("{e}. A new UUID in the attribute binc.id of its root is enough");
+                let text = format!(
+                    "{e}. A new id, with the type uuid, in the attribute binc.id of its root is enough"
+                );
                 return Failure::new(Kind::Refused, text);
             }
         };

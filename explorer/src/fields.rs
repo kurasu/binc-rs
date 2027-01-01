@@ -12,7 +12,7 @@ use binc::node_store::NodeStore;
 use binc::time::Time;
 use binc_conventions::edit::Moved;
 use binc_view::input::parse_like;
-use binc_view::units::set_value;
+use binc_view::units::{digits_by_name, plain_text, set_value};
 use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, prelude::*};
 use std::collections::HashMap;
 
@@ -60,7 +60,9 @@ impl Slot {
                 .get(id)
                 .and_then(|n| n.type_id)
                 .map(|id| nodes.type_name(Some(id))),
-            Slot::Value(name) => attribute(nodes, id, name).map(|v| v.to_string()),
+            Slot::Value(name) => {
+                attribute(nodes, id, name).map(|v| plain_text(v, digits_by_name(nodes, id, name)))
+            }
             Slot::Text(name) => nodes.string_attribute(id, name).map(str::to_string),
             Slot::Time(name, time_use) => match attribute(nodes, id, name) {
                 Some(AttributeValue::Time(time)) if time_use.accepts(time) => {
@@ -94,9 +96,11 @@ impl Slot {
             Slot::Name => store.edit_values(cx, |tx| tx.set_name(id, text)),
             Slot::Type => store.edit_values(cx, |tx| tx.set_type(id, text.trim())),
             Slot::Value(name) => {
-                let old = attribute(store.shown().nodes(), id, name);
-                let value = parse_like(text, old.ok_or("The value is not there any more")?)?;
-                store.edit_values(cx, |tx| set_value(tx, id, name, value))
+                let nodes = store.shown().nodes();
+                let digits = digits_by_name(nodes, id, name);
+                let old = attribute(nodes, id, name).ok_or("The value is not there any more")?;
+                let value = parse_like(text, old, digits)?;
+                store.edit_values(cx, |tx| set_value(tx, id, name, value, Some(digits)))
             }
             Slot::Text(name) => store.edit_values(cx, |tx| match text {
                 "" => tx.remove_attribute(id, name),

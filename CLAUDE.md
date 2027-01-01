@@ -72,6 +72,7 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
 - `summary.rs` — `Summary`: the type and id of a document, read without the rest of the file, for lists (SP15). `Summaries` remembers them.
 - `dump.rs` — the text dumps defined in `conformance/README.md`.
+- `save.rs` — `save!`, `impl_save!` and the trait `Save`: variables of a program in a file, as in `docs/saving-variables.md`. Values become operations before the file is locked, with ids that are replaced under the lock, so that other code can run meanwhile. Not for `wasm32`.
 - `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid. `rescue` also leaves out everything from the first damage on, for `binc repair`. Opening a file never does that.
 - `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
   and tags. Maps, not vectors, because ids come from the file.
@@ -82,6 +83,8 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `attributes.rs` — `AttributeValue` (String, Bool, Uuid, U8…I64 incl. 24-bit, F32, F64, Binary, Image, Array, Time) and a
   small linear `AttributeStore` keyed by attribute-name id. Units (SP21) of numbers and arrays are next to the values, and `Node::get_unit` and `NodeRef::unit` return them.
   **Set a number that has a unit with `set_attribute_with_unit`,** also if only one of them changes, or it could end up with the unit of somebody else. In the tools, `set_value` in `binc-view/units.rs` does that.
+  `unit.rs` — `Unit`, which also says how many digits of a whole number are behind the point (SP24), and `Decimal`, for exact numbers. `get::<Decimal>` and `get::<f64>` return 19.99 for 1999 with two digits, and **`get` for an integer returns `None` then.**
+  Whoever shows, compares or types an `AttributeValue` has to ask for the digits: in the tools, `describe_attribute`, `plain_text` and `digits_of` in `binc-view/units.rs`, never `to_string`.
   Undo in shared documents changes a number or a unit only while both are as the edit left them.
 - `time.rs` — `Time` (SP16): moments, times on the clock with a time zone, days and lengths, as one number each. It is always valid, and has the only text for them,
   which the tools show and read. There is no database of time zones here, so nothing turns a time on the clock into a moment.
@@ -108,7 +111,8 @@ Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
-clients that send it themselves, and is never stored. The server and all clients shift the cursors in it with every change, so nothing is sent about them for typing. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `frame.rs` and `transport.rs` carry messages, for the server and
+clients that send it themselves, and is never stored. The server and all clients shift the cursors in it with every change, so nothing is sent about them for typing. `follow.rs` has who follows which folder (SP26): whoever changes files in the engine tells it with `changed`, `directory_gone` and `directory_appeared`, and `Server::tell`, which is called before `sync`, sends the news. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `rights.rs` has what a `.rights.binc` says (SP27), and `server/access.rs` who may do what: **every message that has a path or a channel must ask it,** and nothing may tell that something exists which that person may not read. A new message has to be added
+to `expected` in `tests/rights.rs`, which tries every message with every right. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures,
@@ -117,6 +121,12 @@ and repeat a failure with `BINC_SEED`:
 
 ```bash
 BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --nocapture
+```
+
+After a change to what somebody may see or do, also run many series of the one for rights:
+
+```bash
+BINC_SEEDS=2000 cargo test --release -p binc-protocol --test rights
 ```
 
 ## Application API (`repo/src`)
@@ -129,7 +139,8 @@ appends when it can, otherwise replaces the file, and never overwrites a damaged
 `Repo::move_to`, `move_document`, `delete` and `trash` are for documents on servers (SP18). The address of an open document can change at any time: ask `location`, and never keep it. `Event::Moved` tells when, and it needs no lock of
 the document, since edits need it. `is_in_trash` and `is_gone` have to be shown by every application, with `restore` and `discard`.
 `sources.rs` opens sources (SP17) only for reading, files without a lock, which a thread reads again when they have changed. Those on other servers or outside of the folder need `allow_source` first, and a document from a server never leads to a local file.
-`remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
+`DocHandle::right` is what the server lets this person do, and applications ask `can_edit` before they let somebody type. `rights.rs` reads and changes the rights of a folder.
+`folder.rs` has `Repo::follow`, for what is in a folder while it is shown, here or on a server. `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
 server, which stays open. `list_with` returns the details, also for local folders. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
 twice after a crash.
@@ -166,7 +177,7 @@ Changes are written by `Storage::append` and only safe after `Storage::sync`. Th
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
 Lists are made by other threads, at most 8 at a time, because large folders take long. Beyond that, the engine makes them itself.
 `Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
-`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `--keep-trash 30d` empties that by age, which is also off by default.
+`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `.binc-server.people` has the names that belong to people (`people.rs` in the protocol): **a name that somebody has is never given to another.** `.binc-server.rights` says that there were rights once. `--keep-trash 30d` empties that by age, which is also off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:
@@ -300,7 +311,7 @@ cargo clippy --target wasm32-unknown-unknown -p binc-repo -p binc-login -p binc-
 ## Plans
 
 `docs/spec-proposals/` holds changes to the binc spec that the published spec doesn't have yet. Its README has
-the decisions, and `binc-v1.1.md` the overview: everything beyond v1 is the draft of binc v1.1, and the spec owner decides what goes in. Only texts (SP19) and units (SP21) are for later, in `binc-v1.2.md`, so that v1.1 doesn't have to wait: **nothing in v1.1 may depend on them.** In the code they are not separate. `docs/specification-v1.1.md` is the draft of the whole text of v1.1, for the format only. **After a decision about the format, change it as well.** It is the published text of v1 with as few changes as possible, so that a diff stays readable: add to it, and don't rewrite. Its examples are one file, which `conformance/tests/specification.rs` reads. What it still leaves open is in `docs/spec-proposals/specification-questions.md`. `docs/login.md` is the design for logging in, with settings for Authelia and nginx. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, all of it decided, of how applications store tasks, events and people so that others can use them, with a page for each in `docs/conventions/`. `docs/five-languages.md` is a post that compares the libraries, with quotes from the tour that each of them has. After a change to a tour, change it as well. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
+the decisions, and `binc-v1.1.md` the overview: everything beyond v1 is the draft of binc v1.1, and the spec owner decides what goes in. Only texts (SP19) are for later, in `binc-v1.2.md`, so that v1.1 doesn't have to wait: **nothing in v1.1 may depend on them.** In the code they are not separate. `docs/specification-v1.1.md` is the draft of the whole text of v1.1, for the format only. **After a decision about the format, change it as well.** It is the published text of v1 with as few changes as possible, so that a diff stays readable: add to it, and don't rewrite. Its examples are one file, which `conformance/tests/specification.rs` reads. What it still leaves open is in `docs/spec-proposals/specification-questions.md`. `docs/login.md` is the design for logging in, with settings for Authelia and nginx. `docs/cli.md` is the plan for the new command line, of which only the installation is left. `docs/conventions.md` is a draft, all of it decided, of how applications store tasks, events and people so that others can use them, with a page for each in `docs/conventions/`. `docs/five-languages.md` is a post that compares the libraries, with quotes from the tour that each of them has. After a change to a tour, change it as well. `docs/roadmap.md` is the plan for turning binc into a framework (format + protocols, unified
 `binc-repo` API, server, explorer). Changes to the binc spec, and to the protocol appendices that
 ship with it, go through the spec owner: implement them only as proposals on experimental op ids.
 
@@ -313,13 +324,13 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - The sibling checkouts `../binc` (spec), `../binc-java`, `../binc-leptos` (web client, uses `binc` and
   `binc-repo` by path), `../binc-todo`, `../binc-calendar` and `../binc-text` (applications with GPUI, which use the crates by path; the last one is an editor for texts of SP19) and `../pbinc`
   (Python) are separate repositories. The Python one is
-  for the format of v1.1 with the texts of SP19 and the units of SP21, but without the protocol and the conventions. After a change to the format, change it as well, and run it on the vectors:
-  `cd ../pbinc && python3 -m unittest`. The same goes for `../binc-cpp`, `../binc-java` and `../binc-swift`, which cover the same as the Python one. Each README has the command for its tests. The Swift one also has the live sync protocol and logins, in `BincSync`, with its own code for shifting edits: after a change to the protocol, `shift.rs`, `Replica` or `accept`, change it as well, and run its tests, which use the server from here. `../binc-explorer-swift` is an explorer on it, which has its own code for when events take place: after a change to that in `binc-conventions`, change it as well.
+  for the format of v1.1 with the texts of SP19, but without the protocol and the conventions. After a change to the format, change it as well, and run it on the vectors:
+  `cd ../pbinc && python3 -m unittest`. The same goes for `../binc-cpp`, `../binc-java` and `../binc-swift`, which cover the same as the Python one. Each README has the command for its tests. The Swift one also has the live sync protocol and logins, in `BincSync`, with its own code for shifting edits: after a change to the protocol, `shift.rs`, `Replica` or `accept`, change it as well, and run its tests, which use the server from here. `../binc-explorer-swift` is an explorer on it, which has its own code for when events take place: after a change to that in `binc-conventions`, change it as well. `../binc-chat` is a chat on the Swift one, which needs `binc-server`.
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
   gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.
 - Development happens on `next`; `main` is the PR target.
-- `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
-  dependencies on every run.
+- `Cargo.lock` and `explorer/Cargo.lock` are committed. After a change to dependencies, commit them as well, or a release can't be built.
+  Newer versions only come with `cargo update`.
 - Tags are a set.
 - Comments change no node, so older programs skip their operations. The server sets the author of new ones for people who have logged in.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.

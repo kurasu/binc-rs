@@ -8,9 +8,12 @@ Something that happens at a time, as in a calendar. The [rules for all conventio
 | `duration` | How long it takes, see below | `DURATION`, `DTEND` |
 | `status` | Missing: `confirmed`. `tentative`, `cancelled`. Anything else is shown as it is. | `STATUS` |
 | `location` | String | `LOCATION` |
+| `place` | Reference to the [place](place.md#in-an-event), which counts [only if it has the same name as the text](about.md#a-reference-next-to-a-text) | |
 | `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO` | `RRULE` |
 | Nodes of type [`binc.participant`](person.md#bincparticipant) directly in it | Those who take part | `ATTENDEE` |
 | Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links | `URL` |
+| Nodes of type [`binc.file`](file.md) directly in it | Small files | `ATTACH` |
+| Nodes of type [`binc.reminder`](reminder.md) directly in it | When to tell somebody | `VALARM` |
 | Nodes of type [`binc.event.change`](#binceventchange) directly in it | Single times that are different | `RECURRENCE-ID`, `EXDATE`, `RDATE` |
 
 - **An event without a `start`** isn't in any calendar, but stays in the document. A moment, such as `2027-01-11T17:00:00Z`, isn't a planned time. An import of one uses the time zone `Etc/UTC`.
@@ -41,7 +44,7 @@ Everything else is unknown, as if it was missing: hours for something that start
 - **A rule that a program can't read** is shown as text, with the times that are known without it: `start`, and the changes. The program doesn't replace it.
 - **Rules come from others,** and most have no end. A program only looks for the times that it shows, and gives up at some point, because a rule can also have no time at all, such as `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`.
 
-Programs in Rust can use the crate `binc-conventions` for all of this, which also finds the times in a week or a month without looking at all before that. Its module `edit` has the changes that are easy to get wrong: another start, with everything that has to move along, the end of a rule, and the node for a single time.
+Programs in Rust can use the crate `binc-conventions` for all of this, which also finds the times in a week or a month without looking at all before that. Its module `edit` has the changes that are easy to get wrong: another start, with everything that has to move along, the end of a rule, the node for a single time, and one time and all that follow as an event of their own.
 
 ## `binc.event.change`
 
@@ -51,7 +54,9 @@ One time that is different from the others, as a node in the event.
 |---|---|
 | `of` | When it would have been: a time of the same kind as `start` |
 | `start`, `duration`, `status`, `location`, `text`, the name | What is different this time. What is missing is as in the event. An empty `location` or `text` means that there is none. |
+| `place` | Belongs to the `location` here. With only one of the two, the other one of the event [doesn't count](place.md#in-an-event). |
 | Nodes of type `binc.participant` in it | See below |
+| Nodes of type [`binc.reminder`](reminder.md) in it | Only for this time |
 
 - **With `cancelled`,** it doesn't take place, and isn't shown with the others.
 - **If `of` isn't one of the times, it is one more.** So this is also how to add a single time, and nothing that somebody has written disappears when the rule is changed. It doesn't count for `COUNT`.
@@ -65,10 +70,14 @@ Two edits of a repeated event need care:
 
 - **Moving all of them.** The program that changes `start` or the rule moves every `of` along. If somebody else adds a change at the same moment, it is left at the old time. iCalendar has the same problem.
 - **Changing this one and all that follow.** End the rule with `UNTIL`, and add a new event with a new `uid`.
+  - Its `start` is the `of` of the first time that it gets. The rule stays the same, but a `COUNT` is less by the times before.
+  - The changes of its times are moved into it, also those that are one more time. Fields, tags, participants, bookmarks, and [reminders with a length](reminder.md#when-an-event-is-split) are copied. Everything else, such as tasks, files and comments, stays in the old one.
+  - If `UNTIL` can't say where the old one ends, because nobody knows the time zone, it ends with `COUNT`.
+  - If somebody else adds a change for a later time at the same moment, it is left in the old event, as one more time.
 
 ## Not now
 
-Reminders, a second time zone for the end of a flight, several rules for one event, and whether somebody counts as busy. They can be added later, without changing what is here.
+A second time zone for the end of a flight, several rules for one event, and whether somebody counts as busy. They can be added later, without changing what is here.
 
 ## Examples
 
@@ -162,3 +171,4 @@ By the spec owner on 2026-12-23, about questions that came up while writing the 
 
 - 2026-12-23: The first version
 - 2026-12-24: Links
+- 2027-01-01: What goes into the new event when one time and all that follow are changed, `place`, files and reminders

@@ -2,12 +2,17 @@
 name = "binc-server"
 version = "0.1.0"
 edition = "2024"
+description = "Let any number of clients edit the binc documents in a directory at the same time"
+license = "MIT"
+repository = "https://github.com/kurasu/binc-rs"
 
 [dependencies]
 binc = { path = "../binc" }
 binc-protocol = { path = "../protocol", features = ["transport"] }
 clap = { version = "4.5.28", features = ["derive", "env"] }
 env_logger = "0.11.6"
+# Either, because GPUI needs the newer one in the explorer
+icu_normalizer = { version = ">=1.5, <3", default-features = false, features = ["compiled_data"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 log = "0.4.25"
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls-native-roots"] }

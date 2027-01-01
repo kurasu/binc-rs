@@ -3,12 +3,14 @@
 use crate::Input;
 use binc::summary::Summaries;
 use binc_protocol::directory;
-use binc_protocol::message::{Details, Entry, Kind};
+use binc_protocol::message::{Details, Entry};
 use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
+use binc_protocol::people::People;
+use binc_protocol::rights::RIGHTS;
 use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +21,11 @@ const LOCK_FILE: &str = ".binc-server.lock";
 const TEMPORARY_FILE: &str = ".binc-server.tmp";
 /// Has the moves in their order. In each line, there are the old path, a tab, and the new one.
 const MOVES_FILE: &str = ".binc-server.moves";
+/// Has the names of people who have logged in, in the order in which they got them. In each line, there are the name, a tab,
+/// and the id that the person has at the provider.
+const PEOPLE_FILE: &str = ".binc-server.people";
+/// Is there if anybody has ever used rights on this server. It is empty.
+const RIGHTS_USED_FILE: &str = ".binc-server.rights";
 /// What was removed for good, until that is done
 const REMOVED_DIRECTORY: &str = ".binc-server.removed";
 
@@ -36,6 +43,10 @@ pub struct FileStorage {
     directories: HashSet<PathBuf>,
     moves: Moves,
     moves_file: File,
+    people: People,
+    people_file: File,
+    /// Until the server has asked for them
+    rights: Vec<String>,
     /// How many moves there were when those that lead to nothing were forgotten
     checked_moves: usize,
     lists: Lists,
@@ -83,7 +94,10 @@ impl Lists {
             path => existing(&self.root, path)?,
         };
         // Links can't be opened either
-        directory::list(&path, list.details, false, &self.known)
+        match list.below {
+            true => directory::list_below(&path, list.details, &self.known),
+            false => directory::list(&path, list.details, false, &self.known),
+        }
     }
 }
 
@@ -113,8 +127,13 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Names that clients can't use. The trash is the only one that starts with a dot and that they can.
+/// Names that clients can't use. The trash and documents with rights are the only ones that start with a dot and that they can.
 fn is_hidden(path: &str) -> bool {
+    let path = match path.strip_suffix(RIGHTS) {
+        Some("") => return false,
+        Some(folder) => folder.strip_suffix('/').unwrap_or(path),
+        None => path,
+    };
     let path = match path.strip_prefix(TRASH) {
         Some("") => return false,
         Some(rest) => rest.strip_prefix('/').unwrap_or(path),
@@ -123,9 +142,23 @@ fn is_hidden(path: &str) -> bool {
     path.split('/').any(|name| name.starts_with('.'))
 }
 
+/// Names that mean something else on Windows, such as `a:b`, which is a hidden part of the file `a`, or that other
+/// programs can't open there
+fn is_special(path: &str) -> bool {
+    let is_device = |name: &str| {
+        let name = name.split('.').next().unwrap_or_default().trim_end();
+        let name = name.to_ascii_uppercase();
+        let number = name.strip_prefix("COM").or(name.strip_prefix("LPT"));
+        matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || number.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    path.contains([':', '*', '?', '"', '<', '>', '|'])
+        || (path.split('/')).any(|name| name.ends_with(['.', ' ']) || is_device(name))
+}
+
 /// Whether somebody can have a file with this name
 fn check_new(path: &str) -> io::Result<()> {
-    if is_hidden(path) || (cfg!(windows) && path.contains([':', '*', '?', '"', '<', '>', '|'])) {
+    if is_hidden(path) || (cfg!(windows) && is_special(path)) {
         let text = "this name is not allowed";
         return Err(io::Error::new(ErrorKind::PermissionDenied, text));
     }
@@ -151,15 +184,59 @@ fn read_moves(root: &Path, text: &str) -> (Moves, usize) {
     (moves, length)
 }
 
+/// The names from a file
+fn read_people(text: &str) -> People {
+    let mut people = People::default();
+    for (name, id) in text.lines().filter_map(|line| line.split_once('\t')) {
+        people.add(id, name);
+    }
+    people
+}
+
 /// The path of something that exists. The name has to be exactly that on the disk, even if the file system
 /// also finds it by others. So there are no two names for one file, which would be two documents for the
 /// server. It also means that there are no links, which could lead out of the directory.
 fn existing(root: &Path, path: &str) -> io::Result<PathBuf> {
     let full = root.join(path);
-    if is_hidden(path) || fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
+    if is_hidden(path) || (cfg!(windows) && path.contains(':')) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    if fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
         return Err(ErrorKind::NotFound.into());
     }
     Ok(full)
+}
+
+/// All documents with rights below a directory. Links are not followed.
+fn find_rights(root: &Path) -> io::Result<Vec<String>> {
+    let mut found = vec![];
+    let mut directories = vec![String::new()];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(root.join(&directory)) {
+            // Then clients can't look into it either
+            Err(e) if !directory.is_empty() && e.kind() == ErrorKind::PermissionDenied => continue,
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = match directory.as_str() {
+                "" => name,
+                directory => format!("{directory}/{name}"),
+            };
+            if is_hidden(&path) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                directories.push(path);
+            } else if path == RIGHTS || path.ends_with(&format!("/{RIGHTS}")) {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl FileStorage {
@@ -172,7 +249,21 @@ impl FileStorage {
         remove_in_background(root.join(REMOVED_DIRECTORY));
 
         let mut options = OpenOptions::new();
-        let options = options.read(true).append(true).create(true);
+        // Not `append`, because Windows doesn't let those who can only add shorten or lock a file
+        let options = options.write(true).create(true).truncate(false);
+        let people_file = options.open(root.join(PEOPLE_FILE))?;
+        // The last name may not have been written completely. If others can't be read, the server doesn't start, or somebody
+        // could get the name of somebody else.
+        let mut names = fs::read(root.join(PEOPLE_FILE))?;
+        names.truncate(
+            names
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |end| end + 1),
+        );
+        let length = names.len();
+        let people = read_people(&String::from_utf8(names).map_err(io::Error::other)?);
+        people_file.set_len(length as u64)?;
         let moves_file = options.open(root.join(MOVES_FILE))?;
         let text = String::from_utf8_lossy(&fs::read(root.join(MOVES_FILE))?).into_owned();
         let (moves, length) = read_moves(&root, &text);
@@ -189,11 +280,18 @@ impl FileStorage {
             directories: HashSet::new(),
             moves,
             moves_file,
+            people,
+            people_file,
+            rights: vec![],
             checked_moves: 0,
             lists,
             background: None,
         };
         storage.forget_moves()?;
+        // Without them, everybody could read everything, so the server doesn't start
+        storage.rights = find_rights(&storage.root)?;
+        // The files that were made above keep their names after a crash
+        sync_directory(&storage.root)?;
         Ok(storage)
     }
 
@@ -218,7 +316,7 @@ impl FileStorage {
         self.write_new(&self.root.join(MOVES_FILE), text.as_bytes(), None)?;
         sync_directory(&self.root)?;
         let mut options = OpenOptions::new();
-        self.moves_file = options.append(true).open(self.root.join(MOVES_FILE))?;
+        self.moves_file = options.write(true).open(self.root.join(MOVES_FILE))?;
         Ok(())
     }
 
@@ -282,7 +380,10 @@ impl FileStorage {
     /// A file that is about to be changed, and its size. It is locked until the next `sync`.
     fn changed(&mut self, path: &str) -> io::Result<(&mut File, u64)> {
         if !self.changed.contains_key(path) {
-            let file = OpenOptions::new().append(true).open(self.existing(path)?)?;
+            // Not `append`, see `new`
+            let mut options = OpenOptions::new();
+            let options = options.read(true).write(true);
+            let file = options.open(self.existing(path)?)?;
             lock(&file, "another program uses the file")?;
             let synced = file.metadata()?.len();
             let changed = Changed { file, synced };
@@ -294,6 +395,18 @@ impl FileStorage {
             return Err(io::Error::other("another program has changed the file"));
         }
         Ok((file, size))
+    }
+
+    /// Windows doesn't replace a file that is locked, or move a directory with an open one. So sync those that were
+    /// changed there now, and close them.
+    fn close(&mut self, path: &str) -> io::Result<()> {
+        if cfg!(windows) {
+            for (_, changed) in self.changed.iter().filter(|(p, _)| is_below(p, path)) {
+                changed.file.sync_data()?;
+            }
+            self.changed.retain(|p, _| !is_below(p, path));
+        }
+        Ok(())
     }
 
     fn make_directories(&self, path: &str) -> io::Result<PathBuf> {
@@ -356,13 +469,23 @@ impl Storage for FileStorage {
         if !fs::metadata(&full)?.is_file() {
             return Err(ErrorKind::NotFound.into());
         }
-        let data = fs::read(full)?;
+        let data = match self.changed.get_mut(path) {
+            // On Windows, nothing else can read it while it is locked
+            Some(Changed { file, .. }) if cfg!(windows) => {
+                let mut data = vec![];
+                file.rewind()?;
+                file.read_to_end(&mut data)?;
+                data
+            }
+            _ => fs::read(full)?,
+        };
         self.sizes.insert(path.to_string(), data.len() as u64);
         Ok(data)
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         let (file, size) = self.changed(path)?;
+        file.seek(SeekFrom::End(0))?;
         file.write_all(data)?;
         self.sizes
             .insert(path.to_string(), size + data.len() as u64);
@@ -372,6 +495,7 @@ impl Storage for FileStorage {
     fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         let full = self.existing(path)?;
         let permissions = self.changed(path)?.0.metadata()?.permissions();
+        self.close(path)?;
         self.write_new(&full, data, Some(permissions))?;
         // What was added to the old file is also in the new one, which is on the disk already, but not its name
         self.changed.remove(path);
@@ -432,7 +556,7 @@ impl Storage for FileStorage {
         Ok(())
     }
 
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, path: &str, details: Details) -> io::Result<Option<Entry>> {
         let full = match self.existing(path) {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 return Ok(None);
@@ -440,19 +564,12 @@ impl Storage for FileStorage {
             result => result?,
         };
         let metadata = fs::metadata(&full)?;
-        if metadata.is_dir() {
-            return Ok(Some(Kind::Unknown));
-        }
-        let summary = self.lists.known.get(&[(full, metadata)]).pop();
-        Ok(Some(match summary {
-            Some(Ok(Some(summary))) => Kind::Document {
-                id: summary.id,
-                document_type: summary.document_type,
-            },
-            Some(Ok(None)) => Kind::Other,
-            // It is there, but nobody can tell what it is
-            _ => Kind::Unknown,
-        }))
+        Ok(Some(directory::describe(
+            full,
+            metadata,
+            details,
+            &self.lists.known,
+        )))
     }
 
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
@@ -466,11 +583,13 @@ impl Storage for FileStorage {
         {
             return Err(ErrorKind::AlreadyExists.into());
         }
+        self.close(path)?;
 
         // If the server is stopped in between, `read_moves` finds out
         let length = self.moves_file.metadata()?.len();
         let line = format!("{path}\t{new}\n");
-        let result = (self.moves_file.write_all(line.as_bytes()))
+        let result = (self.moves_file.seek(SeekFrom::End(0)))
+            .and_then(|_| self.moves_file.write_all(line.as_bytes()))
             .and_then(|()| self.moves_file.sync_data())
             .and_then(|()| self.rename_on_disk(&old_full, &new_full));
         if result.is_err() {
@@ -502,6 +621,7 @@ impl Storage for FileStorage {
 
     fn remove(&mut self, path: &str) -> io::Result<()> {
         let full = self.existing(path)?;
+        self.close(path)?;
         // Out of the way first, which is fast also for a large directory
         let removed = self.root.join(REMOVED_DIRECTORY);
         fs::create_dir_all(&removed)?;
@@ -528,6 +648,39 @@ impl Storage for FileStorage {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(vec![]),
             Err(e) => Err(e),
         }
+    }
+
+    fn people(&self) -> &People {
+        &self.people
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        if [id, name].iter().any(|t| t.contains(char::is_control)) {
+            let text = "a name or an id with control characters";
+            return Err(io::Error::new(ErrorKind::InvalidInput, text));
+        }
+        let length = self.people_file.metadata()?.len();
+        let result = (self.people_file.seek(SeekFrom::End(0)))
+            .and_then(|_| (self.people_file).write_all(format!("{name}\t{id}\n").as_bytes()))
+            .and_then(|()| self.people_file.sync_data());
+        match result {
+            Ok(()) => self.people.add(id, name),
+            Err(_) => _ = self.people_file.set_len(length),
+        }
+        result
+    }
+
+    fn rights(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rights)
+    }
+
+    fn had_rights(&self) -> bool {
+        self.root.join(RIGHTS_USED_FILE).exists()
+    }
+
+    fn note_rights(&mut self) -> io::Result<()> {
+        File::create(self.root.join(RIGHTS_USED_FILE))?;
+        sync_directory(&self.root)
     }
 }
 
@@ -562,6 +715,34 @@ mod tests {
     }
 
     #[test]
+    fn names() {
+        let folder = Folder::new("people");
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.add_name("id 1", "Ann").unwrap();
+        storage.add_name("id 2", "Ben").unwrap();
+        assert!(storage.add_name("id\n3", "Cem").is_err());
+        assert!(storage.add_name("id 3", "Cem\tid 1").is_err());
+        drop(storage);
+        // The server was stopped while it wrote a name
+        let path = folder.0.join(PEOPLE_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "Ann\tid 1\nBen\tid 2\n");
+        fs::write(&path, format!("{text}Ce")).unwrap();
+        let mut storage = FileStorage::new(&folder.0).unwrap();
+        storage.add_name("id 3", "Cem").unwrap();
+        drop(storage);
+        let storage = FileStorage::new(&folder.0).unwrap();
+        let owners = ["Ann", "Ben", "Cem", "Ce"].map(|name| storage.people().owner(name));
+        assert_eq!(owners, [Some("id 1"), Some("id 2"), Some("id 3"), None]);
+        drop(storage);
+
+        // A letter that was not written completely
+        fs::write(&path, b"Ann\tid 1\nZo\xc3").unwrap();
+        let storage = FileStorage::new(&folder.0).unwrap();
+        assert_eq!(storage.people().owner("Ann"), Some("id 1"));
+    }
+
+    #[test]
     fn files() {
         let folder = Folder::new("files");
         let mut storage = FileStorage::new(&folder.0).unwrap();
@@ -581,6 +762,7 @@ mod tests {
         assert_eq!(kind(storage.read("a/b")), ErrorKind::NotFound);
         assert_eq!(kind(storage.read("a/x")), ErrorKind::NotFound);
 
+        storage.sync().unwrap();
         // Someone else writes to the file
         fs::write(folder.0.join("a/b/c"), b"other contents").unwrap();
         assert!(storage.append("a/b/c", b"7").is_err());
@@ -614,6 +796,7 @@ mod tests {
         let file = File::open(folder.0.join("a/b")).unwrap();
         file.lock().unwrap();
         assert_eq!(kind(storage.replace("a/b", b"")), ErrorKind::ResourceBusy);
+        drop(file);
         assert_eq!(storage.read("a/b").unwrap(), b"other contents");
         assert!(!folder.0.join(TEMPORARY_FILE).exists());
     }
@@ -637,6 +820,16 @@ mod tests {
         assert_eq!(kind(storage.read(LOCK_FILE)), ErrorKind::NotFound);
         assert!(storage.create(".hidden/a", b"").is_err());
         assert!(list(&mut storage, ".hidden").is_err());
+    }
+
+    #[test]
+    fn names_on_windows() {
+        for name in ["a:b", "a/b?", "nul", "a/CON.binc", "com1", "a.", "a /b"] {
+            assert!(is_special(name), "{name}");
+        }
+        for name in ["a/b", "null.binc", "console", "com.binc", "com10", "a.b c"] {
+            assert!(!is_special(name), "{name}");
+        }
     }
 
     #[test]
@@ -678,12 +871,12 @@ mod tests {
                 .any(|e| e.name == TRASH)
         );
         assert_eq!(list(&mut storage, ".trash/1").unwrap()[0].name, "Other");
-        assert!(matches!(storage.find(".trash/1"), Ok(Some(Kind::Unknown))));
+        assert!(matches!(storage.find(".trash/1", Details::KIND), Ok(Some(e)) if e.is_directory));
         assert!(matches!(
-            storage.find(".trash/1/Other"),
-            Ok(Some(Kind::Other))
+            storage.find(".trash/1/Other", Details::KIND),
+            Ok(Some(e)) if e.kind == Some(binc_protocol::message::Kind::Other)
         ));
-        assert!(matches!(storage.find("Other/x"), Ok(None)));
+        assert!(matches!(storage.find("Other/x", Details::KIND), Ok(None)));
 
         // They are still known after the server was stopped, also while it wrote another one
         let file = folder.0.join(MOVES_FILE);

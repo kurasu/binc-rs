@@ -8,7 +8,7 @@ use crate::text::safe;
 use crate::tui::storage;
 use binc::node_id::NodeId;
 use binc::source::Source;
-use binc_repo::{Location, View, document_id, source_address};
+use binc_repo::{Location, View, source_address};
 use binc_view::references::find_source;
 use serde_json::json;
 use std::path::Path;
@@ -102,7 +102,7 @@ impl Context {
         let file_name = file_name.map(|n| n.to_string_lossy().into_owned());
         let new_name = own_name.or(file_name).unwrap_or_default();
         let (doc, _) = self.change(&document, message, |editing| {
-            if document_id(editing.tx.nodes()) == Some(id) {
+            if editing.tx.nodes().document_id() == Some(id) {
                 return Err(Failure::usage("a document can't be a source of itself"));
             }
             let address = source_address(&editing.location, &place)?;

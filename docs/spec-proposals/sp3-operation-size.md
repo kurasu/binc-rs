@@ -1,6 +1,6 @@
 # SP3: Operation size
 
-Status: **accepted** 2026-12-21, not yet in the specification. Format change: none. **binc-rs already does this,** except for keeping extra bytes.
+Status: **accepted** 2026-12-21, part of the [draft of v1.1](binc-v1.1.md). Format change: none. **binc-rs already does this,** except for keeping extra bytes.
 
 ## Problem
 

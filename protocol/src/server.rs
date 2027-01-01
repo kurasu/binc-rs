@@ -1,23 +1,32 @@
 //! The server's side of the protocol
 
+use crate::follow::{FollowId, Follows};
 use crate::message::{
-    ClientMessage, Details, Entry, ErrorCode, Kind, LoginInfo, PROTOCOL_VERSION, Presence,
+    Change, ClientMessage, Details, Entry, ErrorCode, Kind, LoginInfo, PROTOCOL_VERSION, Presence,
     RemoteError, ServerMessage, choose_version,
 };
-use crate::moves::{Moves, TRASH, after_move, is_below, is_in_trash, time_of, trash_name};
+use crate::moves::{Deleted, Moves, TRASH, after_move, is_below, is_in_trash, time_of, trash_name};
+use crate::people::People;
+pub use crate::rights::Person;
+use crate::rights::{AllRights, Right, Rights, RightsConfig, folder_of};
 use binc::alias::{AliasMap, Origin};
 use binc::document::Document;
 use binc::error::Problem;
 use binc::hash::RunningHash;
 use binc::journal::{Hash, Journal};
 use binc::moved::Moved;
+use binc::node_id::NodeId;
 use binc::operation::Operation;
 use binc::place::Place;
+use binc::summary::LastChange;
 use binc::text::{Selection, TextPosition};
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 use uuid::Uuid;
+
+mod access;
+use access::{DeletedItems, Views};
 
 /// Clients can show progress, and react to other things, between the parts of a large document
 const CHUNK_SIZE: usize = 1 << 18;
@@ -25,7 +34,7 @@ const CHUNK_SIZE: usize = 1 << 18;
 /// Where the documents are stored. Paths have been checked: they consist of names separated by `/`, and none
 /// of them is empty, `.` or `..`.
 pub trait Storage {
-    /// The contents of a directory. If finding out takes long, this returns `None`, and the result goes to
+    /// The contents of a directory, or also of those in it if `below` is set. Then the names are paths from there on. If finding out takes long, this returns `None`, and the result goes to
     /// `Server::listed` later. So a large directory doesn't stop everybody else.
     fn list(&mut self, request: &ListRequest) -> Option<io::Result<Vec<Entry>>>;
     /// Make a new file. Fails with `AlreadyExists` if there is one. After a crash, the file must either be
@@ -42,8 +51,8 @@ pub trait Storage {
     fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Cut off the end of a file, which was not completely written
     fn truncate(&mut self, path: &str, length: u64) -> io::Result<()>;
-    /// What there is at a path, or `None`. For a document, this has to find out the id.
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>>;
+    /// What there is at a path, or `None`. The name doesn't matter.
+    fn find(&mut self, path: &str, details: Details) -> io::Result<Option<Entry>>;
     /// Give a file or a directory another path, make the directories that this needs, and add it to `moves`. Fails with
     /// `AlreadyExists` if there is something. If this fails, or there is a crash in the meantime, nothing has changed.
     /// Afterwards, a crash changes neither the path nor `moves`, also before the next `sync`. If only one of them
@@ -58,6 +67,17 @@ pub trait Storage {
     fn moves(&self) -> &Moves;
     /// The names of the directories in the trash
     fn trash(&mut self) -> io::Result<Vec<String>>;
+    /// The names that belong to people who have logged in. They are still known after the next start.
+    fn people(&self) -> &People;
+    /// Add a name to `people`. It survives a crash before this returns.
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()>;
+    /// The paths of all files with the name `RIGHTS`, also of those in the trash. This is only used at the start.
+    fn rights(&mut self) -> Vec<String>;
+    /// Whether `note_rights` was called, also before the last start
+    fn had_rights(&self) -> bool;
+    /// Remember that somebody has used rights on this server. Without that, what is in the trash could become visible to
+    /// everybody when all rights are gone. It survives a crash before this returns.
+    fn note_rights(&mut self) -> io::Result<()>;
 }
 
 pub type ConnectionId = u64;
@@ -69,8 +89,20 @@ pub struct ListRequest {
     pub path: String,
     /// What the entries should have. Others that they have are not sent.
     pub details: Details,
+    /// Also everything in the directories there, and below them
+    pub below: bool,
+    purpose: Purpose,
     connection: ConnectionId,
     request: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    List,
+    /// The start of following a directory
+    Follow,
+    /// A directory that was moved to where somebody follows it. The request is that of `Follow`.
+    Appeared,
 }
 
 impl ListRequest {
@@ -79,6 +111,8 @@ impl ListRequest {
         ListRequest {
             path: path.to_string(),
             details,
+            below: false,
+            purpose: Purpose::List,
             connection: 0,
             request: 0,
         }
@@ -93,15 +127,6 @@ pub enum Action {
     Close(ConnectionId),
     /// Find out who has this token, and call `Server::checked`. Only for a server with a login.
     Check(ConnectionId, String),
-}
-
-/// Someone who has logged in
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Person {
-    /// Never changes, and nobody else has it
-    pub id: String,
-    /// What others see
-    pub name: String,
 }
 
 /// A connection that waits for its token to be checked
@@ -119,8 +144,16 @@ struct Connection {
     waiting: Option<Waiting>,
     /// `None` for those with the shared token, and on servers without a login
     person: Option<Person>,
-    channels: BTreeMap<u64, String>,
+    channels: BTreeMap<u64, Channel>,
     last_channel: u64,
+}
+
+/// A document that a client has open
+#[derive(Debug, Clone)]
+struct Channel {
+    path: String,
+    /// What the client knows of its rights
+    right: Right,
 }
 
 struct OpenDocument {
@@ -228,6 +261,9 @@ pub struct Server<S> {
     last_connection: ConnectionId,
     /// The documents that someone follows
     documents: BTreeMap<String, OpenDocument>,
+    follows: Follows,
+    rights: AllRights,
+    deleted: DeletedItems,
     actions: Vec<Action>,
 }
 
@@ -242,6 +278,13 @@ fn storage_error(e: io::Error) -> RemoteError {
         _ => ErrorCode::Storage,
     };
     error(code, e)
+}
+
+fn is_missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 fn check_path(path: &str) -> Result<(), RemoteError> {
@@ -263,7 +306,7 @@ fn is_same(a: &str, b: &str) -> bool {
 impl<S: Storage> Server<S> {
     /// Clients have to know the token. An empty one lets everyone in who sends an empty one.
     pub fn new(storage: S, name: &str, token: &str, max_size: usize) -> Server<S> {
-        Server {
+        let mut server = Server {
             storage,
             name: name.to_string(),
             token: token.to_string(),
@@ -278,8 +321,20 @@ impl<S: Storage> Server<S> {
             connections: BTreeMap::new(),
             last_connection: 0,
             documents: BTreeMap::new(),
+            follows: Follows::default(),
+            rights: AllRights::default(),
+            deleted: DeletedItems::new(),
             actions: vec![],
-        }
+        };
+        server.load_rights();
+        server
+    }
+
+    /// Who may do what where no document says anything (SP27). By default, everybody may write, and nobody manages everything.
+    #[must_use]
+    pub fn with_rights(mut self, config: RightsConfig) -> Self {
+        self.rights.config = config;
+        self
     }
 
     /// The number of bytes that an array can have after a change by a client. A few bytes can describe a very large
@@ -329,6 +384,7 @@ impl<S: Storage> Server<S> {
                 self.documents.insert(path, open);
                 continue;
             }
+            self.follows.changed(&path);
             let text = "the server has removed old history from the document";
             self.refuse_followers(open, &error(ErrorCode::TryLater, text));
         }
@@ -427,6 +483,7 @@ impl<S: Storage> Server<S> {
             // They find out what became of their changes, and the documents are read again.
             actions.retain(|action| !matches!(action, Action::Send(..)));
             self.documents.clear();
+            self.load_rights_again();
             for connection in self.connections.keys().copied().collect::<Vec<_>>() {
                 self.refuse(connection, 0, error(ErrorCode::Storage, &e));
             }
@@ -444,9 +501,10 @@ impl<S: Storage> Server<S> {
 
     fn remove(&mut self, connection: ConnectionId) {
         if let Some(state) = self.connections.remove(&connection) {
-            for (channel, path) in state.channels {
-                self.unfollow(connection, channel, &path);
+            for (number, channel) in state.channels {
+                self.unfollow(connection, number, &channel.path);
             }
+            self.follows.remove_all(connection);
         }
     }
 
@@ -563,24 +621,57 @@ impl<S: Storage> Server<S> {
                 let list = ListRequest {
                     path,
                     details: details.and(Details::ALL),
+                    below: false,
+                    purpose: Purpose::List,
                     connection,
                     request,
                 };
-                if let Some(result) = self.storage.list(&list) {
-                    self.send_list(&list, result);
-                }
-                return;
+                return self.list(list);
             }
-            Some(ClientMessage::Create { path, operations }) => self.create(&path, &operations),
+            Some(ClientMessage::Follow {
+                path,
+                below,
+                details,
+            }) => {
+                if !path.is_empty()
+                    && let Err(e) = check_path(&path)
+                {
+                    return self.send(connection, request, ServerMessage::Error(e));
+                }
+                let details = details.and(Details::ALL);
+                if !self
+                    .follows
+                    .add((connection, request), &path, below, details)
+                {
+                    let text = "too many directories are followed, or one with the same id";
+                    let e = error(ErrorCode::Malformed, text);
+                    return self.refuse(connection, request, e);
+                }
+                return self.list(ListRequest {
+                    path,
+                    details,
+                    below,
+                    purpose: Purpose::Follow,
+                    connection,
+                    request,
+                });
+            }
+            Some(ClientMessage::Unfollow { follow }) => {
+                self.follows.remove((connection, follow));
+                Ok(ServerMessage::Done)
+            }
+            Some(ClientMessage::Create { path, operations }) => {
+                self.create(&self.person(connection), &path, &operations)
+            }
             Some(ClientMessage::Move { path, id, new_path }) => {
-                let result = self.move_to(&path, id, &new_path);
+                let result = self.move_to(&self.person(connection), &path, id, &new_path);
                 if result.is_ok() {
                     log::info!("{}moved {path} to {new_path}", self.who(connection));
                 }
                 result.map(|()| ServerMessage::Done)
             }
             Some(ClientMessage::Delete { path, id }) => {
-                let result = self.delete(&path, id);
+                let result = self.delete(&self.person(connection), &path, id);
                 if result.is_ok() {
                     log::info!("{}deleted {path}", self.who(connection));
                 }
@@ -643,8 +734,16 @@ impl<S: Storage> Server<S> {
     ) -> Vec<Action> {
         let state = self.connections.get_mut(&connection);
         if let Some(waiting) = state.and_then(|s| s.waiting.take()) {
+            let request = waiting.request;
             match result {
-                Ok(person) => self.let_in(connection, waiting, Some(person)),
+                Ok(person) => match self.with_own_name(person) {
+                    Ok(person) => self.let_in(connection, waiting, Some(person)),
+                    Err(e) => {
+                        log::warn!("can't store the name of somebody: {e}");
+                        let e = error(ErrorCode::TryLater, "the name can't be stored");
+                        self.refuse(connection, request, e);
+                    }
+                },
                 Err(e) if e.code == ErrorCode::Token => {
                     let e = self.token_error(&e.text);
                     self.refuse(connection, waiting.request, e);
@@ -653,6 +752,17 @@ impl<S: Storage> Server<S> {
             }
         }
         std::mem::take(&mut self.actions)
+    }
+
+    /// Nobody gets a name that belongs to somebody else
+    fn with_own_name(&mut self, person: Person) -> io::Result<Person> {
+        let people = self.storage.people();
+        let name = people.choose(&person.id, &person.name);
+        if people.names(&person.id).last() != Some(&name) {
+            self.storage.add_name(&person.id, &name)?;
+            log::info!("{:?} is the name of {:?} now", name, person.id);
+        }
+        Ok(Person { name, ..person })
     }
 
     /// Close a connection whose token is not valid any more. The client can connect again with a new one.
@@ -685,6 +795,8 @@ impl<S: Storage> Server<S> {
             let e = error(ErrorCode::Replaced, "there is a newer connection");
             return self.refuse(connection, request, e);
         }
+        let names = person.as_ref().map(|p| self.storage.people().names(&p.id));
+        let names = names.unwrap_or_default().iter().rev().cloned().collect();
         if let Some(state) = self.connections.get_mut(&connection) {
             state.person = person;
         }
@@ -693,6 +805,7 @@ impl<S: Storage> Server<S> {
             server: self.name.clone(),
             max_size: self.max_size as u64,
             operations: Operation::known_ids().collect(),
+            names,
         };
         self.send(connection, request, connected);
     }
@@ -717,6 +830,192 @@ impl<S: Storage> Server<S> {
         true
     }
 
+    fn list(&mut self, list: ListRequest) {
+        if let Some(result) = self.storage.list(&list) {
+            self.use_list(&list, result);
+        }
+    }
+
+    fn use_list(&mut self, list: &ListRequest, result: io::Result<Vec<Entry>>) {
+        let id = (list.connection, list.request);
+        let person = self.person(list.connection);
+        let mut result = result;
+        if list.purpose != Purpose::Appeared {
+            if !self.can_see(&person, &list.path) {
+                result = Err(io::ErrorKind::NotFound.into());
+            }
+            if let Ok(entries) = &mut result {
+                self.leave_out(&person, &list.path, entries);
+            }
+        }
+        match list.purpose {
+            Purpose::List => self.send_list(list, result),
+            Purpose::Follow => {
+                // What isn't there can still be made
+                let is_missing = result.as_ref().is_err_and(is_missing);
+                let result = if is_missing { Ok(vec![]) } else { result };
+                if result.is_err() {
+                    self.follows.remove(id);
+                }
+                self.send_list(list, result);
+                self.follows.listed(id, vec![]);
+            }
+            Purpose::Appeared => {
+                if let Err(e) = result.as_ref()
+                    && !is_missing(e)
+                {
+                    log::warn!("can't tell what is in {}: {e}", list.path);
+                }
+                let mut entries = result.unwrap_or_default();
+                if !list.path.is_empty() {
+                    for entry in &mut entries {
+                        entry.name.insert(0, '/');
+                        entry.name.insert_str(0, &list.path);
+                    }
+                }
+                self.follows.listed(id, entries);
+            }
+        }
+    }
+
+    /// Tell those who follow directories what has changed there, if it is time for that. Call it after the other functions, and
+    /// before `sync`. If nobody calls any, `next_time` says when there is something to tell.
+    pub fn tell(&mut self) -> Vec<Action> {
+        if self.follows.is_empty() {
+            return vec![];
+        }
+        while let Some(((connection, request), path)) = self.follows.next_list() {
+            let follow = self.follows.get((connection, request));
+            let Some((details, below)) = follow.map(|f| (f.details, f.below)) else {
+                continue;
+            };
+            self.list(ListRequest {
+                path,
+                details,
+                below,
+                purpose: Purpose::Appeared,
+                connection,
+                request,
+            });
+        }
+        // Many can follow the same
+        let mut known = BTreeMap::new();
+        let due = self.follows.due(self.now);
+        let details = due.iter().filter_map(|id| self.follows.get(*id));
+        let details = details.fold(Details::NONE, |all, follow| all.or(follow.details));
+        for id in due {
+            self.tell_one(id, details, &mut known);
+        }
+        std::mem::take(&mut self.actions)
+    }
+
+    /// When to call `tell` next, in milliseconds since 1970
+    pub fn next_time(&self) -> Option<u64> {
+        self.follows.next_time(self.now)
+    }
+
+    /// `all_details` are those that anybody wants
+    fn tell_one(
+        &mut self,
+        id: FollowId,
+        all_details: Details,
+        known: &mut BTreeMap<String, Option<Entry>>,
+    ) {
+        let news = self.follows.take_news(id, self.now);
+        let Some(follow) = self.follows.get(id) else {
+            return;
+        };
+        let (directory, details) = (follow.path.clone(), follow.details);
+        let person = self.person(id.0);
+        let inside = |path: &str| {
+            let rest = path.strip_prefix(&directory).unwrap_or(path);
+            rest.strip_prefix('/').unwrap_or(rest).to_string()
+        };
+        let gone = news.gone.iter().map(|path| Change::Gone {
+            path: inside(path),
+            is_directory: true,
+        });
+        let mut changes: Vec<Change> = gone.collect();
+        let mut found = news.found;
+        found.retain(|entry| !news.changed.contains(&entry.name));
+        self.leave_out(&person, "", &mut found);
+        let found = found.into_iter();
+        changes.extend(found.map(|entry| {
+            let name = inside(&entry.name);
+            Change::Is(Entry { name, ..entry })
+        }));
+        for path in news.changed {
+            if !known.contains_key(&path) {
+                match self.describe(&path, all_details) {
+                    Ok(entry) => _ = known.insert(path.clone(), entry),
+                    Err(e) => {
+                        log::warn!("can't tell what has changed about {path}: {e}");
+                        continue;
+                    }
+                }
+            }
+            let is_directory = known[&path].as_ref().is_some_and(|e| e.is_directory);
+            if !self.is_visible(&person, &path, is_directory, &mut BTreeMap::new()) {
+                continue;
+            }
+            let name = inside(&path);
+            changes.push(match &known[&path] {
+                Some(entry) => Change::Is(Entry {
+                    name,
+                    ..entry.clone()
+                }),
+                None => Change::Gone {
+                    path: name,
+                    is_directory: false,
+                },
+            });
+        }
+        if !changes.is_empty() {
+            let message = ServerMessage::Changed {
+                follow: id.1,
+                changes,
+                details,
+            };
+            self.send(id.0, 0, message);
+        }
+    }
+
+    /// Everything that a list has about something. What is open doesn't have to be read.
+    fn describe(&mut self, path: &str, details: Details) -> io::Result<Option<Entry>> {
+        let details = match self.documents.contains_key(path) {
+            true => details.and(Details::FILE),
+            false => details,
+        };
+        let mut entry = self.storage.find(path, details)?;
+        if let (Some(entry), Some(open)) = (&mut entry, self.documents.get(path)) {
+            let document = &open.document;
+            let document_type =
+                document.string_attribute(NodeId::ROOT_NODE, Document::TYPE_ATTRIBUTE);
+            entry.kind = Some(Kind::Document {
+                id: document.id(),
+                document_type: document_type.map(str::to_string),
+            });
+            entry.last_change = Some(LastChange::of(&document.journal));
+        }
+        Ok(entry)
+    }
+
+    /// Something is about to be made here. Returns the directories above it that are missing.
+    fn missing_directories(&mut self, path: &str) -> Vec<String> {
+        if self.follows.is_empty() {
+            return vec![];
+        }
+        let ends: Vec<_> = path.match_indices('/').map(|(i, _)| i).collect();
+        let mut missing = vec![];
+        for end in ends.into_iter().rev() {
+            if !matches!(self.storage.find(&path[..end], Details::NONE), Ok(None)) {
+                break;
+            }
+            missing.push(path[..end].to_string());
+        }
+        missing
+    }
+
     fn send_list(&mut self, list: &ListRequest, result: io::Result<Vec<Entry>>) {
         let message = match result {
             Ok(mut entries) => {
@@ -732,7 +1031,8 @@ impl<S: Storage> Server<S> {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                ServerMessage::Error(self.not_found(&list.path, None))
+                let person = self.person(list.connection);
+                ServerMessage::Error(self.not_found(&person, &list.path, None))
             }
             Err(e) => ServerMessage::Error(storage_error(e)),
         };
@@ -742,17 +1042,23 @@ impl<S: Storage> Server<S> {
     /// The result of `Storage::list`, if that didn't return it at once
     pub fn listed(&mut self, list: &ListRequest, result: io::Result<Vec<Entry>>) -> Vec<Action> {
         if self.connections.contains_key(&list.connection) {
-            self.send_list(list, result);
+            self.use_list(list, result);
         }
         std::mem::take(&mut self.actions)
     }
 
-    fn create(&mut self, path: &str, operations: &[u8]) -> Result<ServerMessage, RemoteError> {
+    fn create(
+        &mut self,
+        person: &Person,
+        path: &str,
+        operations: &[u8],
+    ) -> Result<ServerMessage, RemoteError> {
         check_path(path)?;
         if is_in_trash(path) {
             let text = "nothing can be made in the trash";
             return Err(error(ErrorCode::InvalidPath, text));
         }
+        self.check_new_place(person, path)?;
         let mut data = vec![];
         Journal::new().write(&mut data).map_err(storage_error)?;
         data.extend(operations);
@@ -762,6 +1068,16 @@ impl<S: Storage> Server<S> {
             let text = "the document has no id";
             return Err(error(ErrorCode::InvalidDocument, text));
         }
+        let rights = match folder_of(path) {
+            Some(folder) => {
+                let rights = self.check_rights(path, &document);
+                let rights = rights.map_err(|e| error(ErrorCode::InvalidDocument, e))?;
+                self.use_rights();
+                Some((folder, rights, self.views(&[folder])))
+            }
+            None => None,
+        };
+        let missing = self.missing_directories(path);
         match self.storage.create(path, &data) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 // It may have been made by the same client, which didn't get the reply and tries again
@@ -775,7 +1091,15 @@ impl<S: Storage> Server<S> {
                 };
                 is_same.then_some(()).ok_or(storage_error(e))?;
             }
-            result => result.map_err(storage_error)?,
+            result => {
+                result.map_err(storage_error)?;
+                missing.iter().for_each(|p| self.follows.changed(p));
+                self.follows.changed(path);
+                if let Some((folder, rights, views)) = rights {
+                    self.rights.insert(path, rights);
+                    self.folders_changed(&views, &[folder]);
+                }
+            }
         }
         Ok(ServerMessage::Done)
     }
@@ -792,39 +1116,49 @@ impl<S: Storage> Server<S> {
         if let Some(open) = self.documents.get(path) {
             return Ok(id.is_none() || open.document.id() == id);
         }
-        let found = self.storage.find(path).map_err(storage_error)?;
+        let details = id.map_or(Details::NONE, |_| Details::KIND);
+        let found = self.storage.find(path, details).map_err(storage_error)?;
         Ok(match found {
             None => false,
             Some(_) if id.is_none() => true,
-            Some(Kind::Document { id: found, .. }) => found == id,
-            Some(_) => false,
+            Some(entry) => {
+                matches!(entry.kind, Some(Kind::Document { id: found, .. }) if found == id)
+            }
         })
     }
 
-    /// Where something is now that was at this path before
-    fn find_moved(&mut self, path: &str, id: Option<Uuid>) -> Option<String> {
+    /// Where something is now that was at this path before, if this person may know that
+    fn find_moved(&mut self, person: &Person, path: &str, id: Option<Uuid>) -> Option<String> {
         let mut found = self.storage.moves().find(path).into_iter();
-        found.find(|path| self.is_there(path, id).unwrap_or(false))
+        found.find(|path| self.is_there(path, id).unwrap_or(false) && self.can_see(person, path))
     }
 
-    fn not_found(&mut self, path: &str, id: Option<Uuid>) -> RemoteError {
+    fn not_found(&mut self, person: &Person, path: &str, id: Option<Uuid>) -> RemoteError {
         RemoteError {
-            moved: self.find_moved(path, id),
+            moved: self.find_moved(person, path, id),
             ..error(ErrorCode::NotFound, "there is nothing with this name")
         }
     }
 
-    fn move_to(&mut self, path: &str, id: Option<Uuid>, new: &str) -> Result<(), RemoteError> {
+    fn move_to(
+        &mut self,
+        person: &Person,
+        path: &str,
+        id: Option<Uuid>,
+        new: &str,
+    ) -> Result<(), RemoteError> {
         check_path(path)?;
         check_path(new)?;
         let invalid = |text| Err(error(ErrorCode::InvalidPath, text));
         if path == TRASH || is_in_trash(new) {
             return invalid("only deleting moves something to the trash");
         }
-        if !self.is_there(path, id)? {
-            let e = self.not_found(path, id);
+        let can_see = self.can_see(person, path);
+        if !can_see || !self.is_there(path, id)? {
+            let e = self.not_found(person, path, id);
             // The client may not have got the answer, and tries again
-            let is_done = e.moved.as_deref() == Some(new) && !self.is_there(path, None)?;
+            let is_gone = !can_see || !self.is_there(path, None)?;
+            let is_done = e.moved.as_deref() == Some(new) && is_gone;
             return is_done.then_some(()).ok_or(e);
         }
         if path == new {
@@ -833,20 +1167,34 @@ impl<S: Storage> Server<S> {
         if is_below(new, path) {
             return invalid("a folder can't be moved into itself");
         }
+        if folder_of(path).is_some() != folder_of(new).is_some() {
+            return invalid("a document with rights can't have another name");
+        }
+        self.check_right(person, path, Right::Write)?;
+        self.check_new_place(person, new)?;
+        if folder_of(path).is_some() {
+            let data = self.storage.read(path).map_err(storage_error)?;
+            let document = Document::read(&mut data.as_slice());
+            let document = document.map_err(|e| error(ErrorCode::Storage, e))?;
+            let result = self.check_rights(new, &document);
+            result.map_err(|e| error(ErrorCode::InvalidDocument, e))?;
+        }
         self.rename(path, new)
     }
 
-    fn delete(&mut self, path: &str, id: Option<Uuid>) -> Result<(), RemoteError> {
+    fn delete(&mut self, person: &Person, path: &str, id: Option<Uuid>) -> Result<(), RemoteError> {
         check_path(path)?;
-        if !self.is_there(path, id)? {
+        if !self.can_see(person, path) || !self.is_there(path, id)? {
             return match path {
                 TRASH => Ok(()),
-                _ => Err(self.not_found(path, id)),
+                _ => Err(self.not_found(person, path, id)),
             };
         }
         if is_in_trash(path) {
+            self.check_removal(person, path)?;
             return self.remove_for_good(path);
         }
+        self.check_right(person, path, Right::Write)?;
         let name = trash_name(self.now, 1);
         if self.last_deleted.0 != name {
             self.last_deleted = (name, 0);
@@ -873,28 +1221,89 @@ impl<S: Storage> Server<S> {
     }
 
     fn rename(&mut self, path: &str, new: &str) -> Result<(), RemoteError> {
+        let found = self.storage.find(path, Details::NONE);
+        let is_directory = found.is_ok_and(|entry| entry.is_some_and(|e| e.is_directory));
+        let missing = self.missing_directories(new);
+        // The document with the rights for a folder changes what everybody may do there
+        let folders = folder_of(path).zip(folder_of(new));
+        let folders = folders.map(|(old, new)| [old, new]);
+        let views = match &folders {
+            Some(folders) => self.views(folders),
+            None => self.views(&[path, new]),
+        };
         self.storage.rename(path, new).map_err(storage_error)?;
+        if let Some((directory, item)) = Deleted::split(new) {
+            let deleted = (item.to_string(), self.storage.moves().last());
+            self.deleted.insert(directory.to_string(), deleted);
+        }
+        self.note_gone(path, is_directory, &views);
+        self.rights.rename(path, new);
+        missing.iter().for_each(|p| self.follows.changed(p));
+        match is_directory {
+            true => self.follows.directory_appeared(new),
+            false => self.follows.changed(new),
+        }
         for old in self.open_below(path) {
             let new = after_move(&old, path, new).expect("it is below");
             let open = self.documents.remove(&old).expect("it was just found");
-            for follower in &open.followers {
-                let state = self.connections.get_mut(&follower.connection);
-                if let Some(state) = state {
-                    state.channels.insert(follower.channel, new.clone());
-                }
-                let moved = ServerMessage::Moved {
-                    channel: follower.channel,
-                    path: Some(new.clone()),
+            let followers = open.followers.iter();
+            let followers: Vec<_> = followers.map(|f| (f.connection, f.channel)).collect();
+            self.documents.insert(new.clone(), open);
+            for (connection, number) in followers {
+                let state = self.connections.get_mut(&connection);
+                let Some(channel) = state.and_then(|s| s.channels.get_mut(&number)) else {
+                    continue;
                 };
-                self.send(follower.connection, 0, moved);
+                channel.path.clone_from(&new);
+                let channel = channel.clone();
+                // Whoever may not read it there doesn't hear where it is
+                let person = self.person(connection);
+                if self.right_of(&person, &new) != Right::None {
+                    let moved = ServerMessage::Moved {
+                        channel: number,
+                        path: Some(new.clone()),
+                    };
+                    self.send(connection, 0, moved);
+                }
+                self.check_channel(connection, number, &channel);
             }
-            self.documents.insert(new, open);
+        }
+        match folders {
+            Some(folders) => self.folders_changed(&views, &folders),
+            None => {
+                self.update_views(&views, &[path, new]);
+                if is_directory {
+                    self.rights_changed();
+                }
+            }
         }
         Ok(())
     }
 
+    fn note_gone(&mut self, path: &str, is_directory: bool, views: &Views) {
+        match is_directory {
+            true => (self.follows).directory_gone(path, |id| views.knew(path, id)),
+            false => self.follows.changed(path),
+        }
+        // Directories of the trash are removed when nothing is in them any more
+        if is_in_trash(path) && !self.follows.is_empty() {
+            let ends = path.match_indices('/').map(|(i, _)| i);
+            for directory in ends.map(|end| &path[..end]) {
+                if matches!(self.storage.find(directory, Details::NONE), Ok(None)) {
+                    (self.follows).directory_gone(directory, |id| views.knew(directory, id));
+                }
+            }
+        }
+    }
+
     fn remove_for_good(&mut self, path: &str) -> Result<(), RemoteError> {
+        let found = self.storage.find(path, Details::NONE);
+        let is_directory = found.is_ok_and(|entry| entry.is_some_and(|e| e.is_directory));
+        let folder = folder_of(path);
+        let views = self.views(&[folder.unwrap_or(path)]);
         self.storage.remove(path).map_err(storage_error)?;
+        self.note_gone(path, is_directory, &views);
+        self.rights.remove(path);
         for path in self.open_below(path) {
             let open = self.documents.remove(&path).expect("it was just found");
             for follower in open.followers {
@@ -906,6 +1315,17 @@ impl<S: Storage> Server<S> {
                     path: None,
                 };
                 self.send(follower.connection, 0, gone);
+            }
+        }
+        self.deleted
+            .retain(|directory, _| !is_below(directory, path));
+        match folder {
+            Some(folder) => self.folders_changed(&views, &[folder]),
+            None => {
+                self.update_views(&views, &[path]);
+                if is_directory {
+                    self.rights_changed();
+                }
             }
         }
         Ok(())
@@ -934,12 +1354,14 @@ impl<S: Storage> Server<S> {
                 let length = document.journal.file_length() as u64;
                 let result = self.storage.truncate(path, length);
                 result.map_err(storage_error)?;
+                self.follows.changed(path);
             }
             Some(problem) => return Err(error(ErrorCode::Storage, problem)),
         }
         // Nobody has it open, so nobody has to load it again
         if let Some(new) = self.compact(path, &document) {
             document = new;
+            self.follows.changed(path);
         }
         Ok(OpenDocument {
             hash: document.journal.running_hash(document.num_operations()),
@@ -959,17 +1381,24 @@ impl<S: Storage> Server<S> {
         hash: Option<Hash>,
     ) -> Result<(), RemoteError> {
         check_path(&path)?;
+        let person = self.person(connection);
+        let right = self.right_of(&person, &path);
+        if right < Right::Read {
+            return Err(self.not_found(&person, &path, id));
+        }
         let loaded = match self.documents.contains_key(&path) {
             true => None,
             false => match self.load(&path) {
-                Err(e) if e.code == ErrorCode::NotFound => return Err(self.not_found(&path, id)),
+                Err(e) if e.code == ErrorCode::NotFound => {
+                    return Err(self.not_found(&person, &path, id));
+                }
                 result => Some(result?),
             },
         };
         let open = loaded.as_ref().or(self.documents.get(&path));
         if id.is_some() && open.is_some_and(|open| open.document.id() != id) {
             // Another document may have the path of one that was moved
-            let e = self.not_found(&path, id);
+            let e = self.not_found(&person, &path, id);
             if e.moved.is_some() {
                 return Err(e);
             }
@@ -985,7 +1414,7 @@ impl<S: Storage> Server<S> {
         };
         state.last_channel += 1;
         let channel = state.last_channel;
-        state.channels.insert(channel, path);
+        state.channels.insert(channel, Channel { path, right });
         open.last_person += 1;
         open.followers.push(Follower {
             connection,
@@ -1011,6 +1440,7 @@ impl<S: Storage> Server<S> {
             current: journal.len() as u64,
         };
         self.send(connection, request, opened);
+        self.send(connection, 0, ServerMessage::May { channel, right });
         for message in messages {
             self.send(connection, 0, message.for_channel(channel));
         }
@@ -1019,8 +1449,8 @@ impl<S: Storage> Server<S> {
 
     fn close(&mut self, connection: ConnectionId, channel: u64) {
         let state = self.connections.get_mut(&connection);
-        if let Some(path) = state.and_then(|s| s.channels.remove(&channel)) {
-            self.unfollow(connection, channel, &path);
+        if let Some(found) = state.and_then(|s| s.channels.remove(&channel)) {
+            self.unfollow(connection, channel, &found.path);
         }
     }
 
@@ -1037,11 +1467,12 @@ impl<S: Storage> Server<S> {
         }
         let state = self.connections.get(&connection);
         if let Some(person) = state.and_then(|s| s.person.as_ref()) {
-            let end = person.name.floor_char_boundary(Presence::MAX_NAME);
-            presence.name = person.name[..end].to_string();
+            presence.name.clone_from(&person.name);
+        } else if self.storage.people().owner(&presence.name).is_some() {
+            presence.name.clear();
         }
-        let path = state.and_then(|s| s.channels.get(&channel));
-        let Some(open) = path.and_then(|p| self.documents.get_mut(p)) else {
+        let found = state.and_then(|s| s.channels.get(&channel));
+        let Some(open) = found.and_then(|c| self.documents.get_mut(&c.path)) else {
             return Err(self.unknown_channel(connection, channel));
         };
         if let Some(selection) = presence.selection {
@@ -1082,7 +1513,10 @@ impl<S: Storage> Server<S> {
     ) {
         let state = self.connections.get(&connection);
         let author = state.and_then(|s| s.person.as_ref().map(|p| p.name.clone()));
-        let path = state.and_then(|s| s.channels.get(&channel)).cloned();
+        let path = state.and_then(|s| s.channels.get(&channel));
+        let path = path.map(|c| c.path.clone());
+        let person = self.person(connection);
+        let right = path.as_ref().map(|path| self.right_of(&person, path));
         let Some((path, open)) = path.and_then(|p| Some((p.clone(), self.documents.get_mut(&p)?)))
         else {
             let e = self.unknown_channel(connection, channel);
@@ -1126,10 +1560,24 @@ impl<S: Storage> Server<S> {
         let mut places = places.into_iter();
         let mut count = 0;
         let mut rejected = None;
+        if right < Some(Right::Write) {
+            rejected = Some("you may only read this document".to_string());
+        }
+        // Small, so it can be copied before each change
+        let old_rights = folder_of(&path).and_then(|_| self.rights.get(&path).cloned());
+        let mut new_rights = None;
         for transaction in submitted.transactions() {
+            if rejected.is_some() {
+                break;
+            }
             let document = &mut open.document;
+            let before = old_rights.is_some().then(|| document.clone());
+            // Those who have not logged in can write what they want there, but not the name of somebody who has
+            let operations = &submitted.operations()[transaction.clone()];
+            let is_taken = author.is_none()
+                && authors(operations).any(|a| self.storage.people().owner(a).is_some());
             let origin = Origin {
-                author: author.as_deref(),
+                author: author.as_deref().or(is_taken.then_some("")),
                 // Otherwise nobody would know when it is old. Those from before count as old as the next one.
                 time: self.keep_history.map_or(0, |_| self.now),
             };
@@ -1141,12 +1589,19 @@ impl<S: Storage> Server<S> {
                 &mut places,
                 &mut moved,
             );
+            let mut result = result.map_err(|reason| reason.to_string());
+            if let (Ok(()), Some(old), Some(before)) = (&result, &old_rights, before) {
+                match Rights::check(document, old, self.storage.people()) {
+                    Ok(rights) => new_rights = Some(rights),
+                    Err(reason) => {
+                        *document = before;
+                        result = Err(reason);
+                    }
+                }
+            }
             match result {
                 Ok(()) => count += 1,
-                Err(reason) => {
-                    rejected = Some(reason.to_string());
-                    break;
-                }
+                Err(reason) => rejected = Some(reason),
             }
         }
 
@@ -1169,6 +1624,7 @@ impl<S: Storage> Server<S> {
                 // What is in memory is not what is stored. The clients have to connect again, which reads
                 // the file.
                 let e = storage_error(e);
+                self.follows.changed(&path);
                 if let Some(open) = self.documents.remove(&path) {
                     self.refuse_followers(open, &e);
                 }
@@ -1188,10 +1644,26 @@ impl<S: Storage> Server<S> {
             for (follower, message) in people {
                 self.send(follower, 0, message);
             }
+            self.follows.changed(&path);
         }
         let reply = ServerMessage::Accepted { count, rejected };
         self.send(connection, request, reply);
+        if let (Some(rights), Some(folder)) = (new_rights, folder_of(&path)) {
+            let views = self.views(&[folder]);
+            self.rights.insert(&path, rights);
+            self.folders_changed(&views, &[folder]);
+        }
     }
+}
+
+/// Those that operations name
+fn authors(operations: &[Operation]) -> impl Iterator<Item = &str> {
+    let authors = operations.iter().filter_map(|operation| match operation {
+        Operation::Transaction { info, .. } | Operation::Snapshot { info } => Some(&info.author),
+        Operation::AddComment { author, .. } => Some(author),
+        _ => None,
+    });
+    authors.map(String::as_str).filter(|a| !a.is_empty())
 }
 
 /// Whether a journal starts with all operations of a document

@@ -19,6 +19,8 @@ pub enum Event {
     /// The document has another address now, see `DocHandle::location`. Somebody has renamed, moved or deleted it, see
     /// `DocHandle::is_in_trash`. Nothing else has changed.
     Moved,
+    /// This person may do something else with the document than before, see `DocHandle::right`
+    Right,
 }
 
 type Callback = Box<dyn FnMut() + Send>;

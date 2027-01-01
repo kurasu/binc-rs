@@ -2,6 +2,7 @@
 
 use binc_protocol::message::{ErrorCode, LoginInfo, RemoteError};
 use binc_protocol::server::Person;
+use icu_normalizer::ComposingNormalizer;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{Jwk, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -213,37 +214,40 @@ impl Login {
         }
         let mut claims = result?.claims;
         let id = claims.get("sub").and_then(Value::as_str);
-        let id = id.filter(|id| !id.is_empty()).map(str::to_string);
+        let id = id.filter(|id| !id.is_empty() && !id.contains(char::is_control));
+        let id = id.map(str::to_string);
         let id = id.ok_or(refused("the token doesn't say whose it is"))?;
         let expiry = claims.get("exp").and_then(Value::as_f64).unwrap_or(0.0);
         // Far away is as good as never, and can't overflow
         let expiry = Duration::from_secs(expiry.clamp(0.0, 1e11) as u64);
 
         let is_user = self.config.users.contains(&id);
-        let has_groups = is_user || claims.contains_key(&self.config.groups_claim);
+        // Also for those who may come in anyway, because folders can have rights for groups (SP27)
+        let has_groups = claims.contains_key(&self.config.groups_claim);
         if !has_groups || name(&claims).is_none() {
             claims.extend(self.user_info(token, &id).await?);
         }
-        let name = name(&claims).unwrap_or(&id).to_string();
-        if !is_user && !self.is_in_group(&claims) {
+        // The same letters in two encodings would be two names
+        let name = ComposingNormalizer::new_nfc().normalize(name(&claims).unwrap_or(&id));
+        // Newer versions return a `Cow`
+        let name = name.to_string();
+        let groups = self.groups(&claims);
+        if !is_user && !groups.iter().any(|g| self.config.groups.contains(g)) {
             log::warn!("refused {name:?}, who has the id {id:?} and is in none of the groups");
             let text = format!("{name} may not use this server");
             return Err(RemoteError::new(ErrorCode::NotAllowed, text));
         }
-        Ok((Person { id, name }, SystemTime::UNIX_EPOCH + expiry))
+        let person = Person { id, name, groups };
+        Ok((person, SystemTime::UNIX_EPOCH + expiry))
     }
 
-    fn is_in_group(&self, claims: &Map<String, Value>) -> bool {
-        let is_allowed = |v: &Value| v.as_str().is_some_and(|g| self.is_allowed_group(g));
+    fn groups(&self, claims: &Map<String, Value>) -> Vec<String> {
+        let text = |v: &Value| v.as_str().map(str::to_string);
         match claims.get(&self.config.groups_claim) {
-            Some(Value::Array(groups)) => groups.iter().any(is_allowed),
-            Some(group) => is_allowed(group),
-            None => false,
+            Some(Value::Array(groups)) => groups.iter().filter_map(text).collect(),
+            Some(group) => text(group).into_iter().collect(),
+            None => vec![],
         }
-    }
-
-    fn is_allowed_group(&self, group: &str) -> bool {
-        self.config.groups.iter().any(|g| g == group)
     }
 
     async fn user_info(&self, token: &str, id: &str) -> Result<Map<String, Value>, RemoteError> {
@@ -328,6 +332,7 @@ mod tests {
             ("nbf", json!(100_000_000_000_u64)),
             ("sub", Value::Null),
             ("sub", json!("")),
+            ("sub", json!("a\tb\nc")),
             ("sub", json!("unknown at UserInfo")),
         ] {
             let mut claims = good.clone();

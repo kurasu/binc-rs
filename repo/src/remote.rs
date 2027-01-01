@@ -31,8 +31,8 @@ const NAME: &str = concat!("binc-repo ", env!("CARGO_PKG_VERSION"));
 
 pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 /// The time before trying to connect again, which doubles every time
-const FIRST_DELAY: Duration = Duration::from_millis(500);
-const LAST_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const FIRST_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const LAST_DELAY: Duration = Duration::from_secs(30);
 /// Changes are stored on this computer after this time, if the server has not confirmed them by then
 const SAVE_DELAY: Duration = Duration::from_millis(200);
 /// How long to wait for the server when a document is closed
@@ -96,6 +96,10 @@ impl State {
     pub fn is_gone(&self) -> bool {
         let is_missing = |e: &RemoteError| e.code == ErrorCode::NotFound;
         self.failure.as_ref().is_some_and(is_missing) && self.replica().is_received()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.client.names().to_vec()
     }
 
     pub fn people(&self) -> Vec<Presence> {
@@ -165,6 +169,7 @@ impl State {
                 client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error),
+                client::Event::Right(_) => self.subscribers.send(&Event::Right),
                 client::Event::Moved(id) => {
                     if let Some(path) = self.client.path(id) {
                         lock(&self.url).path = path.to_string();
@@ -765,6 +770,7 @@ pub(crate) fn refused(e: RemoteError) -> Error {
     match e.login {
         Some(login) => Error::LoginNeeded(login),
         None if e.code == ErrorCode::NotFound => Error::NotFound(e.text),
+        None if e.code == ErrorCode::NoRight => Error::NoRight(e.text),
         None => Error::Server(e.text),
     }
 }
@@ -804,7 +810,7 @@ impl Session {
         Ok(session)
     }
 
-    async fn next_event(&mut self) -> Result<client::Event, Error> {
+    pub async fn next_event(&mut self) -> Result<client::Event, Error> {
         loop {
             self.send().await?;
             if let Some(event) = self.client.next_event() {

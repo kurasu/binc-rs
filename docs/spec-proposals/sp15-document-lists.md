@@ -21,6 +21,7 @@ A client can ask for details, and the server then adds them to its answer.
 |---|---|
 | 1 | Size and time |
 | 2 | Kind, document id and document type |
+| 4 | [The last change](sp26-following.md#one-more-detail), since SP26 |
 
 ### The answer
 

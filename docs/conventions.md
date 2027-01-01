@@ -126,10 +126,16 @@ Each has its own page, with [example files](conventions/examples):
 
 - [`binc.bookmark`](conventions/bookmark.md), an address to find again, which is also the link in a task, an event or a person. Since 2026-12-24.
 - [`binc.folder`](conventions/folder.md), a group that people make, of anything. Since 2026-12-24.
+- [`binc.organization`](conventions/organization.md), to which people belong. Since 2027-01-01.
+- [`binc.place`](conventions/place.md), such as where an event is. Since 2027-01-01.
+- [`binc.file`](conventions/file.md), a small file that is kept with something. Since 2027-01-01.
+- [`binc.reminder`](conventions/reminder.md), when to be told about an event or a task. Since 2027-01-01.
+- [`binc.array`](conventions/array.md), numbers with their units and axes. Since 2027-01-01.
+- [`binc.recipe`](conventions/recipe.md), with `binc.ingredient`, `binc.step` and `binc.recipe.part`. Since 2027-01-01.
 
 ### Not now
 
-Reminders, tasks that repeat, attachments, priorities, groups of people, and calendars with a color. All of them can be added later without changing what is here.
+[Tasks that repeat](conventions/repeating-tasks.md) and [more about a person](conventions/person-details.md), which are drafts. Priorities, groups of people, and calendars with a color. All of them can be added later without changing what is here.
 
 ## Which documents an application may edit
 
@@ -144,29 +150,33 @@ Rights are for whole documents. So what not everybody may see has to be in anoth
 
 As text, with **example files** next to it: a document, and what a program should find in it. There is no language for schemas, as decided in SP7.
 
-There is one page for each convention, with its own list of changes. They don't belong to binc v1.1, so that neither has to wait for the other.
+There is one page for each convention, with its own list of changes. They don't belong to binc v1.1, so that neither has to wait for the other. Only [arrays](conventions/array.md) need v1.2.
 
 ### Example files
 
-They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks, events, bookmarks and folders in it, in the order of the document. To test a program, read the first and compare what it has found:
+They are in [`conventions/examples`](conventions/examples). For each `.binc` file, there is a `.json` file with all people, tasks, events, bookmarks, folders and everything else with a page here, in the order of the document. To test a program, read the first and compare what it has found:
 
 - `node` is the id in the document. All names are those of the fields, and what is missing or unknown is left out.
 - `status` is always there, and `needs-action` or `confirmed` if nothing else is known. Its other values are as in the document.
 - Times are written as in [SP16](spec-proposals/sp16-times.md#text).
 - A reference has the `name` to show, and also the `node` if it was found, with the address of its `document` if that is another one.
-- Tags are sorted by name. A `photo` or an `icon` has its format and the number of bytes.
+- Tags are sorted by name. A `photo`, an `icon` or a `logo` has its format and the number of bytes, and so has the `data` of a file, but without a format if it isn't an image.
 - An event has `times`, the first ten at which it takes place, in the order of the times that they had before any change. Each has:
     - `start`, on the clock there. If the clock skips that time, it is the one that the clock shows instead.
     - `last`, the last day, for days. Otherwise `end`, on the same clock, if it has one.
     - `moment`, which is the start in UTC, if the time zone is known.
     - `of`, only if it isn't the same as `start`, and the fields that are different this time.
-- Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in.
+- Nodes of the same convention are in `tasks`, `participants` and `contacts` of the one that they are in. Organizations and places have those in them in `parts`, and a recipe has `ingredients`, `steps` and `parts`.
+- If a text and a reference are [next to each other](conventions/about.md#a-reference-next-to-a-text), the reference is only there if it counts.
+- Files and reminders have what they belong to in [`about`](conventions/about.md), also if they are directly in it. `times` of a reminder are the moments for the first ten times of an event, for the clock of `Europe/Berlin`.
+- What the fields of arrays mean is [on their page](conventions/array.md#examples).
+- `organizations`, `places`, `recipes`, `files`, `reminders` and `arrays` are missing if there are none, since they are newer than the first files.
 - All bookmarks are in `bookmarks`, wherever they are. A task, an event or a person has the ids of those directly in it in `links`.
 - `folders` has those of type `binc.folder`, without what is in them.
 
 A program doesn't have to know all fields, but has to keep the rest when it edits something. After finishing a task, only its `status` and `completed` should be different.
 
-`conformance/reference/conventions.py` finds the same, in about 330 lines of Python, and `repeating.py` next to it has the rules for repeating:
+`conformance/reference/conventions.py` finds the same, in about 600 lines of Python, and `repeating.py` next to it has the rules for repeating:
 
 ```bash
 python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc

@@ -1,5 +1,6 @@
 //! The selected node: its name, type and tags, and then a form if its type has one, or else all of its values
 
+use crate::calendar;
 use crate::comments::Comments;
 use crate::conventions;
 use crate::fields::{Fields, LONGEST, Slot, bound_field};
@@ -9,6 +10,7 @@ use crate::overlays::{Choice, Parts};
 use crate::pictures::{Pictures, State};
 use crate::references::{Wanted, reference_editor, source_notices};
 use crate::store::{ROOT, Store, StoreEvent};
+use crate::table::{Grid, GridEvent};
 use crate::theme::Theme;
 use crate::tree::node_icon;
 use crate::values;
@@ -18,7 +20,7 @@ use binc::node_id::NodeId;
 use binc::node_store::Node;
 use binc_repo::View;
 use binc_view::search::Query;
-use binc_view::units::{describe_unit, unit_of};
+use binc_view::units::{describe_unit, digits_of, unit_of};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ScrollHandle, SharedString, Subscription,
     Window, div, img, prelude::*, px,
@@ -29,6 +31,8 @@ pub struct Inspector {
     pub fields: Entity<Fields>,
     pub pictures: Entity<Pictures>,
     comments: Entity<Comments>,
+    /// The tables of the selected node, and whether they were shown the last time
+    tables: Vec<(Entity<Grid>, bool)>,
     /// Show all values also of nodes that have a form
     pub shows_values: bool,
     scroll: ScrollHandle,
@@ -48,7 +52,7 @@ impl Inspector {
             cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.subscribe(&parts.store, |this, _, event, cx| match event {
                 StoreEvent::Opened | StoreEvent::Selected => {
-                    this.fields.update(cx, |fields, cx| fields.finish_all(cx));
+                    this.finish_all(cx);
                     this.scroll.set_offset(gpui::point(px(0.), px(0.)));
                 }
                 StoreEvent::Moved => {}
@@ -59,6 +63,7 @@ impl Inspector {
             fields,
             pictures,
             comments,
+            tables: vec![],
             shows_values: false,
             scroll: ScrollHandle::new(),
             focus_next: None,
@@ -73,6 +78,31 @@ impl Inspector {
     /// Before the window closes or the document is saved
     pub fn finish_all(&mut self, cx: &mut Context<Self>) {
         self.fields.update(cx, |fields, cx| fields.finish_all(cx));
+        for (table, _) in &self.tables {
+            table.update(cx, |table, cx| _ = table.commit(cx));
+        }
+    }
+
+    /// The table for an array, which is made when it is shown for the first time
+    pub fn table(&mut self, id: NodeId, name: &str, cx: &mut Context<Self>) -> Entity<Grid> {
+        let mut known = self.tables.iter_mut();
+        if let Some((table, is_used)) = known.find(|(t, _)| t.read(cx).is_for(id, name, cx)) {
+            *is_used = true;
+            return table.clone();
+        }
+        let parts = self.parts.clone();
+        let table = cx.new(|cx| Grid::new(parts, id, name.to_string(), cx));
+        cx.subscribe(&table, |_, _, _: &GridEvent, cx| cx.notify())
+            .detach();
+        self.tables.push((table.clone(), true));
+        table
+    }
+
+    /// The table that takes the place of the tree
+    pub fn large_table(&self, cx: &App) -> Option<&Entity<Grid>> {
+        let tables = self.tables.iter().map(|(table, _)| table);
+        let mut tables = tables.filter(|t| t.read(cx).is_large() && t.read(cx).is_shown(cx));
+        tables.next()
     }
 
     pub fn write_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,7 +123,19 @@ impl Inspector {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        bound_field(&self.fields, id, slot, placeholder, is_long, window, cx)
+        let Parts { store, overlays } = &self.parts;
+        let calendar = calendar::button(store, overlays, &self.fields, id, &slot, cx);
+        let field = bound_field(&self.fields, id, slot, placeholder, is_long, window, cx);
+        match calendar {
+            Some(calendar) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .child(field)
+                .child(calendar)
+                .into_any_element(),
+            None => field,
+        }
     }
 
     fn header(
@@ -321,7 +363,7 @@ impl Inspector {
                 reference_editor(id, &name, Wanted::Anything, false, &self.parts, cx)
             }
             AttributeValue::Image(_) => self.picture(id, key, &name, value, cx),
-            AttributeValue::Array(array) => values::array(self, id, key, &name, array, cx),
+            AttributeValue::Array(_) => values::array(self, id, key, &name, value, cx),
             AttributeValue::Binary(data) => values::binary(self, id, &name, data, cx),
             AttributeValue::Text(text) => div()
                 .child(text.to_string().chars().take(2000).collect::<String>())
@@ -346,10 +388,15 @@ impl Inspector {
             }
         };
         let mut kind = attribute_type(value).to_lowercase();
-        let unit = {
+        let (unit, digits) = {
             let node = self.store(cx).shown().get(id);
-            node.and_then(|node| unit_of(node, key).map(|unit| describe_unit(unit).to_string()))
+            let unit = node.and_then(|node| unit_of(node, key));
+            let unit = unit.map(|unit| describe_unit(unit).to_string());
+            (unit, node.map_or(0, |node| digits_of(node, key)))
         };
+        if digits > 0 {
+            kind = format!("decimal {kind}");
+        }
         if let Some(unit) = unit {
             kind = format!("{kind} in {unit}");
         }
@@ -607,6 +654,10 @@ impl Render for Inspector {
         let document = (selected == ROOT).then(|| self.document(&view, cx));
         self.fields.update(cx, |fields, _| fields.sweep());
         self.pictures.update(cx, |pictures, cx| pictures.sweep(cx));
+        self.tables.retain(|(_, is_used)| *is_used);
+        self.tables
+            .iter_mut()
+            .for_each(|(_, is_used)| *is_used = false);
         if let Some((id, slot)) = self.focus_next.take() {
             let field = self
                 .fields

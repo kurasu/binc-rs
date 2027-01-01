@@ -4,6 +4,7 @@ use crate::attributes::{AttributeValue, FromValue};
 use crate::comments::Comment;
 use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
+use crate::unit::Unit;
 
 /// A node together with the names of its document, for reading it. It is small, and can be copied. See
 /// [`NodeStore::node`].
@@ -54,11 +55,12 @@ impl<'a> NodeRef<'a> {
     /// The value of an attribute. `None` if there is no such attribute, or if it isn't a `T`, see [`FromValue`].
     pub fn get<T: FromValue<'a>>(self, attribute: &str) -> Option<T> {
         let id = self.nodes.attribute_names.get_index(attribute)?;
-        T::from_value(self.node.get_attribute(id)?)
+        let value = self.node.get_attribute(id)?;
+        T::from_value_with_digits(value, self.node.get_unit(id).map_or(0, |unit| unit.digits))
     }
 
     /// What the number or the array in an attribute is measured in (SP21), if it has a unit. See [`Node::get_unit`].
-    pub fn unit(self, attribute: &str) -> Option<&'a str> {
+    pub fn unit(self, attribute: &str) -> Option<&'a Unit> {
         let id = self.nodes.attribute_names.get_index(attribute)?;
         self.node.get_unit(id)
     }

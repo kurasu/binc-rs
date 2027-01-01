@@ -39,12 +39,16 @@ pub struct Deleted<'a> {
 impl Deleted<'_> {
     /// `None` for a path that is not in the trash, and for the directories that the trash itself needs
     pub fn read(path: &str) -> Option<Deleted<'_>> {
-        let (name, path) = path
-            .strip_prefix(TRASH)?
-            .strip_prefix('/')?
-            .split_once('/')?;
-        let time = time_of(name);
+        let (directory, path) = Deleted::split(path)?;
+        let time = time_of(&directory[TRASH.len() + 1..]);
         Some(Deleted { time, path })
+    }
+
+    /// The directory in the trash, and what was the path
+    pub(crate) fn split(path: &str) -> Option<(&str, &str)> {
+        let rest = path.strip_prefix(TRASH)?.strip_prefix('/')?;
+        let end = path.len() - rest.len() + rest.find('/')?;
+        Some((&path[..end], &path[end + 1..]))
     }
 }
 
@@ -166,8 +170,47 @@ impl Moves {
         found
     }
 
+    /// All that put something into the trash, each with its number: the directory there, and where the thing was
+    pub(crate) fn deletions(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        self.moves.iter().filter_map(|(number, (old, new))| {
+            let is_deleted = Deleted::read(new)?.path == old;
+            let directory = new.strip_suffix(old.as_str())?.strip_suffix('/')?;
+            is_deleted.then_some((directory, old.as_str(), *number))
+        })
+    }
+
+    pub(crate) fn last(&self) -> u64 {
+        self.last
+    }
+
+    /// Where something went that was at this path after the move with this number. Later things with the same path are others.
+    /// `None` if it was moved too often.
+    pub(crate) fn follow(&self, path: &str, after: u64) -> Option<String> {
+        let (mut path, mut after) = (path.to_string(), after);
+        for _ in 0..MAX_STEPS {
+            let Some(number) = self.next(&path, after) else {
+                return Some(path);
+            };
+            let (old, new) = &self.moves[&number];
+            path = after_move(&path, old, new).expect("it was found by this path");
+            after = number;
+        }
+        None
+    }
+
     /// Forget those that lead to nothing any more
     pub fn forget(&mut self, mut exists: impl FnMut(&str) -> bool) {
+        // What is in the trash has the rights of the folder where it was (SP27), which may be gone. Without the moves of that,
+        // the rights of a later folder with the same name would count.
+        let mut folders: BTreeMap<String, u64> = BTreeMap::new();
+        for (directory, item, number) in self.deletions() {
+            if exists(&format!("{directory}/{item}")) {
+                for (end, _) in item.match_indices('/') {
+                    let first = folders.entry(item[..end].to_string()).or_insert(number);
+                    *first = number.min(*first);
+                }
+            }
+        }
         let mut kept: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         self.moves = std::mem::take(&mut self.moves)
             .into_iter()
@@ -178,7 +221,8 @@ impl Moves {
                 let mut paths = ends.chain([new.len()]).map(|end| &new[..end]);
                 let below = format!("{new}/");
                 let mut later = kept.range(below.clone()..);
-                let is_needed = paths.any(|p| kept.contains_key(p))
+                let is_needed = folders.get(old).is_some_and(|first| first < number)
+                    || paths.any(|p| kept.contains_key(p))
                     || later.next().is_some_and(|(p, _)| p.starts_with(&below))
                     || exists(new);
                 if is_needed {

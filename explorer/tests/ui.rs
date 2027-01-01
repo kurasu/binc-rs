@@ -8,6 +8,7 @@ use binc::document::Document;
 use binc::node_id::NodeId;
 use binc::transaction::Transaction;
 use binc_explorer::app::{self, Explorer};
+use binc_explorer::frame::{Pretended, Request};
 use binc_explorer::icons::Icons;
 use binc_explorer::places::{Place, Recent};
 use binc_explorer::services::Services;
@@ -16,10 +17,11 @@ use binc_explorer::tree::node_title;
 use binc_explorer::values::set_from_file;
 use binc_explorer::widgets::Marks;
 use binc_login::Logins;
-use binc_repo::{Location, Repo, View};
+use binc_repo::{Location, Repo, Right, Rights, View, Who};
 use gpui::{
-    Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, Pixels, Point,
-    VisualTestAppContext, Window, WindowHandle, point, prelude::*, px, size,
+    Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels,
+    Point, ResizeEdge, Tiling, VisualTestAppContext, Window, WindowButton, WindowButtonLayout,
+    WindowHandle, point, prelude::*, px, size,
 };
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -370,6 +372,9 @@ fn values() {
         tx.set_bool(id, "is done", false)?;
         tx.set_attribute(id, "count", 7u8)?;
         tx.set_attribute_with_unit(id, "ratio", 0.5f64, "Cel")?;
+        tx.set_decimal(id, "price", "12.50".parse().unwrap(), "EUR")?;
+        let prices = binc::array::Array::new(&[2], &[1999i64, 50]).unwrap();
+        tx.set_attribute_with_unit(id, "prices", prices, binc::unit::Unit::new("EUR", 2))?;
         tx.set_attribute(id, "due", "2027-01-11".parse::<binc::time::Time>().unwrap())?;
         tx.set_attribute(id, "raw", (0..40u8).collect::<Vec<_>>())?;
         let table = binc::array::Array::new(&[3, 2], &[1f32, 2., 3., 4., 5., 6.]).unwrap();
@@ -400,6 +405,14 @@ fn values() {
     test.picture("wrong number");
     assert_eq!(test.text(id, "count"), "7");
     test.fill("field count", "12");
+    // 20 is never 0.20, and nothing is cut off
+    test.fill("field price", "19.999");
+    test.keys("enter");
+    assert_eq!(test.typed(id, "price"), "I64 1250");
+    test.picture("too many digits");
+    test.fill("field price", "20");
+    test.keys("enter");
+    assert_eq!(test.typed(id, "price"), "I64 2000");
     test.click("field ratio");
     assert_eq!(test.typed(id, "count"), "U8 12");
     test.keys("cmd-a");
@@ -408,7 +421,10 @@ fn values() {
     test.click("node 0");
     assert_eq!(test.typed(id, "ratio"), "F64 0.25");
     let view = test.view();
-    assert_eq!(view.nodes().node(id).unwrap().unit("ratio"), Some("Cel"));
+    assert_eq!(
+        view.nodes().node(id).unwrap().unit("ratio"),
+        Some(&"Cel".into())
+    );
     drop(view);
     test.click(&format!("node {id}"));
     test.click("field is done");
@@ -462,7 +478,6 @@ fn values() {
         Ok(())
     });
     test.click("cell 1 0");
-    test.keys("cmd-a");
     test.write("9");
     test.picture("table");
     test.keys("enter");
@@ -470,6 +485,116 @@ fn values() {
         panic!("no table");
     };
     assert_eq!(array.elements::<f32>().unwrap(), [1., 2., 9., 4., 5., 6.]);
+}
+
+/// Tables that are larger than the window, and than the memory
+fn tables() {
+    use binc::array::Array;
+    let mut test = Test::new();
+    test.click("start New");
+    let id = test.transact(|tx| {
+        let id = tx.add_node("measurement", ROOT)?;
+        tx.set_name(id, "Temperatures")?;
+        let large = Array::zeros(binc::array::ElementType::F32, &[1_000_000_000_000, 300])?;
+        tx.set_attribute(id, "large", large)?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let array = |test: &mut Test, name: &str| match test.value(id, name) {
+        Some(AttributeValue::Array(array)) => array,
+        _ => panic!("no array"),
+    };
+    // Typing in an element, and going on with the keys
+    test.click("cell 2 1");
+    test.write("1.5");
+    test.keys("tab");
+    test.write("2.5");
+    test.keys("enter");
+    test.write("nothing");
+    test.keys("enter");
+    test.picture("table wrong");
+    test.keys("escape");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[2, 1]), Some(1.5));
+    assert_eq!(large.get::<f32>(&[2, 2]), Some(2.5));
+    // The last row and the last column
+    test.keys("cmd-down cmd-right");
+    assert!(test.is_drawn("cell 999999999999 299"));
+    assert!(!test.is_drawn("cell 2 1"));
+    test.write("7");
+    test.keys("enter");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[999_999_999_999, 299]), Some(7.));
+    // Somewhere else, with the position and with the scroll bar
+    test.click("position");
+    test.fill("input Position", "1000000000000, 0");
+    test.click("accept");
+    assert!(test.is_drawn("accept"), "it is outside");
+    test.fill("input Position", "123456789, 10");
+    test.click("accept");
+    assert!(test.is_drawn("cell 123456789 10"));
+    let top = test.part_of("scroll 0", (0.5, 0.01));
+    test.click_at(top, MouseButton::Left);
+    assert!(test.is_drawn("cell 0 10"));
+    // All of it would be more than any computer has
+    test.click("cell 2 10");
+    test.keys("cmd-a backspace cmd-c");
+    let large = array(&mut test, "large");
+    assert_eq!(large.get::<f32>(&[2, 1]), Some(1.5));
+    test.picture("table too large");
+    // In the place of the tree
+    test.click("enlarge");
+    assert!(!test.is_drawn("node 1"));
+    test.keys("cmd-up cmd-left down down right");
+    test.picture("table large");
+    test.write("4");
+    test.keys("enter");
+    assert_eq!(array(&mut test, "large").get::<f32>(&[2, 1]), Some(4.));
+    test.keys("cmd-z");
+    assert_eq!(array(&mut test, "large").get::<f32>(&[2, 1]), Some(1.5));
+    test.keys("escape");
+    assert!(test.is_drawn("node 1"));
+
+    // More dimensions, rows, and the clipboard
+    test.transact(|tx| {
+        tx.remove_attribute(id, "large")?;
+        let numbers: Vec<u16> = (0..2 * 30 * 5).collect();
+        tx.set_attribute(id, "layers", Array::new(&[2, 30, 5], &numbers)?)
+    });
+    assert!(test.is_drawn("cell 0 0"));
+    test.click("Next 0");
+    test.click("cell 1 1");
+    test.keys("shift-down shift-right cmd-c");
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("156\t157\n161\t162"));
+    test.picture("table layers");
+    test.click("cell 4 2");
+    test.keys("right cmd-v");
+    let layers = array(&mut test, "layers");
+    assert_eq!(layers.get::<u16>(&[1, 5, 4]), Some(162));
+    assert_eq!(layers.get::<u16>(&[0, 5, 4]), Some(29));
+    // It doesn't fit there
+    test.keys("right cmd-v");
+    assert_eq!(layers.to_bytes(), array(&mut test, "layers").to_bytes());
+    test.right_click("cell 4 4");
+    test.picture("menu of a table");
+    test.click("choice Add a row below");
+    assert_eq!(array(&mut test, "layers").size(), [2, 31, 5]);
+    test.right_click("cell 5 4");
+    test.click("choice Remove the column");
+    let layers = array(&mut test, "layers");
+    assert_eq!(layers.size(), [2, 31, 4]);
+    assert_eq!(layers.get::<u16>(&[1, 5, 3]), Some(0));
+    assert_eq!(layers.get::<u16>(&[1, 6, 3]), Some(161));
+    // Somebody else adds a row while one types
+    test.click("cell 2 2");
+    test.write("5");
+    test.transact(|tx| tx.cut_array(id, "layers", 1, 0..1));
+    test.keys("enter");
+    assert_eq!(array(&mut test, "layers").get::<u16>(&[1, 2, 2]), Some(167));
+    test.picture("table changed");
+    test.keys("enter");
+    assert_eq!(array(&mut test, "layers").get::<u16>(&[1, 2, 2]), Some(5));
 }
 
 /// Dragging, the menu of a node, and columns
@@ -698,6 +823,160 @@ fn events() {
     test.picture("an event that never takes place");
     test.store(|store, cx| store.select(node(9), cx));
     test.picture("a change of a wrong time");
+}
+
+/// One time and all that follow, and rules that aren't usual
+fn rules() {
+    let mut test = Test::new();
+    test.click("start New");
+    let at = |text: &str| text.parse::<binc::time::Time>().unwrap();
+    let id = test.transact(|tx| {
+        let id = tx.add_node("binc.event", ROOT)?;
+        tx.set_name(id, "Choir")?;
+        tx.set_string(id, "location", "Church")?;
+        // Far away, so that the day of the test doesn't matter
+        tx.set_attribute(id, "start", at("2090-01-27T19:00[Europe/Berlin]"))?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let rule = |test: &mut Test, id| test.text(id, "repeat");
+    let open = |test: &mut Test| {
+        test.click("choice of repeat 1");
+        test.click("choice Another rule…");
+    };
+    open(&mut test);
+    test.picture("rule dialog");
+    test.click("rule last");
+    test.click("rule Friday");
+    test.picture("rule last Friday");
+    test.click("accept");
+    assert_eq!(rule(&mut test, id), "FREQ=MONTHLY;BYDAY=-1FR");
+    test.picture("event with last Friday");
+
+    // It starts with what is there
+    open(&mut test);
+    test.click("rule year");
+    test.click("rule day from Monday to Friday");
+    test.click("rule Mar");
+    test.fill("input interval", "2");
+    test.picture("rule for years");
+    test.keys("enter");
+    let text = "FREQ=YEARLY;INTERVAL=2;BYMONTH=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1";
+    assert_eq!(rule(&mut test, id), text);
+    test.picture("event with a long rule");
+    open(&mut test);
+    test.click("rule months");
+    test.click("rule Days");
+    test.fill("input days of the month", "1, 40");
+    test.click("accept");
+    assert!(test.is_drawn("accept"), "there is no day 40");
+    test.picture("rule with a wrong day");
+    test.fill("input days of the month", "1, last");
+    test.fill("input interval", "1");
+    test.click("accept");
+    assert_eq!(rule(&mut test, id), "FREQ=MONTHLY;BYMONTHDAY=1,-1");
+    open(&mut test);
+    test.click("rule week");
+    test.click("rule Mon");
+    test.picture("rule for weeks");
+    test.click("accept");
+    // The start is on a Friday
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;BYDAY=MO,FR");
+    open(&mut test);
+    test.keys("escape");
+    assert!(!test.is_drawn("accept"));
+
+    // One time is cancelled, and everything from the one before it gets another place
+    test.transact(|tx| tx.set_string(id, "repeat", "FREQ=WEEKLY;COUNT=6"));
+    assert!(!test.is_drawn("change from time 0"));
+    test.click("cancel time 3");
+    test.click("change from time 2");
+    let new = test.read(Store::selected);
+    assert_ne!(new, id);
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;UNTIL=20900203T180000Z");
+    assert_eq!(rule(&mut test, new), "FREQ=WEEKLY;COUNT=4");
+    assert_eq!(
+        test.text(new, "start"),
+        "2090-02-10T19:00:00[Europe/Berlin]"
+    );
+    assert_eq!(test.text(new, "location"), "Church");
+    assert_eq!(test.view().get(new).unwrap().children.len(), 1);
+    test.fill("field location", "School");
+    test.picture("event from one time on");
+    assert_eq!(test.text(id, "location"), "Church");
+    test.keys("escape");
+    test.act(app::Undo);
+    test.act(app::Undo);
+    assert_eq!(rule(&mut test, id), "FREQ=WEEKLY;COUNT=6");
+    assert!(test.view().get(new).is_none());
+}
+
+/// Days that are chosen and not typed
+fn calendar() {
+    let today = binc_explorer::services::today().unwrap();
+    let mut test = Test::new();
+    test.click("start New");
+    let at = |text: &str| text.parse::<binc::time::Time>().unwrap();
+    let (event, person, other) = test.transact(|tx| {
+        let event = tx.add_node("binc.event", ROOT)?;
+        tx.set_attribute(event, "start", at("2027-01-27T19:00[Europe/Berlin]"))?;
+        tx.set_string(event, "repeat", "FREQ=WEEKLY")?;
+        let person = tx.add_node("binc.person", ROOT)?;
+        let other = tx.add_node("thing", ROOT)?;
+        tx.set_attribute(other, "built", at("2027-01-27"))?;
+        tx.set_attribute(other, "length", at("PT1H"))?;
+        Ok((event, person, other))
+    });
+    test.store(|store, cx| store.select(event, cx));
+    test.click("calendar start");
+    test.picture("calendar");
+    test.click("Next month");
+    test.click("day 2027-02-10");
+    let start = "2027-02-10T19:00:00[Europe/Berlin]";
+    assert_eq!(test.text(event, "start"), start);
+    assert!(!test.is_drawn("years"));
+    // With the keys, and what was typed before counts
+    test.fill("field start", "2027-05-31 08:00");
+    test.click("calendar start");
+    test.keys("pagedown right down enter");
+    assert_eq!(test.text(event, "start"), "2027-07-08T08:00:00");
+    test.click("calendar start");
+    test.keys("left escape");
+    assert_eq!(test.text(event, "start"), "2027-07-08T08:00:00");
+
+    test.click("end of the rule");
+    test.click("choice On a day…");
+    test.click("Next month");
+    test.click("years");
+    test.click("year 2028");
+    test.picture("calendar for the end of a rule");
+    let month = test
+        .cx
+        .update(|_| binc_explorer::services::today().unwrap());
+    let (_, month, _) = month.date().unwrap();
+    let month = month % 12 + 1;
+    test.click(&format!("day 2028-{month:02}-15"));
+    test.picture("end of a rule on a day");
+    test.click("accept");
+    let rule = test.text(event, "repeat");
+    assert!(rule.starts_with("FREQ=WEEKLY;UNTIL=2028"), "{rule}");
+
+    test.store(|store, cx| store.select(person, cx));
+    test.click("calendar birthday");
+    test.click("Earlier years");
+    test.click("Earlier years");
+    test.picture("calendar for a birthday");
+    test.click("year 1985");
+    let (_, month, _) = today.date().unwrap();
+    test.click(&format!("day 1985-{month:02}-03"));
+    let birthday = format!("Time 1985-{month:02}-03");
+    assert_eq!(test.typed(person, "birthday"), birthday);
+
+    test.store(|store, cx| store.select(other, cx));
+    assert!(!test.is_drawn("calendar length"));
+    test.click("calendar built");
+    test.click("today");
+    assert_eq!(test.text(other, "built"), today.to_string());
 }
 
 /// Tasks, people and events can be added anywhere, but in a document of another application only after a question
@@ -991,6 +1270,94 @@ fn history() {
 }
 
 /// Finding, the list of commands, and the question before changes are lost
+/// As with GNOME and Wayland, where programs draw the title bar
+fn title_bar() {
+    let mut test = Test::open(&example("tasks"));
+    assert!(!test.is_drawn("window close") && !test.is_drawn("edge Top"));
+    let pretend = |test: &mut Test, tiling, layout| {
+        test.cx.update(|cx| {
+            cx.set_global(Pretended {
+                tiling,
+                layout,
+                controls: Default::default(),
+                asked: vec![],
+            })
+        });
+        test.draw();
+    };
+    let asked = |test: &mut Test| {
+        let asked = |cx: &mut App| std::mem::take(&mut cx.global_mut::<Pretended>().asked);
+        test.cx.update(asked)
+    };
+    pretend(&mut test, Tiling::default(), None);
+    test.picture("title bar");
+
+    // The bar moves the window, but what is in it doesn't
+    let (any, none, left) = (test.any(), Modifiers::default(), MouseButton::Left);
+    let free = test.part_of("toolbar", (0.5, 0.5));
+    test.click_at(free, left);
+    assert_eq!(asked(&mut test), []);
+    test.drag("toolbar", "node 14", (0.5, 0.5));
+    assert_eq!(asked(&mut test), [Request::Move]);
+    test.drag("search", "node 14", (0.5, 0.5));
+    test.drag("button undo", "node 14", (0.5, 0.5));
+    test.drag("node 1", "toolbar", (0.5, 0.5));
+    assert_eq!(asked(&mut test), []);
+    test.click_at(free, MouseButton::Right);
+    assert_eq!(asked(&mut test), [Request::Menu(free)]);
+    for click_count in [1, 2] {
+        let down = MouseDownEvent {
+            button: left,
+            position: free,
+            modifiers: none,
+            click_count,
+            first_mouse: false,
+        };
+        test.cx.simulate_event(any, down);
+        test.cx.simulate_mouse_up(any, free, left, none);
+    }
+    assert_eq!(asked(&mut test), [Request::Maximize]);
+
+    test.click("window minimize");
+    test.click("window maximize");
+    assert_eq!(asked(&mut test), [Request::Minimize, Request::Maximize]);
+    test.click("edge Left");
+    test.click("edge BottomRight");
+    let edges = [ResizeEdge::Left, ResizeEdge::BottomRight];
+    assert_eq!(asked(&mut test), edges.map(Request::Resize));
+
+    // Inside of the margin and the border
+    let before = test.part_of("toolbar", (0., 0.));
+    assert_eq!(before, point(px(11.), px(11.)));
+
+    // At the left half of the screen, with the buttons where somebody wants them
+    let layout = WindowButtonLayout {
+        left: [Some(WindowButton::Close), None, None],
+        right: [Some(WindowButton::Maximize), None, None],
+    };
+    let half = Tiling {
+        right: false,
+        ..Tiling::tiled()
+    };
+    pretend(&mut test, half, Some(layout));
+    assert!(test.is_drawn("edge Right") && !test.is_drawn("edge Left"));
+    assert!(!test.is_drawn("window minimize"));
+    test.act(app::SwitchColors);
+    test.picture("title bar at the side");
+    pretend(&mut test, Tiling::tiled(), None);
+    assert!(!test.is_drawn("edge Right"));
+    assert_eq!(test.part_of("toolbar", (0., 0.)), point(px(0.), px(0.)));
+    test.picture("title bar maximized");
+
+    // Closing asks about changes, as everywhere
+    pretend(&mut test, Tiling::default(), None);
+    test.transact(|tx| tx.set_name(node(1), "Summer party"));
+    test.click("window close");
+    test.picture("title bar question");
+    test.click("answer Don't save");
+    assert!(test.cx.update_window(any, |_, _, _| {}).is_err());
+}
+
 fn commands() {
     let mut test = Test::open(&example("tasks"));
     test.keys("cmd-f");
@@ -1152,6 +1519,44 @@ fn server_config(name: &str) -> binc_server::Config {
     binc_server::Config::new(files, "127.0.0.1:0".parse().unwrap())
 }
 
+/// A folder in which somebody else decides who may do what (SP27)
+fn rights() {
+    let server = binc_server::start(server_config("rights")).unwrap();
+    let folder = format!("binc://{}/team", server.address);
+    // Nobody has logged in here, so the group is only there because somebody must be able to change the rights
+    let group = (Who::Group("group".to_string()), Right::Manage);
+    let set = |repo: &Repo, right| {
+        let rights = Rights(vec![(Who::Everybody, right), group.clone()]);
+        repo.set_rights(&folder, &rights).unwrap();
+    };
+    let repo = Repo::new();
+    set(&repo, Right::Manage);
+    let address = format!("{folder}/tasks.binc");
+    let doc = repo.open(example("tasks").to_str().unwrap()).unwrap();
+    doc.upload(&address).unwrap();
+
+    let mut test = Test::new();
+    test.keys("cmd-k");
+    test.fill("input Address", &address);
+    test.click("accept");
+    test.wait("document on the server", |store| {
+        is_live(store) && store.is_editable()
+    });
+    test.store(|store, cx| store.expand_all(cx));
+    set(&repo, Right::Read);
+    test.wait("the right", |store| !store.is_editable());
+    test.picture("only for reading");
+    let text = test.read(|store| store.refusal());
+    assert_eq!(text, Some("You may only read this document."));
+    test.click("node 6");
+    let name = test.name(node(6));
+    test.keys("backspace");
+    test.keys("f2");
+    test.write("x");
+    test.keys("enter");
+    assert_eq!(test.name(node(6)), name);
+}
+
 /// Uploading, folders on a server, and two people in one document
 fn servers() {
     let mut config = server_config("server");
@@ -1235,11 +1640,19 @@ fn servers() {
     test.wait("the end of the connection", |store| {
         store
             .status()
-            .is_some_and(|s| matches!(s.server, binc_repo::ServerStatus::Offline(_)))
+            .is_some_and(|s| s.text.starts_with("No program answers at 127.0.0.1."))
     });
     test.click("node 8");
     test.fill("field name", "Hire two bands");
     test.picture("offline");
+    test.click("copy message");
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.unwrap().contains("Connection refused"));
+    other.keys("cmd-k");
+    other.fill("input Address", &url);
+    other.click("accept");
+    other.wait_for("problem");
+    other.picture("no server");
     assert!(!test.read(Store::would_lose_changes));
     let server = binc_server::start(config).unwrap();
     test.click("notice Try again");
@@ -1636,23 +2049,58 @@ fn speed() {
         test.draw();
     });
     assert!(last.index() > 0);
+
+    // A table that is larger than the memory, in the place of the tree
+    let mut test = Test::new();
+    test.store(|store, cx| store.create(cx));
+    let id = test.transact(|tx| {
+        let id = tx.add_node("measurement", ROOT)?;
+        let size = [1_000_000_000_000, 300];
+        let large = binc::array::Array::zeros(binc::array::ElementType::F32, &size)?;
+        tx.set_attribute(id, "large", large)?;
+        Ok(id)
+    });
+    test.store(|store, cx| store.select(id, cx));
+    let app = test.app.clone();
+    test.cx
+        .update_window(test.any(), |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.inspector().clone().update(cx, |inspector, cx| {
+                    let table = inspector.table(id, "large", cx);
+                    table.update(cx, |table, cx| table.enlarge(true, window, cx));
+                });
+            });
+        })
+        .unwrap();
+    test.draw();
+    timed("draw a large table", || test.draw());
+    timed("go to its last row", || test.keys("cmd-down"));
+    timed("set an element", || {
+        test.write("7");
+        test.keys("enter");
+    });
 }
 
 fn main() {
-    let all: [(&str, fn()); 17] = [
+    let all: [(&str, fn()); 22] = [
         ("typing", typing),
         ("values", values),
+        ("tables", tables),
         ("mouse", mouse),
         ("tasks", tasks),
         ("events", events),
+        ("rules", rules),
+        ("calendar", calendar),
         ("adding", adding),
         ("people", people),
         ("bookmarks", bookmarks),
         ("comments", comments),
         ("history", history),
         ("commands", commands),
+        ("title_bar", title_bar),
         ("files", files),
         ("servers", servers),
+        ("rights", rights),
         ("moving", moving),
         ("login", login),
         ("unclear", unclear),

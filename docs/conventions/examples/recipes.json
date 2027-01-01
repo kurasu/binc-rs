@@ -1,0 +1,62 @@
+{
+  "people": [],
+  "tasks": [{ "node": 16, "name": "Buy flour", "status": "needs-action" }],
+  "events": [],
+  "bookmarks": [{ "node": 11, "name": "Where it is from", "url": "https://example.com/bread" }],
+  "folders": [
+    { "node": 1, "name": "Baking" },
+    { "node": 12, "name": "If you like" }
+  ],
+  "recipes": [
+    {
+      "node": 2,
+      "name": "Flat bread",
+      "text": "For a large pan",
+      "yield": "6 pieces",
+      "prep-time": "PT15M",
+      "cook-time": "PT10M",
+      "total-time": "PT1H25M",
+      "added": "2026-12-27T10:00:00Z",
+      "links": [11],
+      "tags": ["quick"],
+      "ingredients": [
+        { "node": 3, "name": "flour", "amount": "300 g" },
+        { "node": 4, "name": "water", "amount": "180 ml", "text": "lukewarm" },
+        { "node": 5, "name": "salt", "amount": "1 pinch" },
+        { "node": 13, "name": "sesame", "amount": "a little" }
+      ],
+      "steps": [
+        { "node": 6, "text": "Mix everything, and knead for five minutes." },
+        {
+          "node": 7,
+          "name": "Rest",
+          "text": "Cover it, and wait for an hour.",
+          "photo": { "format": "PNG", "bytes": 69 }
+        }
+      ],
+      "parts": [
+        {
+          "node": 8,
+          "name": "For the top",
+          "ingredients": [
+            { "node": 9, "name": "garlic", "amount": "2-3 cloves", "text": "finely chopped" }
+          ],
+          "steps": [{ "node": 10, "text": "Fry it with the bread." }]
+        }
+      ]
+    },
+    {
+      "node": 14,
+      "name": "Herb butter",
+      "ingredients": [{ "node": 15, "name": "butter", "amount": "1/2 cup" }]
+    },
+    { "node": 17, "name": "Plum cake", "photo": { "format": "PNG", "bytes": 69 } },
+    {
+      "node": 18,
+      "name": "Soup stock",
+      "total-time": "P2D",
+      "ingredients": [{ "node": 19, "name": "1 bunch of carrots, peeled" }]
+    },
+    { "node": 20, "name": "Unknown values" }
+  ]
+}

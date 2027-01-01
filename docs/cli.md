@@ -1,6 +1,6 @@
 # A new command line for binc
 
-Status: **accepted** by the owner on 2026-12-22. Steps 0 to 5 are built, and only the installation is left. The commands are described [below](#commands-as-they-are-built). The versions of libraries were looked up on that day.
+Status: **accepted** by the owner on 2026-12-22. Steps 0 to 5 are built. The last one, the installation, is [prepared](#getting-it-as-it-is-prepared), but nothing is published. The commands are described [below](#commands-as-they-are-built). The versions of libraries were looked up on that day.
 
 ## Why
 
@@ -105,6 +105,7 @@ lists their ids.
 | `edit` | Read many edits from the input, as JSON, and make them one transaction | |
 | `comment` | Add, answer, resolve | |
 | `rename` (or `move`), `delete`, `restore`, `trash` | Documents and folders on a server ([SP18](spec-proposals/sp18-move-and-delete.md)). `mv` and `rm` are for nodes. | |
+| `rights` | Who may do what in a folder on a server ([SP27](spec-proposals/sp27-rights.md)) | |
 | `source` | List the other documents to which this one refers, or add one ([SP17](spec-proposals/sp17-references.md)) | |
 | `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
 | `watch` | Print changes as they happen | |
@@ -175,7 +176,7 @@ binc-cli ── commands      binc-explorer
 | **3. Live editing** | Editing, presence, comments, undo, unclear changes | Two terminals and the explorer edit one document, and the server is killed meanwhile |
 | **4. Commands** | The table above, `--json`, exit codes, completion | A script makes, edits and compares documents, on files and on a server, in the tests |
 | **5. History and polish** | The line of history, pictures, effects, themes, help | A recording of 30 seconds that makes somebody want to try it |
-| **6. Getting it** | Programs for macOS, Linux and Windows, made by `cargo-dist`, and a Homebrew formula | One line installs it. This means to publish, so it needs your decision then. |
+| **6. Getting it** | Programs for macOS, Linux and Windows, and a Homebrew formula. **Prepared 2027-01-01.** | One line installs it. This means to publish, so it needs your decision then. |
 
 ### The trial
 
@@ -292,6 +293,12 @@ binc restore binc://nas.local/team/plan.binc
 `rename` corrects the relative addresses of sources (SP17) in a document that gets into another folder. `delete` asks before something in the trash is removed for good, or needs `--yes`. `restore` takes the old address or the one in the trash,
 and also a new one.
 
+`rights` shows who may do what in a folder, or changes it. Somebody without a right after the `=` loses it. A folder that isn't there is made, so nobody can look into it before:
+
+```bash
+binc rights binc://nas.local/accounts "Ann Berg=manage" group:family=read
+```
+
 ### History and polish, as it is built
 
 Step 5 came before step 4. The recording is [binc.gif](binc.gif), of the real program with a real server that is killed in between.
@@ -346,9 +353,12 @@ Known limits:
   `cat DOCUMENT ATTRIBUTE` everything.
 - **Units** ([SP21](spec-proposals/sp21-units.md)) are next to the value, if it has one: `{"type": "f64", "value": 82.5, "unit": "kg"}`. They are written the same way, or as `binc set a.binc#1 weight=82.5 --unit weight=kg`. Without that, the unit stays, and an empty one removes it. `cat a.binc#1 weight` prints only
   the number. In `diff`, a unit that is different is a change of its own. The full-screen program and the explorer show units, but can't change them yet.
+- **Exact numbers** ([SP24](spec-proposals/sp24-decimal.md)), such as amounts of money, are text with their digits: `{"type": "i64", "value": "12.50", "unit": "EUR", "digits": 2}`. They are written the same way, or as `binc set a.binc#1 price:decimal=12.50 --unit price=EUR`. After that, `price=20` is 20.00, and
+  `price=19.999` is an error. In `diff`, a unit has `old_digits` and `new_digits`.
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
 - `rename` and `restore` print `{"address": …, "corrected_sources": 1}`, and `delete` `{"address": …, "forever": false}` for each address. `trash` prints one object for each thing in it: `address` in the trash, `old_address`,
   `deleted` in milliseconds since 1970 or null, `directory` and `type`.
+- `rights` prints `{"who": "person", "name": "Ann Berg", "may": "write"}` for each. `who` is `person`, `group` or `everybody`, and `may` is `read`, `write` or `manage`.
 - References ([SP17](spec-proposals/sp17-references.md)) are `{"type": "reference", "value": "People#2", "node": 2, "name": "Walter Sobchak", "source": {"id": 1, "document": …, "name": "People", "address": "people.binc"}}`,
   without `source` for a node of the same document. To write one, the `value` is enough, also with names, such as `/Soups/Leek`, or the `node` with the `source`.
 - Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.
@@ -384,6 +394,73 @@ The first frame should appear in less than 100 ms, before any answer from a serv
 - `ratatui-image` and terminals disagree about details. Pictures are optional, so a problem there never stops a release.
 - Taking `binc-view` out of the explorer can break it. Its tests stay as they are, and have to pass.
 - It is easy to add effects for ever. They are in step 5 for that reason.
+
+### Getting it, as it is prepared
+
+**Nothing is published yet.** A tag such as `v0.1.0` starts [`release.yml`](../.github/workflows/release.yml), which makes a *draft* of a release on GitHub. Nobody
+else sees it until you publish it. It has:
+
+- An archive for each system, with `binc`, `binc-server` and the license: macOS (Apple silicon and Intel), Linux (x86-64 and ARM, with glibc 2.35 or newer, such as
+  Ubuntu 22.04 and Debian 12) and Windows (x86-64). Those for macOS and Linux also have completions for bash, fish and zsh.
+- `SHA256SUMS`. All of them are built with the versions of dependencies in `Cargo.lock`.
+- `binc.rb`, the Homebrew formula with the right checksums, made from [`packaging/binc.rb`](../packaging/binc.rb).
+
+**Not `cargo-dist`,** as this plan said at first. It is maintained (0.34.0 is from November 2026), but it makes the workflow itself, and regards every change to that as an error. So it has to be
+installed to prepare or change anything, and its version has to be kept up to date. To put the formula into its repository, it wants a token that can write to all of your repositories, and its page about Homebrew doesn't mention completions.
+Ours has about 100 lines and two short scripts, and uses only actions by GitHub. What we do without is an installer for `curl | sh`, and one for Windows.
+
+#### Publishing
+
+1. Set the same `version` in `cli/Cargo.toml` and `server/Cargo.toml`. The workflow stops if the tag is another one.
+2. Push the commit, and wait until the checks in `rust.yml` are green. Those for Windows and for the explorer are new, and have never run.
+3. Make the tag and push it:
+
+   ```bash
+   git tag v0.1.0
+   ```
+
+   ```bash
+   git push origin v0.1.0
+   ```
+
+4. Wait for the workflow *Release* under [Actions](https://github.com/kurasu/binc-rs/actions), and look at the draft under [Releases](https://github.com/kurasu/binc-rs/releases). Try a program from it. If something is wrong, delete the draft and the tag,
+   and start again:
+
+   ```bash
+   git push --delete origin v0.1.0
+   ```
+
+   ```bash
+   git tag --delete v0.1.0
+   ```
+
+5. Press *Publish release*. From then on, the addresses in the formula work. They need the repository to be public.
+6. The first time, make a public repository `kurasu/homebrew-tap` on GitHub. Put `binc.rb` from the release into it, as `Formula/binc.rb`, now and after every release.
+7. Try the one line, and add it to the README:
+
+   ```bash
+   brew install kurasu/tap/binc
+   ```
+
+#### To decide
+
+- **`Cargo.lock`.** Decided 2027-01-01: it is committed, and so is `explorer/Cargo.lock`. So a release has the dependencies that were tested. They only get newer with `cargo update`, also when there is a fix for a security problem.
+- **Signatures.** The programs aren't signed by Apple or Microsoft. With Homebrew or `curl` that doesn't matter, but macOS refuses programs that were downloaded with a browser until somebody allows them in the settings, and Windows warns. Signing needs
+  paid accounts.
+- **crates.io.** The crates have a license, a description and the repository, but they depend on each other only by path. To publish them there, those need versions too.
+
+#### What was tried
+
+On a Mac with Apple silicon: the release build, the archive, the formula with the checksums of made-up archives, and the completions from the archive in zsh and fish. For the other systems:
+
+| System | What was tried |
+|---|---|
+| macOS, Intel | Both programs compile and link. They weren't started, because this Mac has no Rosetta. |
+| Linux, x86-64 and ARM | Both compile and link, with Zig in place of the compiler there and glibc 2.35. They weren't started. |
+| Windows | Both pass the compiler's checks and Clippy, also their tests. They weren't linked, and no C code was compiled. |
+
+Not tried: the workflows themselves, installing with Homebrew, and running anything on Windows. By reading, three mistakes were found in how the server used files there, and fixed: it couldn't start, it didn't lock documents, and it
+couldn't move a folder in which something had just been changed. Known limits on Windows: completion only knows paths with `/`, and a document that is open in one program can't be read by others.
 
 ## Later, or not at all
 

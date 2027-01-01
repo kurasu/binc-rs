@@ -5,6 +5,7 @@ use crate::comments::{Comment, CommentId};
 use crate::node_id::NodeId;
 use crate::node_store::{Node, NodeStore};
 use crate::reverse::is_same_value;
+use crate::unit::Unit;
 use std::collections::{BTreeSet, HashMap};
 
 /// A difference of one node. Names of attributes, types and tags are those after the change.
@@ -31,8 +32,8 @@ pub enum Difference {
     /// What an attribute is measured in (SP21). Not mentioned if the attribute itself is new or gone.
     Unit {
         id: usize,
-        old: Option<String>,
-        new: Option<String>,
+        old: Option<Unit>,
+        new: Option<Unit>,
     },
     Tag {
         id: usize,
@@ -148,8 +149,8 @@ fn compare_content(old: &Node, new: &Node, result: &mut Vec<(NodeId, Difference)
         if values.0.is_some() && values.1.is_some() && units.0 != units.1 {
             add(Difference::Unit {
                 id,
-                old: units.0.map(str::to_string),
-                new: units.1.map(str::to_string),
+                old: units.0.cloned(),
+                new: units.1.cloned(),
             });
         }
     }

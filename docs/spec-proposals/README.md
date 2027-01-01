@@ -89,9 +89,31 @@ any other one, a program opens the document read-only. binc-rs already did both.
 
 ## Round 14
 
-**Accepted by the spec owner on 2026-12-27:** [SP21](sp21-units.md), the unit of an attribute with a number or an array, as an operation of its own, with the id 167. It is in the [draft of binc v1.2](binc-v1.2.md). Implemented in binc-rs and the other four libraries, with [two rules changed](sp21-units.md#changed-while-it-was-built).
+**Accepted by the spec owner on 2026-12-27:** [SP21](sp21-units.md), the unit of an attribute with a number or an array, as an operation of its own, with the id 167. It was in the draft of v1.2 until [round 16](#round-16). Implemented in binc-rs and the other four libraries, with [two rules changed](sp21-units.md#changed-while-it-was-built).
 
-Also open: the other [decisions](live-sync-protocol.md#to-be-decided) about the full text of the live sync protocol.
+The full text of the live sync protocol is accepted as well, with all of its [additions](live-sync-protocol.md#decisions), since 2027-01-01.
+
+## Round 15
+
+**Accepted by the spec owner on 2027-01-01,** both as additions to the live sync protocol that need no new version:
+
+- [SP26](sp26-following.md), following a folder: the server tells what changes there. Built.
+- [SP27](sp27-rights.md), rights for each folder, and names that belong to one person. Built. The right to only add things waits for SP28.
+
+## Round 16
+
+**Accepted by the spec owner on 2027-01-02:** [SP24](sp24-decimal.md), exact numbers, such as amounts of money. The unit has one more field that says how many digits are behind the point. With it, units ([SP21](sp21-units.md)) moved from v1.2 to [v1.1](binc-v1.1.md), so that every program that knows the one also knows the other.
+
+## To be decided
+
+Written on 2027-01-01, and nothing of it is built. Each has its questions at the end.
+
+| Proposal | What | For |
+|---|---|---|
+| [SP22](sp22-files.md) | Files next to a document | v1.2 |
+| [SP23](sp23-marks.md) | Marks on ranges of a text | v1.2 |
+| [SP25](sp25-conditions.md) | Conditions on a change | version 3 of the live sync protocol |
+| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | the right `add` of SP27. Where it should be stored whose node it is: [a comparison](sp28-comparison.md). |
 
 ## What changed from the roadmap
 

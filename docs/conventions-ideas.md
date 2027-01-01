@@ -1,6 +1,6 @@
 # Ideas for more conventions
 
-Status: **a contemplation** of 2026-12-27, which the spec owner asked for. **Nothing here is decided or built,** except for [`about`](conventions/about.md), which was accepted on the same day. For the first seven, there are drafts. The [questions](#questions-for-the-spec-owner) are at the end.
+Status: **a contemplation** of 2026-12-27, which the spec owner asked for. The first seven have pages of their own, and **the spec owner has accepted all of them,** [`about`](conventions/about.md) on the same day and the others on 2027-01-01. **Nothing else here is decided or built.** The [questions](#questions-for-the-spec-owner) are at the end.
 
 Which other data could several applications share, beyond [tasks, events, people, bookmarks and folders](conventions.md)?
 
@@ -8,20 +8,20 @@ Which other data could several applications share, beyond [tasks, events, people
 
 ## Summary
 
-- **Six of the seven drafts work with v1.1 as it is,** and the one for arrays needs units. They complete contacts, add recipes and data, and have the small parts that everything needs: a place, a file, a reminder.
-- **Units are a part of the format,** by the spec owner's decision: [Set Unit](spec-proposals/sp21-units.md) for any number or array. The draft for arrays uses it. Exact numbers for money are still missing.
+- **Six of the first seven work with v1.1 as it is,** and the one for arrays needs units. They complete contacts, add recipes and data, and have the small parts that everything needs: a place, a file, a reminder.
+- **Units are a part of the format,** by the spec owner's decision: [Set Unit](spec-proposals/sp21-units.md) for any number or array. The one for arrays uses it. Since 2027-01-02, it can also say how many digits are behind the point, which makes [exact numbers](spec-proposals/sp24-decimal.md) for money.
 - **Notes are the largest gap** for collecting, and the reason to finish the texts of v1.2.
 - **Many ideas need no type.** A project is a task with tasks in it, a shopping list is a list of tasks, and a trip is a folder.
 
 | | Candidate | Verdict | Reason |
 |---|---|---|---|
-| 1 | [Organization](conventions/organization.md) | **Now,** draft | Without it, an import of an address book makes people of companies |
-| 2 | [Place](conventions/place.md) | **Now,** draft | Something to remember by itself, and events have one |
-| 3 | [Recipe](conventions/recipe.md) | **Now,** draft | Collected for years, a good standard, and many programs |
-| 4 | [Array with a meaning](conventions/array.md) | **With [units](spec-proposals/sp21-units.md),** draft | The format has the numbers, and gets their units. Axes are all that is missing to plot them elsewhere. |
-| 5 | [File](conventions/file.md) | **Now,** draft, for small ones | Invoices, warranties, tickets. Large ones follow with v1.2. |
+| 1 | [Organization](conventions/organization.md) | **Accepted** | Without it, an import of an address book makes people of companies |
+| 2 | [Place](conventions/place.md) | **Accepted** | Something to remember by itself, and events have one |
+| 3 | [Recipe](conventions/recipe.md) | **Accepted** | Collected for years, a good standard, and many programs |
+| 4 | [Array with a meaning](conventions/array.md) | **Accepted,** with [units](spec-proposals/sp21-units.md) | The format has the numbers, and gets their units. Axes are all that is missing to plot them elsewhere. |
+| 5 | [File](conventions/file.md) | **Accepted,** for small ones | Invoices, warranties, tickets. Large ones follow with v1.2. |
 | 6 | [`about`, and a reference next to a text](conventions/about.md) | **Accepted,** two rules | 1, 2, 5 and 7 use them |
-| 7 | [Reminder](conventions/reminder.md) | **Now,** draft | The first thing that a second calendar misses |
+| 7 | [Reminder](conventions/reminder.md) | **Accepted** | The first thing that a second calendar misses |
 | 8 | [Notes and text documents](#8-notes-and-text-documents) | First with v1.2 | The most shared of all, but its form depends on SP19 |
 | 9 | [Books, films and music](#9-books-films-and-music) | Next | What people collect most after the above. Not looked into yet. |
 | 10 | [Highlights](#10-highlights) | Later | What to remember of a page or a book, with a good standard |
@@ -118,7 +118,7 @@ A single mail that belongs to something is possible today: a small `.eml` [file]
 
 ### 12. Expenses
 
-Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It waits for [exact numbers](spec-proposals/sp21-units.md#money), and is the best reason for them.
+Somebody paid something for others. Shared by programs that split costs, planners for trips, and budgets. It joins much of what exists: who paid, for whom, for what (`about`), and the receipt (a file). It was the best reason for [exact numbers](spec-proposals/sp24-decimal.md), which exist since 2027-01-02.
 
 **Bookkeeping** is something else: accounts, two sides for each entry, and rules by law. Those programs exchange files, and don't share a document.
 
@@ -168,18 +168,18 @@ that only knows "a number with a name" can show it, but doesn't know what it mea
 
 Fields and not types:
 
-- **Contacts,** which come first now: a job title, a nickname, other days than the birthday, relations between people, and a name to sort by. vCard has all of them, so an import loses them today.
-- **Tasks that repeat.** By rule 4, this should come soon: a program that doesn't know it completes the task for good. Less urgent are a priority, how long a task will take, and [which one comes first](https://www.rfc-editor.org/rfc/rfc9253.html).
+- **Contacts,** which come first now: a job title, a nickname, other days than the birthday, relations between people, and a name to sort by. vCard has most of them, so an import loses them today. There is a [draft](conventions/person-details.md) since 2027-01-01.
+- **Tasks that repeat.** By rule 4, this should come soon: a program that doesn't know it completes the task for good. There is a [draft](conventions/repeating-tasks.md) since 2027-01-01. Less urgent are a priority, how long a task will take, and [which one comes first](https://www.rfc-editor.org/rfc/rfc9253.html).
 - **"Which one of these people am I?"** Time spent, expenses and replies want to know. Each program has to ask once, until the protocol [can tell](conventions/person.md).
 
 ## Questions for the spec owner
 
-Each draft has its own. These are about the whole:
+The pages have their own. These are about the whole:
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Which drafts are accepted, and in which order? | `about` is. Next **organization, place and recipe,** then array, file and reminder. |
-| 2 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
+| 1 | Which drafts are accepted, and in which order? | **Decided on 2027-01-01:** all. First organization, place and recipe, then file and reminder, then array. |
+| 2 | Are the missing fields for contacts the next draft? | **Decided on 2027-01-01:** yes, and [tasks that repeat](conventions/repeating-tasks.md) as well. Both are [drafts](conventions/person-details.md) now, to be decided before they are built. A real address book was not tried. |
 | 3 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
 | 4 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
 | 5 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |
@@ -187,6 +187,6 @@ Each draft has its own. These are about the whole:
 ## What this is based on
 
 The conventions, the roadmap and the proposals in this repository. For organization, place, file and reminder, the sections of the standards were read. For the rest, some were only read in summaries, and what is said about exports of other programs is from memory. **No real data was imported.** What was
-tried is in the drafts.
+tried is in the pages.
 
 The first version of this page, on the same day, had recipes and measurements later, and suggested one field that is a text or a reference. That one turned out to [show wrong places](conventions/about.md#why-not-one-field).

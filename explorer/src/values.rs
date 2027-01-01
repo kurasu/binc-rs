@@ -6,18 +6,18 @@ use crate::overlays::{Choice, Input};
 use crate::references::{Wanted, pick};
 use crate::store::Store;
 use crate::theme::Theme;
-use crate::widgets::{Marked, text_button};
+use crate::widgets::text_button;
 use binc::array::{Array, ElementType};
 use binc::attributes::{AttributeValue, Image};
 use binc::node_id::NodeId;
 use binc::time::Time;
-use binc_view::input::{TYPES, Typed, parse_as, type_of};
+use binc_view::input::{self, Known, TYPES, Typed, parse_as, parse_number};
 use binc_view::search::Query;
-use binc_view::units::set_value;
-use binc_view::values::{is_picture, read_image, table};
+use binc_view::units::{digits_by_name, plain_text, set_value};
+use binc_view::values::{is_picture, read_image};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, PathPromptOptions, Pixels, Point, SharedString,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -55,13 +55,8 @@ pub fn pick_attribute(
     });
 }
 
-/// The type of the same attribute elsewhere, which this one most likely has as well
-fn usual_type(store: &Store, name: &str) -> Option<&'static str> {
-    let nodes = store.shown().nodes();
-    let key = nodes.attribute_names.get_index(name)?;
-    let mut values = nodes.nodes().filter_map(|n| n.get_attribute(key));
-    values.find_map(type_of)
-}
+/// How many digits of a new amount of money are behind the point
+const DIGITS: u8 = 2;
 
 /// Choose the type of an attribute, which is new or has another type now. A value stays if it can be one of the new type.
 pub fn pick_type(
@@ -73,10 +68,15 @@ pub fn pick_type(
     cx: &mut Context<Inspector>,
 ) {
     let store = inspector.store(cx);
-    let old = crate::conventions::attribute(store.shown().nodes(), id, &name);
-    let old = old.map(ToString::to_string);
+    let nodes = store.shown().nodes();
+    let old = crate::conventions::attribute(nodes, id, &name);
+    let old = old.map(|value| plain_text(value, digits_by_name(nodes, id, &name)));
+    // The same attribute elsewhere, or here
+    let known = input::known(nodes, id, &name);
+    let digits = known.map_or(0, |known| known.digits);
     let mut types: Vec<_> = TYPES.split(", ").chain(["array"]).collect();
-    if let (Some(usual), None) = (usual_type(store, &name), &old) {
+    if let (Some(Known { type_name, .. }), None) = (known, &old) {
+        let usual = if digits > 0 { "decimal" } else { type_name };
         types.retain(|t| *t != usual);
         types.insert(0, usual);
     }
@@ -95,6 +95,7 @@ pub fn pick_type(
                         &name,
                         type_name,
                         old.as_deref(),
+                        digits,
                         position,
                         window,
                         cx,
@@ -117,6 +118,7 @@ fn about(type_name: &str) -> &'static str {
         "reference" => "another node",
         "i64" => "a whole number",
         "f64" => "a number",
+        "decimal" => "an exact number, such as 12.50",
         "image" => "from a file",
         "binary" => "from a file",
         "array" => "a table of numbers",
@@ -131,6 +133,7 @@ fn set_type(
     name: &str,
     type_name: &'static str,
     old: Option<&str>,
+    digits: u8,
     position: Option<Point<Pixels>>,
     window: &mut Window,
     cx: &mut Context<Inspector>,
@@ -158,22 +161,35 @@ fn set_type(
         },
         // All numbers can be 0
         number => match parse_as(number, "0") {
-            Ok(Typed::Value(value)) => value,
+            Ok(Typed::Value(value, _)) => value,
             _ => return,
         },
     };
-    let kept = old.and_then(|text| match parse_as(type_name, text) {
-        Ok(Typed::Value(value)) => Some(value),
-        _ => None,
+    let digits = match type_name {
+        "decimal" if digits == 0 => DIGITS,
+        "decimal" => digits,
+        // An ordinary number
+        _ => 0,
+    };
+    let kept = old.and_then(|text| {
+        // 20.00 can become 20
+        let whole = text.split_once('.').filter(|(_, part)| {
+            type_name.starts_with(['i', 'u']) && part.bytes().all(|b| b == b'0')
+        });
+        let text = whole.map_or(text, |(whole, _)| whole);
+        match parse_number(type_name, text, digits) {
+            Ok(Typed::Value(value, digits)) => Some((value, digits)),
+            _ => None,
+        }
     });
     if old.is_some_and(|text| !text.is_empty()) && kept.is_none() {
         let text = format!("The value of {name} can't be one of the type {type_name}.");
         return store.update(cx, |store, cx| store.tell(text, cx));
     }
-    let value = kept.unwrap_or(start);
+    let (value, digits) = kept.unwrap_or((start, digits));
     let has_field = !matches!(value, AttributeValue::Bool(_));
     let is_set = store.update(cx, |store, cx| {
-        store.try_edit(cx, |tx| set_value(tx, id, name, value))
+        store.try_edit(cx, |tx| set_value(tx, id, name, value, Some(digits)))
     });
     if has_field && is_set.is_some() {
         inspector.focus_next = Some((id, Slot::Value(name.to_string())));
@@ -375,166 +391,47 @@ pub fn binary(inspector: &Inspector, id: NodeId, name: &str, data: &[u8], cx: &A
         .into_any_element()
 }
 
-/// The start of an array as a table, where each element can be changed
+/// An array as a table, and as a picture if it looks like one
 pub fn array(
     inspector: &mut Inspector,
     id: NodeId,
     key: usize,
     name: &str,
-    array: &Array,
+    value: &AttributeValue,
     cx: &mut Context<Inspector>,
 ) -> AnyElement {
-    let value = AttributeValue::Array(array.clone());
-    let picture = is_picture(&value).then(|| inspector.drawn(id, key, &value, 240., cx));
-    let theme = cx.global::<Theme>().clone();
-    let is_editable = inspector.store(cx).is_editable();
-    let table = table(array);
-    let columns = table.rows.first().map_or(0, Vec::len);
-    let axes = array.size().len();
-    let cell_width = px(64.);
-    let head = div().flex().children((0..columns).map(|column| {
-        div()
-            .w(cell_width)
-            .flex_none()
-            .px_1()
-            .text_color(theme.muted)
-            .child(column.to_string())
-    }));
-    let mut lines = vec![];
-    let count = table.rows.len();
-    for (row, texts) in table.rows.iter().enumerate() {
-        let cells = texts.iter().enumerate().map(|(column, text)| {
-            let mut position = vec![0; axes];
-            if let Some(last) = position.last_mut() {
-                *last = if axes > 1 { column } else { row };
-            }
-            if axes > 1 {
-                position[axes - 2] = row;
-            }
-            let (name, current, element) = (name.to_string(), text.clone(), array.element());
-            let selector = format!("cell {row} {column}");
-            div()
-                .id(SharedString::from(format!("cell {name} {row} {column}")))
-                .mark(|| selector)
-                .w(cell_width)
-                .flex_none()
-                .px_1()
-                .border_t_1()
-                .border_r_1()
-                .when(row + 1 == count, |cell| cell.border_b_1())
-                .border_color(theme.border)
-                .truncate()
-                .child(text.clone())
-                .when(is_editable, |cell| {
-                    let hover = theme.hover;
-                    cell.cursor_pointer()
-                        .hover(move |style| style.bg(hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let at = (position.clone(), current.clone());
-                            edit_element(this, id, &name, element, at, window, cx);
-                        }))
-                })
-        });
-        let cells: Vec<_> = cells.collect();
-        lines.push(
-            div()
-                .flex()
-                .child(
-                    div()
-                        .w(px(28.))
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .child(row.to_string()),
-                )
-                .children(cells),
-        );
-    }
-    let more = match table.more {
-        [false, false] => None,
-        [true, false] => Some("Only the first rows are shown"),
-        [false, true] => Some("Only the first columns are shown"),
-        [true, true] => Some("Only the first rows and columns are shown"),
+    let picture = is_picture(value).then(|| inspector.drawn(id, key, value, 240., cx));
+    let table = inspector.table(id, name, cx);
+    let muted = cx.global::<Theme>().muted;
+    let content = match table.read(cx).is_large() {
+        true => div()
+            .text_color(muted)
+            .child("It is shown in the place of the tree")
+            .into_any_element(),
+        false => table.into_any_element(),
     };
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(value.to_string())
         .children(picture)
-        .child(
-            div()
-                .id(SharedString::from(format!("table {name}")))
-                .text_xs()
-                .overflow_x_scroll()
-                .child(div().flex().child(div().w(px(28.)).flex_none()).child(head))
-                .children(lines),
-        )
-        .children(more.map(|more| div().text_xs().text_color(theme.muted).child(more)))
+        .child(content)
         .into_any_element()
 }
 
-/// The bytes of one element that somebody has typed
-fn parse_element(element: ElementType, size: &[usize], text: &str) -> Result<Array, String> {
-    macro_rules! typed {
-        ($($kind:ident $number:ty),*) => {
-            match element {
-                $(ElementType::$kind => {
-                    let number = text.trim().parse::<$number>();
-                    let number = number.map_err(|_| format!("“{text}” is not a number of the type {}", element.name()))?;
-                    let count = size.iter().product::<usize>();
-                    Array::new(size, &vec![number; count])
-                })*
-                ElementType::Bool => {
-                    let value = text.trim().parse::<bool>();
-                    let value = value.map_err(|_| format!("“{text}” is not true or false"))?;
-                    Array::new(size, &vec![value; size.iter().product()])
-                }
-                ElementType::U24 | ElementType::I24 | ElementType::F16 => {
-                    return Err(format!("Elements of the type {} can't be typed here", element.name()));
-                }
-            }
-        };
-    }
-    let array = typed!(
-        U8 u8, U16 u16, U32 u32, U64 u64, I8 i8, I16 i16, I32 i32, I64 i64, F32 f32, F64 f64
-    );
-    array.map_err(|e| e.to_string())
-}
-
-fn edit_element(
-    inspector: &Inspector,
-    id: NodeId,
-    name: &str,
-    element: ElementType,
-    (position, text): (Vec<usize>, String),
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-) {
-    let (store, attribute) = (inspector.parts.store.clone(), name.to_string());
-    let places: Vec<_> = position.iter().map(ToString::to_string).collect();
-    let title = format!("{name}, element {}", places.join(", "));
-    let accept = move |texts: &[SharedString], _: &mut Window, cx: &mut App| {
-        let array = parse_element(element, &vec![1; position.len()], &texts[0])?;
-        store.update(cx, |store, cx| {
-            store.edit(cx, |tx| tx.update_array(id, &attribute, &position, &array))
-        })
-    };
-    let inputs = vec![Input::new("Value", text)];
-    inspector.parts.overlays.update(cx, |overlays, cx| {
-        overlays.dialog(title, "", inputs, "Set", accept, window, cx);
-    });
-}
-
-const ELEMENTS: [ElementType; 11] = [
+const ELEMENTS: [ElementType; 14] = [
     ElementType::Bool,
     ElementType::U8,
     ElementType::U16,
+    ElementType::U24,
     ElementType::U32,
     ElementType::U64,
     ElementType::I8,
     ElementType::I16,
+    ElementType::I24,
     ElementType::I32,
     ElementType::I64,
+    ElementType::F16,
     ElementType::F32,
     ElementType::F64,
 ];
@@ -578,13 +475,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn elements() {
-        let one = parse_element(ElementType::F32, &[1, 1], " 1.5 ").unwrap();
-        assert_eq!(one.elements::<f32>(), Some(vec![1.5]));
-        assert!(parse_element(ElementType::U8, &[1], "300").is_err());
-        let numbers = &ELEMENTS[1..];
-        assert!(numbers.iter().all(|e| parse_element(*e, &[1], "7").is_ok()));
-        assert!(parse_element(ElementType::Bool, &[1], "true").is_ok());
+    fn every_type_of_elements_is_there() {
+        assert!(
+            (0..256)
+                .filter_map(ElementType::from_number)
+                .all(|e| ELEMENTS.contains(&e))
+        );
         assert!(today().is_some());
     }
 }

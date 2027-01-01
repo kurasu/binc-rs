@@ -1,5 +1,6 @@
 //! When an event takes place, as in `docs/conventions/event.md`
 
+use crate::place::{LOCATION, Named};
 use crate::rule::{Rule, Times};
 use crate::zone::{find, to_clock, to_moment};
 use binc::node_id::NodeId;
@@ -16,9 +17,9 @@ pub const EVENT: &str = "binc.event";
 pub const CHANGE: &str = "binc.event.change";
 pub const PARTICIPANT: &str = "binc.participant";
 
-const MS_PER_DAY: i64 = 86_400_000;
+pub(crate) const MS_PER_DAY: i64 = 86_400_000;
 /// More than the difference between any two clocks, and all that they are changed by
-const LARGEST_DIFFERENCE: i64 = 2 * MS_PER_DAY;
+pub(crate) const LARGEST_DIFFERENCE: i64 = 2 * MS_PER_DAY;
 
 /// Whether there is a rule for repeating
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +229,13 @@ impl Event {
         all.filter_map(|(of, changes)| Some(self.occurrence(of, changes)?.occurrence))
     }
 
+    /// The time that a node of type `binc.event.change` in it is for. `None` if that is cancelled, or if it has no effect.
+    pub fn changed_by(&self, change: NodeId) -> Option<Occurrence> {
+        let is_here = |changes: &Vec<Change>| changes.iter().any(|c| c.id == change);
+        let (of, changes) = self.changes.iter().find(|(_, c)| is_here(c))?;
+        Some(self.occurrence(*of, changes)?.occurrence)
+    }
+
     /// The times at which it takes place in some days, in order. `from` and `until` are days, or times on the clock, of
     /// whoever looks at it, and `zone` is the name of their time zone. `until` doesn't belong to it.
     pub fn between(&self, from: &Time, until: &Time, zone: &str) -> Vec<Occurrence> {
@@ -432,7 +440,17 @@ impl Occurrence {
             .unwrap_or("confirmed")
     }
 
-    /// `location` or `text` at this time. `None` if there is none, or if a change has made it empty.
+    /// Where it is at this time. A change that only has a text is somewhere else, and not at the place of the event.
+    pub fn location<'a>(&self, nodes: &'a NodeStore) -> Option<Named<'a>> {
+        let location = |id: &NodeId| LOCATION.fields(nodes, *id);
+        let changed = self.changes.iter().rev().find_map(location);
+        changed
+            .or_else(|| location(&self.event))
+            .and_then(Named::unless_empty)
+    }
+
+    /// `text` at this time, or another string. `None` if there is none, or if a change has made it empty. For the location,
+    /// use `location`, which also knows places.
     pub fn string<'a>(&self, nodes: &'a NodeStore, attribute: &str) -> Option<&'a str> {
         let string = |id: &NodeId| nodes.string_attribute(*id, attribute);
         let changed = self.changes.iter().rev().find_map(string);

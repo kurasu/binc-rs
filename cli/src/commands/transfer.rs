@@ -149,9 +149,9 @@ impl Import<'_, '_, '_> {
                 continue;
             }
             let value = parse_value(value, None);
-            let value = value.map_err(|e| Failure::usage(format!("{name}: {e}")))?;
+            let (value, digits) = value.map_err(|e| Failure::usage(format!("{name}: {e}")))?;
             let unit = unit_in(&line.attributes, name)?;
-            self.editing.set_value(id, name, value, unit)?;
+            self.editing.set_value(id, name, value, unit, digits)?;
         }
         for comment in &line.comments {
             self.add_comment(id, comment)?;
@@ -199,7 +199,7 @@ impl Import<'_, '_, '_> {
                 line => line,
             };
             let value = self.editing.reference(line)?;
-            self.editing.set_value(id, &name, value, None)?;
+            self.editing.set_value(id, &name, value, None, None)?;
         }
         Ok(lost)
     }

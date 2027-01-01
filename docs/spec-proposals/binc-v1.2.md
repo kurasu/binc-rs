@@ -10,14 +10,19 @@ Started 2026-12-27. This is for what takes longer to decide than [binc v1.1](bin
 |---|---|---|
 | Texts with formats, and edits of ranges in texts, strings and names, which several people can make at the same time | [SP19](sp19-texts.md) | 87–90 |
 | The rules for these edits, and cursors in the presence, for version 3 of the [live sync protocol](live-sync-protocol.md) | [SP19](sp19-texts.md#the-live-sync-protocol-version-3) | |
-| The unit of an attribute with a number or an array, which programs that only know v1.1 may ignore | [SP21](sp21-units.md) | 167 |
+
+Units were here as well, until the spec owner moved them to [v1.1](binc-v1.1.md) on 2027-01-02.
 
 The answers in SP19 are where it stands. All of them can still change, until v1.2 is published.
 
 ## To be worked out
 
 - **References to large media** outside of the document, for applications that don't want them in the file, such as the pictures in a text. That they are not embedded there was decided on 2026-12-22. Still open: what a reference looks like.
-  It should have a hash of the contents. The spec owner moved this here from v1.1 on 2026-12-27.
+  The spec owner moved this here from v1.1 on 2026-12-27. [SP22](sp22-files.md) is a proposal for it and for all other files, which is not decided.
+- **Marks on ranges of a text,** which comments on words and suggestions need: [SP23](sp23-marks.md), a proposal of 2027-01-01, which is not decided.
+- **Conditions on a change,** "only if nobody has changed this since", for version 3 of the live sync protocol: [SP25](sp25-conditions.md), a proposal of 2027-01-01, which is not decided.
+
+The ideas behind them, and those that were left out, are in [operation-ideas.md](../operation-ideas.md).
 
 ## Until then
 

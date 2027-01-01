@@ -4,13 +4,14 @@ use crate::attributes::{AttributeValue, Image, attribute_type};
 use crate::comments::{Comment, CommentId};
 use crate::error::InvalidOperation;
 use crate::node_id::NodeId;
-use crate::node_store::NodeStore;
+use crate::node_store::{FIRST_ALIAS, NodeStore};
 use crate::packed::Compression;
 use crate::parallel::in_parallel;
 use crate::readwrite::{ReadExt, WriteExt};
 use crate::source::{Reference, Source};
 use crate::text::{Field, Formats, Inherit, Text, TextId, can_be_format};
 use crate::time::{Time, TimeKind};
+use crate::unit::Unit;
 use std::fmt::{Debug, Display, Formatter};
 use std::io;
 use std::io::{Read, Write};
@@ -149,6 +150,15 @@ impl TransactionInfo {
     }
 
     fn read<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
+        let info = TransactionInfo::read_without_message(r)?;
+        Ok(TransactionInfo {
+            message: r.read_string()?,
+            ..info
+        })
+    }
+
+    /// The message is the last part, and can be long
+    pub(crate) fn read_without_message<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
         let id = match r.read_bytes()?.as_slice() {
             [] => None,
             bytes => Some(Uuid::from_slice(bytes).map_err(|_| {
@@ -160,7 +170,7 @@ impl TransactionInfo {
             id,
             time: r.read_varint()?,
             author: r.read_string()?,
-            message: r.read_string()?,
+            message: String::new(),
         })
     }
 
@@ -238,8 +248,8 @@ pub enum Operation {
     SetUnit {
         node: NodeId,
         attribute: usize,
-        /// Empty for none
-        unit: String,
+        /// With an empty code and no digits, it has none
+        unit: Unit,
     },
 
     /// Set a tag on a node, unless it has it already
@@ -797,7 +807,64 @@ impl Operation {
                 }
             }
         }
+        self.mark_used(nodes);
         Ok(())
+    }
+
+    /// A type, an attribute or a tag can be used without a name, and nothing new may get its id then. Names, nodes
+    /// and comments are counted where they are added.
+    fn mark_used(&self, nodes: &mut NodeStore) {
+        self.for_each_used(|kind, id| nodes.mark_used(kind, id));
+    }
+
+    /// Whether the next ids for new things would change without this operation, if there is `other` instead
+    pub(crate) fn is_last_use(&self, other: &Operation, nodes: &NodeStore) -> bool {
+        let mut result = false;
+        self.for_each_used(|kind, id| {
+            let mut is_used = nodes.has_name(kind, id);
+            other.for_each_used(|k, i| is_used |= k == kind && i >= id);
+            result |= !is_used;
+        });
+        result
+    }
+
+    /// The ids that this operation uses, which can be without a name
+    fn for_each_used(&self, mut f: impl FnMut(IdKind, usize)) {
+        let mut mark = |kind, id| {
+            // An alias only counts where it is made
+            if id < FIRST_ALIAS {
+                f(kind, id);
+            }
+        };
+        match self {
+            Operation::AddNode { node_type: id, .. } | Operation::SetType { type_id: id, .. } => {
+                mark(IdKind::Type, *id);
+            }
+            Operation::SetAttribute {
+                attribute, value, ..
+            } => {
+                mark(IdKind::Attribute, *attribute);
+                if let AttributeValue::Text(text) = value {
+                    text.all_formats()
+                        .for_each(|(format, _)| mark(IdKind::Attribute, format));
+                }
+            }
+            Operation::SetArray { attribute, .. }
+            | Operation::RemoveAttribute { attribute, .. }
+            | Operation::SetUnit { attribute, .. } => mark(IdKind::Attribute, *attribute),
+            Operation::FormatText { format, .. } => mark(IdKind::Attribute, *format),
+            // It can make the attribute
+            Operation::MoveText { to, .. } => {
+                if let Field::Attribute(attribute) = to.field {
+                    mark(IdKind::Attribute, attribute);
+                }
+            }
+            Operation::SetTag { tag, .. } | Operation::RemoveTag { tag, .. } => {
+                mark(IdKind::Tag, *tag);
+            }
+            // The others need an attribute that is there already
+            _ => {}
+        }
     }
 
     /// Call a function for every id, with its kind, and whether it is that of something new. An id that is
@@ -1063,6 +1130,13 @@ impl Operation {
         let id = self.operation_id();
         let mut new_content = vec![];
         self.write_content(&mut new_content)?;
+        if let Operation::SetUnit { unit, .. } = self
+            && unit.digits == 0
+            && !r.is_empty()
+        {
+            // Something after them
+            new_content.push(0);
+        }
         new_content.extend_from_slice(r);
         let mut bytes = vec![];
         bytes.write_varint_flipped(id)?;
@@ -1244,7 +1318,14 @@ impl Operation {
             OperationIds::SET_UNIT => Ok(Operation::SetUnit {
                 node: r.read_id()?,
                 attribute: r.read_length()?,
-                unit: r.read_string()?,
+                unit: Unit {
+                    code: r.read_string()?.into(),
+                    // Nobody wrote these in the beginning
+                    digits: match r.is_empty() {
+                        true => 0,
+                        false => r.read_u8()?,
+                    },
+                },
             }),
             OperationIds::REMOVE_TAG => {
                 let node = r.read_id()?;
@@ -1413,7 +1494,11 @@ impl Operation {
             } => {
                 w.write_id(node)?;
                 w.write_length(*attribute)?;
-                w.write_string(unit)
+                w.write_string(&unit.code)?;
+                match unit.digits {
+                    0 => Ok(()),
+                    digits => w.write_u8(digits),
+                }
             }
             Operation::SetTag { node, tag } => {
                 w.write_id(node)?;
@@ -1764,7 +1849,13 @@ impl Display for Operation {
                 node,
                 attribute,
                 unit,
-            } => write!(f, "SetUnit({node}, {attribute} in '{unit}')"),
+            } => match unit.digits {
+                0 => write!(f, "SetUnit({node}, {attribute} in '{unit}')"),
+                digits => write!(
+                    f,
+                    "SetUnit({node}, {attribute} in '{unit}' with {digits} digits)"
+                ),
+            },
             Operation::SetTag { node, tag } => write!(f, "SetTag({}, {})", node, tag),
             Operation::RemoveTag { node, tag } => write!(f, "RemoveTag({}, {})", node, tag),
             Operation::SetAttribute {
@@ -1924,6 +2015,27 @@ mod tests {
             bytes.write_varint(u64::MAX).unwrap();
             bytes.extend([1, 2, 3]);
             assert!(Operation::read(&mut bytes.as_slice()).is_err());
+        }
+    }
+
+    /// The server replaces the ids, and keeps what a later version may have added after the digits
+    #[test]
+    fn units_of_later_versions() {
+        for digits in [0, 2] {
+            let original = [0x58, 9, 1, 0, 3, b'E', b'U', b'R', digits, 7, 8];
+            let unit = Unit::new("EUR", digits);
+            let Ok(Operation::SetUnit { unit: read, .. }) = Operation::read(&mut &original[..])
+            else {
+                panic!("not a unit");
+            };
+            assert_eq!(read, unit);
+            let changed = Operation::SetUnit {
+                node: NodeId::new(5),
+                attribute: 0,
+                unit,
+            };
+            let expected = [0x58, 9, 5, 0, 3, b'E', b'U', b'R', digits, 7, 8];
+            assert_eq!(changed.encode_like(&original).unwrap(), expected);
         }
     }
 }

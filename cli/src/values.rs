@@ -23,18 +23,18 @@ pub fn typed_path(text: &str) -> PathBuf {
     }
 }
 
-/// A value from a text, or from the file that it names. References need the document, see `references`
-pub fn read_value(typed: Typed) -> Result<AttributeValue, String> {
+/// A value from a text, or from the file that it names, and how many digits are behind the point. References need the document, see `references`
+pub fn read_value(typed: Typed) -> Result<(AttributeValue, u8), String> {
     let read = |path: &str| {
         let path = typed_path(path);
         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     match typed {
-        Typed::Value(value) => Ok(value),
-        Typed::Binary(path) => Ok(read(&path)?.into()),
+        Typed::Value(value, digits) => Ok((value, digits)),
+        Typed::Binary(path) => Ok((read(&path)?.into(), 0)),
         Typed::Image(path) => {
             let image = read_image(read(&path)?);
-            Ok(image.map_err(|e| format!("{path}: {e}"))?.into())
+            Ok((image.map_err(|e| format!("{path}: {e}"))?.into(), 0))
         }
         Typed::Reference(_) => Err("a reference can't be used here".to_string()),
     }

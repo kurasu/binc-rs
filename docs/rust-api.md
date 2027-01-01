@@ -34,7 +34,7 @@ for item in view.node(shopping).unwrap().children() {
 | `node()` | the `Node` with its ids, for everything else |
 
 `T` can be a number, `bool`, `&str`, `String`, `Time`, `Uuid`, `Reference`, `&Array`, `&Text`, `&Image`, `&[u8]`, or `&AttributeValue` for whatever it is. **Integers convert to every type into which they fit,** so nobody has to know that the file has 16 bits. A float can be read from every number, and is rounded if needed, but an integer never from a float. Applications can implement
-`FromValue` for types of their own. `None` means
+`FromValue` for types of their own. An exact number such as 19.99 is a `Decimal` or a float, and `None` as an integer (SP24). `None` means
 that there is no such attribute, or that it has another type or a number that doesn't fit.
 
 ## Editing
@@ -47,6 +47,7 @@ let note = tx.add(trip, "paragraph")?;
 | | |
 |---|---|
 | `tx.add(parent, node)` | a type, or a `NewNode` with `name`, `at` (its index), `set` and `tag`. If it fails, there is no node |
+| `tx.set_decimal(item, "price", "19.99".parse()?, "EUR")` | an exact number with its unit. `set_attribute` sets what is stored, so 20 would be 0.20 then |
 | `tx.set_spans(note, "text", [...])` | a text from pieces: `Span::new("train").with("strong", true)` |
 | `tx.cut_array(photo, "pixels", 0, 0..5)` | removes rows, or whatever is on that axis |
 | `array.get::<u8>(&[5, 20, 1])` | one element |
@@ -54,6 +55,25 @@ let note = tx.add(trip, "paragraph")?;
 | `timeline.view_of(&snapshot)` | the state after an entry of the log |
 
 `ROOT` is short for `NodeId::ROOT_NODE`, and `use binc_repo::prelude::*` has all of these, so most programs need nothing from `binc` itself.
+
+## Saving variables
+
+`save!` adds variables to a file, to look at them later, instead of printing them. [Saving variables](saving-variables.md) says what is in it.
+
+```rust
+binc::save!("debug.binc", step, loss, weights)?;
+binc::save!("debug.binc", "after the first step"; step, rate = 0.1, weights.len())?;
+```
+
+Rust can't look into a type, so those of an application need one line each. What only has `Debug` is saved as its text:
+
+```rust
+binc::impl_save!(Layer { name, weights });       // these fields
+binc::impl_save!(State);                         // what Debug makes of it, such as for enums
+binc::save!("debug.binc", range = AsDebug(0..5))?;
+```
+
+For a type with parameters, implement the trait `binc::save::Save`, which is a few lines. Web pages don't have any of this.
 
 ## Speed
 

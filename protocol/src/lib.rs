@@ -8,9 +8,12 @@
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod directory;
+mod follow;
 pub mod frame;
 pub mod message;
 pub mod moves;
+pub mod people;
+pub mod rights;
 pub mod server;
 #[cfg(feature = "transport")]
 #[cfg_attr(target_arch = "wasm32", path = "transport_web.rs")]

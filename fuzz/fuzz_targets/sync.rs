@@ -4,8 +4,11 @@
 use binc::document::Document;
 use binc::place::Place;
 use binc_protocol::client::Client;
-use binc_protocol::message::{ClientMessage, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::directory::names_in;
+use binc_protocol::message::{ClientMessage, Details, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::people::People;
 use binc_protocol::moves::{Moves, after_move, is_below};
+use binc_protocol::rights::{RIGHTS, Right, Rights, Who};
 use binc_protocol::server::{ListRequest, Server, Storage};
 use libfuzzer_sys::fuzz_target;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +19,8 @@ use uuid::Uuid;
 struct Files {
     files: BTreeMap<String, Vec<u8>>,
     moves: Moves,
+    people: People,
+    had_rights: bool,
 }
 
 impl Files {
@@ -30,8 +35,10 @@ impl Files {
 }
 
 impl Storage for Files {
-    fn list(&mut self, _: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        Some(Ok(vec![]))
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        let names = names_in(self.files.keys().map(String::as_str), &list.path, list.below);
+        let entry = |(name, is_directory)| Entry { name, is_directory, ..Entry::default() };
+        Some(Ok(names.into_iter().map(entry).collect()))
     }
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         if !self.below(path).is_empty() {
@@ -58,13 +65,15 @@ impl Storage for Files {
         *self.file(path)? = data.to_vec();
         Ok(())
     }
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, path: &str, _: Details) -> io::Result<Option<Entry>> {
         if let Some(data) = self.files.get(path) {
             let document = Document::read(&mut data.as_slice()).ok();
             let id = document.and_then(|document| document.id());
-            return Ok(Some(Kind::Document { id, document_type: None }));
+            let kind = Some(Kind::Document { id, document_type: None });
+            return Ok(Some(Entry { kind, ..Entry::default() }));
         }
-        Ok((!self.below(path).is_empty()).then_some(Kind::Unknown))
+        let directory = Entry { is_directory: true, ..Entry::default() };
+        Ok((!self.below(path).is_empty()).then_some(directory))
     }
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
         if !self.below(new).is_empty() {
@@ -88,10 +97,30 @@ impl Storage for Files {
     fn moves(&self) -> &Moves {
         &self.moves
     }
+
+    fn people(&self) -> &People {
+        &self.people
+    }
+
+    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
+        self.people.add(id, name);
+        Ok(())
+    }
     fn trash(&mut self) -> io::Result<Vec<String>> {
         let names = self.files.keys().filter_map(|path| path.strip_prefix(".trash/")?.split('/').next());
         let names: BTreeSet<_> = names.map(str::to_string).collect();
         Ok(names.into_iter().collect())
+    }
+    fn rights(&mut self) -> Vec<String> {
+        let is_rights = |path: &&String| path.ends_with(RIGHTS);
+        self.files.keys().filter(is_rights).cloned().collect()
+    }
+    fn had_rights(&self) -> bool {
+        self.had_rights
+    }
+    fn note_rights(&mut self) -> io::Result<()> {
+        self.had_rights = true;
+        Ok(())
     }
 }
 
@@ -148,6 +177,23 @@ fuzz_target!(|data: &[u8]| {
     for message in [connect, create, open] {
         server.receive(connection, &message.encode(1));
     }
+    // Half of them have a folder with rights, and a channel for those
+    if let Some(byte) = data.first() && byte & 1 == 1 {
+        let all = [Right::None, Right::Read, Right::Write, Right::Manage];
+        let right = all[usize::from(byte >> 1 & 3)];
+        let group = Who::Group("group".to_string());
+        let rights = Rights(vec![(group, Right::Manage), (Who::Everybody, right)]);
+        let rights = rights.to_document().unwrap();
+        let mut operations = vec![];
+        let range = 0..rights.num_operations();
+        rights.journal.write_operations(range, &mut operations).unwrap();
+        let path = format!("b/{RIGHTS}");
+        let create = ClientMessage::Create { path: path.clone(), operations };
+        let open = ClientMessage::Open { path, id: None, revision: 0, hash: None };
+        for message in [create, open] {
+            server.receive(connection, &message.encode(1));
+        }
+    }
     let mut client = Client::new("", "", session);
     client.connected();
     client.open("a");
@@ -156,6 +202,7 @@ fuzz_target!(|data: &[u8]| {
         server: String::new(),
         max_size: 1000,
         operations: vec![],
+        names: vec![],
     };
     client.receive(&connected.encode(1)).unwrap();
 

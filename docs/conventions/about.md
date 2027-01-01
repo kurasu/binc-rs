@@ -1,6 +1,6 @@
 # References between things: `about`, and a reference next to a text
 
-Status: **accepted** by the spec owner on 2026-12-27, as proposed. Two rules for all conventions, which belong to rules [6](../conventions.md#6-references) and [7](../conventions.md#7-fields-that-several-types-have). No program has them yet. Drafts of that day use them: [place](place.md), [organization](organization.md), [file](file.md) and [reminder](reminder.md).
+Status: **accepted** by the spec owner on 2026-12-27, as proposed. Two rules for all conventions, which belong to rules [6](../conventions.md#6-references) and [7](../conventions.md#7-fields-that-several-types-have). [Places](place.md), [organizations](organization.md), [files](file.md) and [reminders](reminder.md) use them.
 
 ## `about`
 
@@ -32,7 +32,7 @@ schema.org has a property with [the same name and meaning](https://schema.org/ab
 
 The convention has a text already, such as the `location` of an event. Later, the same thing can also be a node, such as a place. Then there are two fields: the text stays what it was, and the reference is new.
 
-These two are in drafts that aren't decided yet:
+There are two of these since 2027-01-01:
 
 | Text | Reference to |
 |---|---|
@@ -70,3 +70,4 @@ By the spec owner on 2026-12-27:
 ## Changes
 
 - 2026-12-27: The first version
+- 2027-01-01: The conventions that use it are accepted

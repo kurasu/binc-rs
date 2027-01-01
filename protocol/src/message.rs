@@ -1,9 +1,11 @@
 //! The messages and their encoding
 
+use crate::rights::Right;
 use binc::journal::Hash;
 use binc::node_id::NodeId;
 use binc::place::Place;
 use binc::readwrite::{ReadExt, WriteExt};
+use binc::summary::LastChange;
 use binc::text::{Field, Selection, TextId, TextPosition};
 use std::fmt::{Display, Formatter};
 use std::io;
@@ -40,10 +42,12 @@ pub enum ErrorCode {
     NotAllowed,
     /// The server can't let anyone in at the moment, such as when it can't check tokens. The connection is closed.
     TryLater,
+    /// This person may read it, but not do that with it (SP27). What they may not read is not found.
+    NoRight,
     Other(u64),
 }
 
-const ERROR_CODES: [(ErrorCode, u64); 12] = [
+const ERROR_CODES: [(ErrorCode, u64); 13] = [
     (ErrorCode::Local, 0),
     (ErrorCode::Token, 2),
     (ErrorCode::Malformed, 3),
@@ -56,6 +60,7 @@ const ERROR_CODES: [(ErrorCode, u64); 12] = [
     (ErrorCode::InvalidDocument, 10),
     (ErrorCode::NotAllowed, 11),
     (ErrorCode::TryLater, 12),
+    (ErrorCode::NoRight, 13),
 ];
 
 const VERSION_ERROR: u64 = 1;
@@ -130,7 +135,9 @@ impl Details {
     pub const FILE: Details = Details(1);
     /// `Entry::kind`
     pub const KIND: Details = Details(2);
-    pub const ALL: Details = Details(3);
+    /// `Entry::last_change` (SP26)
+    pub const LAST_CHANGE: Details = Details(4);
+    pub const ALL: Details = Details(7);
 
     pub fn contains(self, other: Details) -> bool {
         self.0 & other.0 == other.0
@@ -139,6 +146,11 @@ impl Details {
     /// Those that both have
     pub fn and(self, other: Details) -> Details {
         Details(self.0 & other.0)
+    }
+
+    /// Those that one of them has
+    pub fn or(self, other: Details) -> Details {
+        Details(self.0 | other.0)
     }
 }
 
@@ -150,6 +162,8 @@ pub struct Entry {
     /// `None` if the server didn't tell
     pub file: Option<FileInfo>,
     pub kind: Option<Kind>,
+    /// Empty for everything that is no document
+    pub last_change: Option<LastChange>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,6 +232,80 @@ fn write_details(w: &mut Vec<u8>, details: Details) -> io::Result<()> {
         Details::NONE => Ok(()),
         Details(number) => w.write_varint(number),
     }
+}
+
+/// What entries have besides their names, one kind of detail after the other
+fn write_entries<'a>(
+    w: &mut Vec<u8>,
+    entries: impl Iterator<Item = &'a Entry> + Clone,
+    details: Details,
+) -> io::Result<()> {
+    let details = details.and(Details::ALL);
+    write_details(w, details)?;
+    if details.contains(Details::FILE) {
+        for entry in entries.clone() {
+            let info = entry.file.unwrap_or_default();
+            w.write_varint(info.size)?;
+            w.write_varint(info.time)?;
+        }
+    }
+    if details.contains(Details::KIND) {
+        for entry in entries.clone() {
+            entry.kind.as_ref().unwrap_or(&Kind::Unknown).write(w)?;
+        }
+    }
+    if details.contains(Details::LAST_CHANGE) {
+        for entry in entries {
+            let change = entry.last_change.as_ref().filter(|c| c.revision > 0);
+            w.write_varint(change.map_or(0, |c| c.revision))?;
+            if let Some(change) = change {
+                w.write_str(&change.author)?;
+                w.write_varint(change.time)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_entries(r: &mut &[u8], entries: &mut [&mut Entry]) -> io::Result<Details> {
+    // Those of later versions come after the known ones
+    let details = read_details(r)?.and(Details::ALL);
+    if details.contains(Details::FILE) {
+        for entry in entries.iter_mut() {
+            entry.file = Some(FileInfo {
+                size: r.read_varint()?,
+                time: r.read_varint()?,
+            });
+        }
+    }
+    if details.contains(Details::KIND) {
+        for entry in entries.iter_mut() {
+            entry.kind = Some(Kind::read(r)?);
+        }
+    }
+    if details.contains(Details::LAST_CHANGE) {
+        for entry in entries.iter_mut() {
+            let revision = r.read_varint()?;
+            entry.last_change = Some(match revision {
+                0 => LastChange::default(),
+                revision => LastChange {
+                    revision,
+                    author: r.read_string()?,
+                    time: r.read_varint()?,
+                },
+            });
+        }
+    }
+    Ok(details)
+}
+
+/// Something in a folder that somebody follows (SP26)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// It is there now, or has other details. Its name is the path from the folder on.
+    Is(Entry),
+    /// It isn't there any more, and neither is anything below it. An empty path is the folder itself.
+    Gone { path: String, is_directory: bool },
 }
 
 /// What others see of someone who has a document open
@@ -293,9 +381,15 @@ pub enum ClientMessage {
         number: u64,
     },
     /// Ask for the contents of a directory. An empty path is the top.
-    List { path: String, details: Details },
+    List {
+        path: String,
+        details: Details,
+    },
     /// Make a new document from the operations of a file. It must have an id.
-    Create { path: String, operations: Vec<u8> },
+    Create {
+        path: String,
+        operations: Vec<u8>,
+    },
     /// Follow a document. If the client already has a part of it, it sends the revision and the hash.
     Open {
         path: String,
@@ -313,7 +407,9 @@ pub enum ClientMessage {
         revision: Option<u64>,
     },
     /// Stop following a document
-    Close { channel: u64 },
+    Close {
+        channel: u64,
+    },
     /// Tell others who follow the document about this client. From then on, it also hears about them.
     Present {
         channel: u64,
@@ -328,7 +424,20 @@ pub enum ClientMessage {
         new_path: String,
     },
     /// Move a document or a directory to the trash, or remove it for good if it is there already
-    Delete { path: String, id: Option<Uuid> },
+    Delete {
+        path: String,
+        id: Option<Uuid>,
+    },
+    /// Hear about what changes in a directory (SP26). The answer is what there is now, and the request id is the name of it.
+    Follow {
+        path: String,
+        /// Also everything in the directories there, and below them
+        below: bool,
+        details: Details,
+    },
+    Unfollow {
+        follow: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,6 +450,9 @@ pub enum ServerMessage {
         max_size: u64,
         /// The ids of all operations that the server knows
         operations: Vec<u64>,
+        /// The names that belong to the person who has logged in (SP27). Others see the first one now. Empty for everybody
+        /// else, and from older servers.
+        names: Vec<String>,
     },
     Listing {
         entries: Vec<Entry>,
@@ -382,6 +494,19 @@ pub enum ServerMessage {
         /// `None` if it was removed for good. Then the channel is closed.
         path: Option<String>,
     },
+    /// What has changed in a directory, in this order
+    Changed {
+        /// The request id of `Follow`
+        follow: u64,
+        changes: Vec<Change>,
+        details: Details,
+    },
+    /// What this person may do with a document (SP27), after `Opened` and whenever it changes
+    May {
+        channel: u64,
+        /// With `Right::None`, the channel is closed
+        right: Right,
+    },
 }
 
 const CONNECT: u64 = 1;
@@ -393,6 +518,8 @@ const CLOSE: u64 = 6;
 const PRESENT: u64 = 7;
 const MOVE: u64 = 8;
 const DELETE: u64 = 9;
+const FOLLOW: u64 = 10;
+const UNFOLLOW: u64 = 11;
 
 const CONNECTED: u64 = 65;
 const LISTING: u64 = 66;
@@ -403,6 +530,8 @@ const ACCEPTED: u64 = 70;
 const ERROR: u64 = 71;
 const PERSON: u64 = 72;
 const MOVED: u64 = 73;
+const CHANGED: u64 = 74;
+const MAY: u64 = 75;
 
 fn read_optional<const N: usize>(r: &mut &[u8]) -> io::Result<Option<[u8; N]>> {
     let bytes = r.read_bytes()?;
@@ -440,6 +569,16 @@ fn read_numbers(r: &mut &[u8]) -> io::Result<Vec<u64>> {
         numbers.push(r.read_varint()?);
     }
     Ok(numbers)
+}
+
+fn read_strings(r: &mut &[u8]) -> io::Result<Vec<String>> {
+    let count = r.read_length()?;
+    // As in `read_numbers`
+    let mut strings = vec![];
+    for _ in 0..count {
+        strings.push(r.read_string()?);
+    }
+    Ok(strings)
 }
 
 /// The version to use with a client that has these, or `None` if there is none in common
@@ -537,6 +676,18 @@ impl ClientMessage {
                 w.write_str(path)?;
                 write_optional(w, id.as_ref().map(|id| &id.as_bytes()[..]))
             }),
+            ClientMessage::Follow {
+                path,
+                below,
+                details,
+            } => message(FOLLOW, request, |w| {
+                w.write_str(path)?;
+                w.write_bool(*below)?;
+                write_details(w, *details)
+            }),
+            ClientMessage::Unfollow { follow } => {
+                message(UNFOLLOW, request, |w| w.write_varint(*follow))
+            }
         }
     }
 
@@ -619,6 +770,14 @@ impl ClientMessage {
                 path: r.read_string()?,
                 id: read_optional(r)?.map(Uuid::from_bytes),
             },
+            FOLLOW => ClientMessage::Follow {
+                path: r.read_string()?,
+                below: r.read_bool()?,
+                details: read_details(r)?,
+            },
+            UNFOLLOW => ClientMessage::Unfollow {
+                follow: r.read_varint()?,
+            },
             _ => return Ok((request, None)),
         };
         Ok((request, Some(message)))
@@ -634,33 +793,25 @@ impl ServerMessage {
                 server,
                 max_size,
                 operations,
+                names,
             } => message(CONNECTED, request, |w| {
                 w.write_varint(*version)?;
                 w.write_str(server)?;
                 w.write_varint(*max_size)?;
-                write_numbers(w, operations.iter().copied())
+                write_numbers(w, operations.iter().copied())?;
+                if names.is_empty() {
+                    return Ok(());
+                }
+                w.write_length(names.len())?;
+                names.iter().try_for_each(|name| w.write_str(name))
             }),
             ServerMessage::Listing { entries, details } => message(LISTING, request, |w| {
-                let details = details.and(Details::ALL);
                 w.write_length(entries.len())?;
                 for entry in entries {
                     w.write_bool(entry.is_directory)?;
                     w.write_str(&entry.name)?;
                 }
-                write_details(w, details)?;
-                if details.contains(Details::FILE) {
-                    for entry in entries {
-                        let info = entry.file.unwrap_or_default();
-                        w.write_varint(info.size)?;
-                        w.write_varint(info.time)?;
-                    }
-                }
-                if details.contains(Details::KIND) {
-                    for entry in entries {
-                        entry.kind.as_ref().unwrap_or(&Kind::Unknown).write(w)?;
-                    }
-                }
-                Ok(())
+                write_entries(w, entries.iter(), *details)
             }),
             ServerMessage::Done => message(DONE, request, |_| Ok(())),
             ServerMessage::Opened {
@@ -719,9 +870,35 @@ impl ServerMessage {
                 w.write_bool(presence.is_some())?;
                 presence.clone().unwrap_or_default().write(w)
             }),
+            ServerMessage::May { channel, right } => message(MAY, request, |w| {
+                w.write_varint(*channel)?;
+                w.write_varint(right.number())
+            }),
             ServerMessage::Moved { channel, path } => message(MOVED, request, |w| {
                 w.write_varint(*channel)?;
                 w.write_str(path.as_deref().unwrap_or_default())
+            }),
+            ServerMessage::Changed {
+                follow,
+                changes,
+                details,
+            } => message(CHANGED, request, |w| {
+                w.write_varint(*follow)?;
+                w.write_length(changes.len())?;
+                for change in changes {
+                    let (is_gone, is_directory, path) = match change {
+                        Change::Is(entry) => (false, entry.is_directory, &entry.name),
+                        Change::Gone { path, is_directory } => (true, *is_directory, path),
+                    };
+                    w.write_bool(is_gone)?;
+                    w.write_bool(is_directory)?;
+                    w.write_str(path)?;
+                }
+                let entries = changes.iter().filter_map(|change| match change {
+                    Change::Is(entry) => Some(entry),
+                    Change::Gone { .. } => None,
+                });
+                write_entries(w, entries, *details)
             }),
         }
     }
@@ -738,6 +915,10 @@ impl ServerMessage {
                 server: r.read_string()?,
                 max_size: r.read_varint()?,
                 operations: read_numbers(r)?,
+                names: match r.is_empty() {
+                    true => vec![],
+                    false => read_strings(r)?,
+                },
             },
             LISTING => {
                 let count = r.read_length()?;
@@ -750,21 +931,7 @@ impl ServerMessage {
                         ..Entry::default()
                     });
                 }
-                // Those of later versions come after the known ones
-                let details = read_details(r)?.and(Details::ALL);
-                if details.contains(Details::FILE) {
-                    for entry in &mut entries {
-                        entry.file = Some(FileInfo {
-                            size: r.read_varint()?,
-                            time: r.read_varint()?,
-                        });
-                    }
-                }
-                if details.contains(Details::KIND) {
-                    for entry in &mut entries {
-                        entry.kind = Some(Kind::read(r)?);
-                    }
-                }
+                let details = read_entries(r, &mut entries.iter_mut().collect::<Vec<_>>())?;
                 ServerMessage::Listing { entries, details }
             }
             DONE => ServerMessage::Done,
@@ -835,6 +1002,37 @@ impl ServerMessage {
             MOVED => ServerMessage::Moved {
                 channel: r.read_varint()?,
                 path: Some(r.read_string()?).filter(|path| !path.is_empty()),
+            },
+            CHANGED => {
+                let follow = r.read_varint()?;
+                let count = r.read_length()?;
+                let mut changes = vec![];
+                for _ in 0..count {
+                    let (is_gone, is_directory) = (r.read_bool()?, r.read_bool()?);
+                    let path = r.read_string()?;
+                    changes.push(match is_gone {
+                        true => Change::Gone { path, is_directory },
+                        false => Change::Is(Entry {
+                            name: path,
+                            is_directory,
+                            ..Entry::default()
+                        }),
+                    });
+                }
+                let entries = changes.iter_mut().filter_map(|change| match change {
+                    Change::Is(entry) => Some(entry),
+                    Change::Gone { .. } => None,
+                });
+                let details = read_entries(r, &mut entries.collect::<Vec<_>>())?;
+                ServerMessage::Changed {
+                    follow,
+                    changes,
+                    details,
+                }
+            }
+            MAY => ServerMessage::May {
+                channel: r.read_varint()?,
+                right: Right::from_number(r.read_varint()?),
             },
             _ => return Ok((request, None)),
         };

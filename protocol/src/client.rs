@@ -1,10 +1,11 @@
 //! The client's side of the protocol
 
 use crate::message::{
-    ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
+    Change, ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage,
 };
 use crate::moves::is_in_trash;
+use crate::rights::Right;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
@@ -19,6 +20,10 @@ use uuid::Uuid;
 /// A document that this client has opened
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DocumentId(u64);
+
+/// A directory that this client follows
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FolderId(u64);
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -56,6 +61,9 @@ pub enum Event {
     },
     /// The document has another path now, see `Client::path`, which can be in the trash. Nothing else has changed.
     Moved(DocumentId),
+    /// This user may do something else with the document than before, see `Client::right`. If it may not be read any more,
+    /// that is `Failed` with `ErrorCode::NoRight`.
+    Right(DocumentId),
     /// The answer to `Client::move_to`
     MovedTo {
         path: String,
@@ -66,6 +74,14 @@ pub enum Event {
     Deleted {
         path: String,
         result: Result<(), RemoteError>,
+    },
+    /// There is something else in a directory that this client follows, see `Client::folder`
+    Folder(FolderId),
+    /// The server can't tell what is in a directory. With `ErrorCode::Unsupported`, it is from before that was possible, and only
+    /// `Client::list` works. It is tried again with the next connection.
+    FolderFailed {
+        folder: FolderId,
+        error: RemoteError,
     },
 }
 
@@ -127,6 +143,8 @@ struct OpenDocument {
     path: String,
     replica: Replica,
     state: State,
+    /// `None` if the server hasn't told yet, or is from before SP27
+    right: Option<Right>,
     /// The number of drafts that were submitted, and how many of them have come back
     submitted: Option<(usize, usize)>,
     /// How many times in a row this client couldn't make sense of the document
@@ -204,6 +222,36 @@ enum Request {
     Submit(DocumentId, u64),
     Present(DocumentId, u64),
     Close,
+    Follow(FolderId),
+    Unfollow,
+}
+
+/// See `Client::follow`
+struct Folder {
+    path: String,
+    below: bool,
+    details: Details,
+    /// The request of this connection that asked for it
+    request: Option<u64>,
+    entries: Option<BTreeMap<String, Entry>>,
+}
+
+impl Folder {
+    fn apply(&mut self, change: Change) {
+        let entries = self.entries.get_or_insert_default();
+        match change {
+            Change::Is(entry) => _ = entries.insert(entry.name.clone(), entry),
+            Change::Gone { path, .. } if path.is_empty() => entries.clear(),
+            Change::Gone { path, .. } => {
+                entries.remove(&path);
+                // Everything below it is between these two
+                let below = entries.range(format!("{path}/")..format!("{path}0"));
+                for path in below.map(|(p, _)| p.clone()).collect::<Vec<_>>() {
+                    entries.remove(&path);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,9 +275,13 @@ pub struct Client {
     known_operations: BTreeSet<u64>,
     /// False for a server from before there was presence
     has_presence: bool,
+    /// See `names`
+    names: Vec<String>,
     connection: Connection,
     documents: BTreeMap<DocumentId, OpenDocument>,
     last_document: u64,
+    folders: BTreeMap<FolderId, Folder>,
+    last_folder: u64,
     requests: BTreeMap<u64, Request>,
     last_request: u64,
     messages: VecDeque<Vec<u8>>,
@@ -262,9 +314,12 @@ impl Client {
             connections: 0,
             known_operations: BTreeSet::new(),
             has_presence: true,
+            names: vec![],
             connection: Connection::None,
             documents: BTreeMap::new(),
             last_document: 0,
+            folders: BTreeMap::new(),
+            last_folder: 0,
             requests: BTreeMap::new(),
             last_request: 0,
             messages: VecDeque::new(),
@@ -286,6 +341,13 @@ impl Client {
         self.token = token.to_string();
     }
 
+    /// The names that belong to the user on the server (SP27). Others see the first one, and it is the author of what the user
+    /// does now. The others are from before. Empty if nobody has logged in, for an older server, and before the first
+    /// connection.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
     pub fn session(&self) -> Uuid {
         self.session
     }
@@ -304,10 +366,12 @@ impl Client {
         self.events.pop_front()
     }
 
-    fn request(&mut self, message: ClientMessage, request: Request) {
+    /// Returns the id of the request
+    fn request(&mut self, message: ClientMessage, request: Request) -> u64 {
         self.last_request += 1;
         self.requests.insert(self.last_request, request);
         self.messages.push_back(message.encode(self.last_request));
+        self.last_request
     }
 
     /// Tell that there is a new connection
@@ -354,6 +418,9 @@ impl Client {
             };
             self.events.push_back(event);
         }
+        for folder in self.folders.values_mut() {
+            folder.request = None;
+        }
         for (id, open) in &mut self.documents {
             open.state = match open.failures {
                 MAX_FAILURES.. => State::Failed,
@@ -365,6 +432,50 @@ impl Client {
                 self.events.push_back(Event::People(*id));
             }
             open.forget_people();
+        }
+    }
+
+    /// Hear about everything that changes in a directory, or also in those below it (SP26). An empty path is the top. There is an
+    /// `Event::Folder` when it is known what is there, and after every change. It is asked for again after a lost
+    /// connection.
+    pub fn follow(&mut self, path: &str, below: bool, details: Details) -> FolderId {
+        self.last_folder += 1;
+        let id = FolderId(self.last_folder);
+        let folder = Folder {
+            path: path.to_string(),
+            below,
+            details,
+            request: None,
+            entries: None,
+        };
+        self.folders.insert(id, folder);
+        self.send_follow(id);
+        id
+    }
+
+    fn send_follow(&mut self, id: FolderId) {
+        if let (Some(folder), Connection::Ready { .. }) = (self.folders.get(&id), self.connection) {
+            let message = ClientMessage::Follow {
+                path: folder.path.clone(),
+                below: folder.below,
+                details: folder.details,
+            };
+            let request = self.request(message, Request::Follow(id));
+            if let Some(folder) = self.folders.get_mut(&id) {
+                folder.request = Some(request);
+            }
+        }
+    }
+
+    /// What is in a directory that this client follows, by the path from there on. `None` until it is known. Without a
+    /// connection, this is what was there last.
+    pub fn folder(&self, id: FolderId) -> Option<&BTreeMap<String, Entry>> {
+        self.folders.get(&id)?.entries.as_ref()
+    }
+
+    pub fn unfollow(&mut self, id: FolderId) {
+        if let Some(follow) = self.folders.remove(&id).and_then(|f| f.request) {
+            self.request(ClientMessage::Unfollow { follow }, Request::Unfollow);
         }
     }
 
@@ -450,6 +561,7 @@ impl Client {
             path: path.to_string(),
             replica,
             state: State::Offline,
+            right: None,
             submitted: None,
             failures: 0,
             hops: 0,
@@ -530,6 +642,13 @@ impl Client {
             open.path = path.to_string();
             self.events.push_back(Event::Moved(id));
         }
+    }
+
+    /// What this user may do with the document, as far as the server has told. Changes that are not allowed are rejected, so an
+    /// application shouldn't offer them. A server from before there were rights tells nothing, and everybody can read and change
+    /// what is there.
+    pub fn right(&self, id: DocumentId) -> Option<Right> {
+        self.documents.get(&id)?.right
     }
 
     pub fn replica(&self, id: DocumentId) -> Option<&Replica> {
@@ -783,6 +902,22 @@ impl Client {
                     self.moved(channel, path);
                     Ok(())
                 }
+                ServerMessage::May { channel, right } => {
+                    self.may(channel, right);
+                    Ok(())
+                }
+                ServerMessage::Changed {
+                    follow, changes, ..
+                } => {
+                    let mut folders = self.folders.iter_mut();
+                    let folder = folders.find(|(_, f)| f.request == Some(follow));
+                    // Otherwise it isn't wanted any more
+                    if let Some((id, folder)) = folder {
+                        changes.into_iter().for_each(|change| folder.apply(change));
+                        self.events.push_back(Event::Folder(*id));
+                    }
+                    Ok(())
+                }
                 ServerMessage::Error(e) => Err(ConnectionError::Refused(e)),
                 _ => Ok(()),
             };
@@ -797,9 +932,11 @@ impl Client {
                 ServerMessage::Connected {
                     max_size,
                     operations,
+                    names,
                     ..
                 },
             ) => {
+                self.names = names;
                 self.known_operations = operations.into_iter().collect();
                 self.has_presence = true;
                 let max_size = usize::try_from(max_size).unwrap_or(usize::MAX);
@@ -807,6 +944,9 @@ impl Client {
                 self.events.push_back(Event::Connected);
                 for id in self.documents.keys().copied().collect::<Vec<_>>() {
                     self.send_open(id);
+                }
+                for id in self.folders.keys().copied().collect::<Vec<_>>() {
+                    self.send_follow(id);
                 }
             }
             (Request::Connect, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
@@ -824,6 +964,23 @@ impl Client {
                     result: Err(e),
                 });
             }
+            (Request::Follow(id), ServerMessage::Listing { entries, .. }) => {
+                if let Some(folder) = self.folders.get_mut(&id) {
+                    let entries = entries.into_iter().map(|e| (e.name.clone(), e)).collect();
+                    // After connecting again, often nothing has changed
+                    if folder.entries.as_ref() != Some(&entries) {
+                        folder.entries = Some(entries);
+                        self.events.push_back(Event::Folder(id));
+                    }
+                }
+            }
+            (Request::Follow(folder), ServerMessage::Error(error)) => {
+                if let Some(open) = self.folders.get_mut(&folder) {
+                    open.request = None;
+                    self.events.push_back(Event::FolderFailed { folder, error });
+                }
+            }
+            (Request::Unfollow, _) => {}
             (Request::Create(path), ServerMessage::Done) => {
                 let result = Ok(());
                 self.events.push_back(Event::Created { path, result });
@@ -920,6 +1077,7 @@ impl Client {
             return Ok(());
         };
         open.hops = 0;
+        open.right = None;
         let replica = &mut open.replica;
         let old_id = replica.document_id();
         if old_id.is_some() && old_id != id && replica.drafts().len() > 0 {
@@ -946,20 +1104,43 @@ impl Client {
     /// The document of a channel has another path, or was removed for good
     fn moved(&mut self, channel: u64, path: Option<String>) {
         let mut documents = self.documents.iter_mut();
-        let Some((&id, open)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
+        let Some((&id, _)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
             // It was closed in the meantime
             return;
         };
-        if let Some(path) = path {
-            return self.set_path(id, &path);
+        match path {
+            Some(path) => self.set_path(id, &path),
+            None => {
+                let error = RemoteError::new(ErrorCode::NotFound, "the document was deleted");
+                self.closed(id, error);
+            }
         }
+    }
+
+    fn may(&mut self, channel: u64, right: Right) {
+        let mut documents = self.documents.iter_mut();
+        let Some((&id, open)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
+            return;
+        };
+        open.right = Some(right);
+        if right == Right::None {
+            let text = "you may not read this document any more";
+            return self.closed(id, RemoteError::new(ErrorCode::NoRight, text));
+        }
+        self.events.push_back(Event::Right(id));
+    }
+
+    /// The server has closed the channel of a document
+    fn closed(&mut self, id: DocumentId, error: RemoteError) {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
         open.state = State::Failed;
         open.submitted = None;
         if !open.people.is_empty() {
             self.events.push_back(Event::People(id));
         }
         open.forget_people();
-        let error = RemoteError::new(ErrorCode::NotFound, "the document was deleted");
         let document = id;
         self.events.push_back(Event::Failed { document, error });
     }

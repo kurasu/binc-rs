@@ -12,3 +12,4 @@ pub use binc::source::Reference;
 pub use binc::text::{Inherit, Text};
 pub use binc::time::Time;
 pub use binc::transaction::Transaction;
+pub use binc::unit::{Decimal, Unit};

@@ -1,6 +1,6 @@
 # Questions about the text of the specification
 
-The [draft of the specification of v1.1](../specification-v1.1.md) was written on 2026-12-27 from the proposals. This page has what they leave open, for the spec owner.
+The [draft of the specification of v1.1](../specification-v1.1.md) was written on 2026-12-27 from the proposals. This page has what they left open, and what the spec owner decided.
 
 It is the published text of v1 (commit `82c3cae`) with as few changes as possible: 7 of its 140 lines are different, and everything else is added. This shows the difference, if the `binc` repository is next to this one:
 
@@ -8,17 +8,17 @@ It is the published text of v1 (commit `82c3cae`) with as few changes as possibl
 git -C ../binc show 82c3cae:SPECIFICATION.md | diff -u - docs/specification-v1.1.md
 ```
 
-## To be decided
+## Decided
 
-The draft says what binc-rs does today, except where noted.
+The spec owner accepted all suggestions on 2027-01-01. They are in the draft, and binc-rs follows them.
 
-| # | Question | Today | Suggested |
-|---|---|---|---|
-| 1 | **Is an id of an attribute, type or tag "used" if it only appears on a node, and has no name?** SP5 says that a new one gets the number after the highest one that was ever used. | binc-rs only looks at ids with a name. If attribute 0 is on a node without a name, the next new attribute also gets 0, and replaces that value. **The draft says otherwise.** | Yes, it is used. Correct binc-rs, where the server gives out ids in the same way. |
-| 2 | **What if an operation is only invalid because an unknown one came before it?** For example, a later version has an operation that adds a node, and then the node gets a name. | An invalid operation, so programs report damage | The program stops there as well, but says that it needs a newer version. The conformance suite stays as it is. |
-| 3 | **May a program write to a file with an invalid operation, or a checkpoint that doesn't match?** SP6 and SP12 only say that it reports that. | binc-rs never overwrites one by itself | "Should not, unless the user decides", as in the draft for invalid operations. The same for checkpoints, which the draft leaves open. |
-| 4 | **What if `binc.id` is not a UUID?** SP4 doesn't say. | It counts as if there were none, and the file is valid | Keep that, and say it in the text |
-| 5 | **What if the highest id, 2<sup>31</sup> − 1, is used?** One valid operation can do that, and there is no next id then. | Nothing can be added any more | Keep that, and say it in the text. A server could refuse ids with large gaps in documents that are uploaded. |
+| # | Question | Decision |
+|---|---|---|
+| 1 | **Is an id of an attribute, type or tag "used" if it only appears on a node, and has no name?** SP5 says that a new one gets the number after the highest one that was ever used. | **Yes,** as soon as any operation has it. Until then, binc-rs only looked at ids with a name, so a new attribute could replace the value of one without a name. |
+| 2 | **What if an operation is only invalid because an unknown one came before it?** For example, a later version has an operation that adds a node, and then the node gets a name. | The program stops there, **but says that it needs a newer version,** and not that the file is damaged. Data that can't be decoded at all is still damage. The conformance suite says `invalid` for both. |
+| 3 | **May a program write to a file with an invalid operation, or a checkpoint that doesn't match?** | **It should not,** unless the user decides to |
+| 4 | **What if `binc.id` is not a UUID?** | It counts as if there were none, and the file is valid |
+| 5 | **What if the highest id, 2<sup>31</sup> − 1, is used?** One valid operation can do that. | Nothing of that kind can be added any more. A server could refuse ids with large gaps in documents that are uploaded, which binc-server doesn't do. |
 
 ## What the draft adds
 

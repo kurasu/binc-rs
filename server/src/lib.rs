@@ -14,6 +14,7 @@ pub use login::LoginConfig;
 pub use storage::FileStorage;
 
 use binc_protocol::message::{Entry, RemoteError};
+use binc_protocol::rights::RightsConfig;
 use binc_protocol::server::{
     Action, ConnectionId, DEFAULT_MAX_ARRAY_SIZE, ListRequest, Person, Server,
 };
@@ -54,6 +55,8 @@ pub struct Config {
     pub token: String,
     /// Let people in who have an account somewhere else
     pub login: Option<LoginConfig>,
+    /// Who may do what where no document says anything (SP27)
+    pub rights: RightsConfig,
     /// The size of the largest message from a client, and so of the largest file that can be uploaded
     pub max_message: usize,
     /// The number of bytes in the largest array, without compression
@@ -79,6 +82,7 @@ impl Config {
             name: concat!("binc-server ", env!("CARGO_PKG_VERSION")).to_string(),
             token: String::new(),
             login: None,
+            rights: RightsConfig::default(),
             max_message: 16 << 20,
             max_array: DEFAULT_MAX_ARRAY_SIZE,
             max_connections: 1000,
@@ -112,6 +116,8 @@ enum Input {
     Listed(ListRequest, io::Result<Vec<Entry>>),
     /// Look for old history, and into the trash
     Tick,
+    /// There may be something to tell those who follow directories
+    Tell,
 }
 
 /// Messages to a client. The connection is closed after sending them when this is dropped.
@@ -165,10 +171,40 @@ impl Checker {
     }
 }
 
+/// Wakes the engine when it is time to tell something
+struct Alarm {
+    runtime: Handle,
+    inputs: mpsc::WeakSender<Input>,
+    /// When it is going to do that
+    time: Option<u64>,
+}
+
+impl Alarm {
+    fn set(&mut self, time: Option<u64>) {
+        let Some(time) = time.filter(|time| self.time.is_none_or(|next| *time < next)) else {
+            return;
+        };
+        self.time = Some(time);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let wait = Duration::from_millis(time).saturating_sub(now.unwrap_or_default());
+        let inputs = self.inputs.clone();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(wait.min(MAX_WAIT)).await;
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::Tell).await;
+            }
+        });
+    }
+}
+
+/// Longer only happens if the clock was changed
+const MAX_WAIT: Duration = Duration::from_secs(2);
+
 fn run_engine(
     mut server: Server<FileStorage>,
     mut inputs: mpsc::Receiver<Input>,
     checker: Option<Checker>,
+    mut alarm: Alarm,
 ) {
     let mut outboxes: HashMap<ConnectionId, Outbox> = HashMap::new();
     while let Some(input) = inputs.blocking_recv() {
@@ -200,12 +236,18 @@ fn run_engine(
                 Input::Expired(id) => server.expire(id),
                 Input::Listed(list, result) => server.listed(&list, result),
                 Input::Tick => server.tick(),
+                Input::Tell => {
+                    alarm.time = None;
+                    vec![]
+                }
             });
             count += 1;
             if count < QUEUE_LENGTH {
                 next = inputs.try_recv().ok();
             }
         }
+        actions.extend(server.tell());
+        alarm.set(server.next_time());
         let actions = server.sync(actions);
 
         // How far each client was behind before. One answer can be larger than the limit.
@@ -425,6 +467,7 @@ pub fn start(config: Config) -> io::Result<Running> {
     storage.list_in_background(runtime.handle().clone(), inputs.downgrade());
     let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
         .with_max_array_size(config.max_array)
+        .with_rights(config.rights.clone())
         .with_history(config.keep_history.map(|keep| keep.as_millis() as u64))
         .with_trash(config.keep_trash.map(|keep| keep.as_millis() as u64));
     let login = config.login.clone().map(Login::new).transpose()?;
@@ -445,9 +488,14 @@ pub fn start(config: Config) -> io::Result<Running> {
         runtime: runtime.handle().clone(),
         inputs: inputs.downgrade(),
     });
+    let alarm = Alarm {
+        runtime: runtime.handle().clone(),
+        inputs: inputs.downgrade(),
+        time: None,
+    };
     let engine = std::thread::Builder::new()
         .name("engine".to_string())
-        .spawn(move || run_engine(server, receiver, checker))?;
+        .spawn(move || run_engine(server, receiver, checker, alarm))?;
     if config.keep_history.is_some() || config.keep_trash.is_some() {
         let (inputs, interval) = (inputs.clone(), config.compaction_interval);
         runtime.spawn(async move {

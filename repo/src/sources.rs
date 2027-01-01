@@ -5,10 +5,7 @@ use crate::events::Event;
 use crate::file::canonical;
 use crate::handle::{Repo, parse_url};
 use crate::{DocHandle, Error, Location, View};
-use binc::document::Document;
 use binc::error::InvalidOperation;
-use binc::node_id::NodeId;
-use binc::node_store::NodeStore;
 use binc::source::Source;
 use binc_protocol::url::{DocumentUrl, decode_path, encode_path};
 use std::collections::BTreeMap;
@@ -413,14 +410,8 @@ impl SourceHandle {
 impl View {
     /// The identity of the document (SP4), if it has one
     pub fn id(&self) -> Option<Uuid> {
-        document_id(self.nodes())
+        self.nodes().document_id()
     }
-}
-
-/// The identity of the document with these nodes (SP4), if it has one
-pub fn document_id(nodes: &NodeStore) -> Option<Uuid> {
-    let id = nodes.string_attribute(NodeId::ROOT_NODE, Document::ID_ATTRIBUTE)?;
-    Uuid::parse_str(id).ok()
 }
 
 /// Files that are only read, and looked at from time to time, because nothing tells when they change

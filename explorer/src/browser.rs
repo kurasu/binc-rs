@@ -3,6 +3,7 @@
 use crate::icons::Icon;
 use crate::overlays::{Entry, Parts};
 use crate::places::{Item, Place};
+use crate::reasons::of_error;
 use crate::store::{StoreEvent, login_question};
 use crate::theme::Theme;
 use crate::widgets::{Marked, enabled_if, icon, icon_button, text_button, tooltip};
@@ -27,7 +28,11 @@ pub struct Browser {
 
 enum Problem {
     LoginNeeded(Box<LoginInfo>),
-    Other(String),
+    Other {
+        text: String,
+        /// What the system says, for those who can use it
+        detail: Option<String>,
+    },
 }
 
 /// What the window should do
@@ -136,7 +141,14 @@ impl Browser {
                     Err(Error::LoginNeeded(info)) => {
                         this.problem = Some(Problem::LoginNeeded(info));
                     }
-                    Err(e) => this.problem = Some(Problem::Other(e.to_string())),
+                    Err(e) => {
+                        let detail = match &e {
+                            Error::NoConnection(reason) => Some(reason.clone()),
+                            _ => None,
+                        };
+                        let text = of_error(&this.place.to_string(), &e);
+                        this.problem = Some(Problem::Other { text, detail });
+                    }
                 }
                 cx.notify();
             });
@@ -244,11 +256,11 @@ impl Render for Browser {
         });
         let problem = self.problem.as_ref().map(|problem| {
             let text = match problem {
-                Problem::Other(reason) => reason.clone(),
+                Problem::Other { text, .. } => text.clone(),
                 Problem::LoginNeeded(info) => login_question(&self.place.to_string(), info),
             };
             let button = match problem {
-                Problem::Other(_) => text_button("again", "Try again", cx)
+                Problem::Other { .. } => text_button("again", "Try again", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.go_to(this.place.clone(), cx))),
                 Problem::LoginNeeded(info) => {
                     let (server, info) = (self.place.to_string(), info.clone());
@@ -261,6 +273,15 @@ impl Render for Browser {
                         }))
                 }
             };
+            let detail = match problem {
+                Problem::Other { detail, .. } => detail.clone(),
+                Problem::LoginNeeded(_) => None,
+            };
+            let text = div()
+                .id("problem")
+                .mark(|| "problem".to_string())
+                .child(text);
+            let text = text.when_some(detail, |text, detail| text.tooltip(tooltip(detail)));
             div()
                 .p_2()
                 .flex()

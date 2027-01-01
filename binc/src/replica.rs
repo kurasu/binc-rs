@@ -10,7 +10,9 @@ use crate::node_id::NodeId;
 use crate::node_store::{Backup, FIRST_ALIAS, NodeStore};
 use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::place::{Place, has_place, set_index};
-use crate::reverse::{Difference, Step, StepList, forget_positions, merge, shift_steps};
+use crate::reverse::{
+    Difference, Step, StepList, forget_positions, instead_of, merge, shift_steps,
+};
 use crate::shift::{
     Movable, OLD_TEXT, Shift, Shifts, after_own, cross, cross_transaction, inverse_shifts,
 };
@@ -266,6 +268,8 @@ enum Cause {
     Joined(Uuid),
     /// A draft that is not going to happen
     GivenUp(Option<Uuid>),
+    /// The server has accepted one that was given up here
+    Accepted(Uuid),
 }
 
 /// `Draft::known` for something that the document doesn't have yet
@@ -316,6 +320,9 @@ pub struct Replica {
     /// Drafts that were hidden, each with one that was made without it, and that can't be taken apart again. For example, both
     /// have removed the same letters. If the first one is not going to happen, the other one can't either.
     entangled: BTreeSet<(Uuid, Uuid)>,
+    /// Drafts that were given up, each with one that was sent together with it and inserts something right behind its text. If the
+    /// server accepts the first one after all, it knows that order.
+    behind: BTreeSet<(Uuid, Uuid)>,
     /// Texts that a draft in the view has replaced, as they were before that. Only while something is received, see
     /// `forget_old_texts`.
     old_texts: BTreeSet<TextId>,
@@ -347,6 +354,7 @@ impl Replica {
             ahead: None,
             hidden: BTreeSet::new(),
             entangled: BTreeSet::new(),
+            behind: BTreeSet::new(),
             old_texts: BTreeSet::new(),
             pending: vec![],
             selection: None,
@@ -869,7 +877,7 @@ impl Replica {
                     .is_some_and(|pair| self.entangled.contains(&pair)),
                 _ => false,
             };
-            if !is_concerned || (shifts.is_empty() && !is_entangled) {
+            if !is_concerned || shifts.is_empty() {
                 // One that knows these changes already can still be in the view, if it has replaced whole texts. The later ones
                 // were made with the new texts.
                 let is_later = draft.known.is_some_and(|known| known >= revisions.end);
@@ -881,14 +889,37 @@ impl Replica {
                 continue;
             }
             let mut moved = shifts.clone();
+            moved.are_known = !self.behind.is_empty()
+                && matches!(cause, Cause::Accepted(first)
+                    if draft.info.id.is_some_and(|id| self.behind.contains(&(first, id))));
             let (mut operations, mut places) = (draft.operations.clone(), draft.places.clone());
             let result = cross_transaction(&mut operations, &mut places, &mut moved, &self.aliases);
             if result.is_ok() && !is_entangled {
                 if let Cause::Joined(first) = cause
                     && let Some(id) = draft.info.id
-                    && !is_reversible(&draft.operations, &operations, &shifts, &self.aliases)
+                    && !is_reversible(
+                        &draft.operations,
+                        &operations,
+                        &shifts,
+                        false,
+                        &self.aliases,
+                    )
                 {
                     self.entangled.insert((first, id));
+                }
+                if let Cause::GivenUp(Some(first)) = cause
+                    && let Some(id) = draft.info.id
+                    && index < self.sent
+                    && !is_reversible(
+                        &draft.operations,
+                        &operations,
+                        &shifts,
+                        false,
+                        &self.aliases,
+                    )
+                    && is_reversible(&draft.operations, &operations, &shifts, true, &self.aliases)
+                {
+                    self.behind.insert((first, id));
                 }
                 (draft.operations, draft.places) = (operations, places);
                 shifts = moved;
@@ -900,6 +931,7 @@ impl Replica {
                 lost.extend(self.shift_after(&draft, index + 1));
             }
         }
+        shifts.are_known = false;
         let given_up = match cause {
             Cause::GivenUp(id) => id,
             _ => None,
@@ -1007,7 +1039,7 @@ impl Replica {
         for range in journal.transactions_from(start) {
             let (first, end) = (range.start, range.end);
             let operations = &journal.operations()[range];
-            let mut is_expected = false;
+            let (mut is_expected, mut is_accepted) = (false, false);
             if let Some(Operation::Transaction { info, .. } | Operation::Snapshot { info }) =
                 operations.first()
                 && self.drafts.front().is_some_and(|d| d.is(info.id))
@@ -1022,8 +1054,24 @@ impl Replica {
                 });
                 self.aliases.learn(&draft.operations, &operations[1..]);
                 count += 1;
+                self.sent = self.sent.saturating_sub(1);
                 // It may have been given up here, and then the user went on without it
                 is_expected = draft.known.is_some();
+                is_accepted = !is_expected;
+                if is_known && let Some(id) = info.id {
+                    let done = operations.iter().filter_map(|o| o.shift(&self.aliases));
+                    if is_accepted {
+                        let (done, cause) = (done.collect(), Cause::Accepted(id));
+                        lost.extend(self.shift_drafts(done, 0, cause, 0..end));
+                    } else {
+                        // It can do something else there if it was sent together with one that was given up here
+                        let planned = draft.operations.iter();
+                        let planned: Vec<_> =
+                            planned.filter_map(|o| o.shift(&self.aliases)).collect();
+                        let instead = instead_of(&planned, &done.collect::<Vec<_>>());
+                        self.shift_by_others(instead, end, &mut lost);
+                    }
+                }
             }
             if is_expected {
                 // The later drafts were made after this one, so they know what it did
@@ -1036,7 +1084,10 @@ impl Replica {
                     moved.note(operation, revision);
                     self.moved.note(operation, revision);
                     all_moved.note(operation, revision);
-                    if is_known && let Some(shift) = Shift::of(operation) {
+                    if is_known
+                        && !is_accepted
+                        && let Some(shift) = Shift::of(operation)
+                    {
                         shifts.push(shift);
                         if is_ahead {
                             let shifts = std::mem::take(&mut shifts);
@@ -1068,9 +1119,14 @@ impl Replica {
             self.selection = None;
             self.typing = None;
             self.pending.clear();
+            // What was given up can't be undone. There are no positions left that depend on it.
+            for index in &lost {
+                let given_up = self.drafts[*index].info.id;
+                let shifts = Shifts::default();
+                self.pending.push(Pending { shifts, given_up });
+            }
         }
         if count > 0 {
-            self.sent = self.sent.saturating_sub(count);
             self.unclear = self.unclear.saturating_sub(count);
             for draft in &mut self.drafts {
                 for operation in &mut draft.operations {
@@ -1079,6 +1135,11 @@ impl Replica {
                 for place in &mut draft.places {
                     *place = self.aliases.resolve_place(*place);
                 }
+            }
+            // They are only needed when the view is updated. Steps and selections have the real ids then, and would miss
+            // those of a text that still had an alias when others changed it.
+            for pending in &mut self.pending {
+                pending.shifts.resolve(&self.aliases);
             }
         }
         if !all_moved.is_empty() {
@@ -1344,6 +1405,10 @@ impl Replica {
             let left: BTreeSet<_> = self.drafts.iter().filter_map(|d| d.info.id).collect();
             self.entangled.retain(|(first, _)| left.contains(first));
         }
+        if !self.behind.is_empty() {
+            let left: BTreeSet<_> = self.drafts.iter().filter_map(|d| d.info.id).collect();
+            self.behind.retain(|(first, _)| left.contains(first));
+        }
         for i in 0..self.drafts.len() {
             let draft = &self.drafts[i];
             if draft.is_snapshot {
@@ -1425,6 +1490,7 @@ impl Replica {
             && let Some(entry) = self.undo.pop()
         {
             let Some(steps) = entry.steps else {
+                self.pass_given_up(&entry.drafts);
                 continue;
             };
             let (reversal, difference) = self.apply_steps(steps);
@@ -1436,6 +1502,23 @@ impl Replica {
                 break;
             }
         }
+    }
+
+    /// What was given up as it was made can't be undone, but it stays in the view until that is updated. The edits before it
+    /// don't have their positions in that.
+    fn pass_given_up(&mut self, ids: &[Uuid]) {
+        let is_it = |draft: &&Draft| ids.iter().any(|id| draft.is(Some(*id)));
+        let Some(draft) = self.drafts.iter().find(is_it) else {
+            return;
+        };
+        let operations = draft.operations.iter();
+        let mut shifts: Shifts = operations.filter_map(|o| o.shift(&self.aliases)).collect();
+        shift_steps(self.undo.iter_mut().rev(), &mut shifts, &self.aliases);
+        let mut moved = Moved::default();
+        let confirmed = &self.confirmed.nodes;
+        draft.note(&mut moved, confirmed, &self.aliases, &self.nodes);
+        let steps = self.undo.iter_mut().filter_map(StepList::steps).flatten();
+        forget_positions(steps, &moved, |kind, id| self.aliases.resolve(kind, id));
     }
 
     pub fn redo(&mut self) {
@@ -1495,16 +1578,20 @@ fn has_positions(operations: &[Operation]) -> bool {
     !operations.iter().all(|operation| now.check(operation, 0))
 }
 
-/// Whether operations that were moved past `before` are the old ones again if that is reversed
+/// Whether operations that were moved past `before` are the old ones again if that is reversed. `is_behind` tells if what they
+/// insert goes behind what is at the same place again.
 fn is_reversible(
     old: &[Operation],
     moved: &[Operation],
     before: &Shifts,
+    is_behind: bool,
     aliases: &AliasMap,
 ) -> bool {
     let reversed = before.iter().rev().filter_map(|shift| shift.inverse());
     let mut again = moved.to_vec();
-    if cross(&mut again, &mut reversed.collect(), aliases).is_err() {
+    let mut reversed: Shifts = reversed.collect();
+    reversed.are_known = is_behind;
+    if cross(&mut again, &mut reversed, aliases).is_err() {
         return false;
     }
     let encoded = |operation: &Operation| {
@@ -1757,5 +1844,43 @@ mod tests {
 
         others(&mut replica, &|tx| tx.remove_node(NodeId::new(1)));
         assert_eq!(known(&replica), [true, false, false]);
+    }
+
+    /// The server has removed the history, so nobody can tell what has changed in an array since, and a change of it is given
+    /// up. It can't be undone then. Somebody else has defined the same attribute, so it has an alias here and an id there.
+    #[test]
+    fn undo_of_a_given_up_change_of_an_array() {
+        let root = NodeId::ROOT_NODE;
+        let rows = |rows: &[u32]| Array::new(&[rows.len()], rows).unwrap();
+        let set = |tx: &mut Transaction| tx.set_attribute(root, "rows", rows(&[1, 2, 3, 4]));
+        let mut others = Document::default();
+        others.transact(|tx| tx.set_name(root, "first")).unwrap();
+        let session = Uuid::from_u128(1);
+        let mut replica = Replica::resume(session, others.clone(), Unconfirmed::default());
+        replica.transact(set).unwrap();
+        // The size stays the same
+        let edit = |tx: &mut Transaction| {
+            tx.splice_array(root, "rows", 0, 0, 0, &rows(&[0]))?;
+            tx.splice_array(root, "rows", 0, 4, 1, &rows(&[]))
+        };
+        replica.transact(edit).unwrap();
+
+        others.transact(set).unwrap();
+        let others = others.compact(others.num_operations()).unwrap().unwrap();
+        let mut bytes = vec![];
+        let range = 0..others.num_operations();
+        others.journal.write_operations(range, &mut bytes).unwrap();
+        replica.restart();
+        replica.receive(&bytes).unwrap();
+        replica.update_view();
+        let known: Vec<_> = replica.drafts().map(|d| d.known.is_some()).collect();
+        assert_eq!(known, [true, false]);
+        let array = |replica: &Replica| match replica.nodes().node(root).unwrap().get("rows") {
+            Some(array) => array,
+            None => rows(&[]),
+        };
+        assert_eq!(array(&replica), rows(&[1, 2, 3, 4]));
+        replica.undo();
+        assert_eq!(array(&replica), rows(&[]));
     }
 }

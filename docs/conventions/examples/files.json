@@ -1,0 +1,73 @@
+{
+  "people": [{ "node": 14, "name": "Walter Sobchak" }],
+  "tasks": [
+    { "node": 9, "name": "Buy a lamp", "status": "needs-action", "links": [10] }
+  ],
+  "events": [
+    {
+      "node": 1,
+      "name": "Concert",
+      "status": "confirmed",
+      "start": "2027-02-20T20:00:00[Europe/Berlin]",
+      "times": [
+        { "start": "2027-02-20T20:00:00[Europe/Berlin]", "moment": "2027-02-20T19:00:00Z" }
+      ]
+    }
+  ],
+  "bookmarks": [
+    { "node": 10, "name": "The lamp", "url": "https://example.com/lamp" },
+    {
+      "node": 11,
+      "name": "How to get there",
+      "url": "https://example.org/way",
+      "about": { "name": "Concert", "node": 1 }
+    }
+  ],
+  "folders": [{ "node": 4, "name": "Papers" }],
+  "files": [
+    {
+      "node": 2,
+      "name": "ticket.pdf",
+      "text": "For two people",
+      "added": "2026-12-27T10:00:00Z",
+      "tags": ["print"],
+      "media-type": "application/pdf",
+      "data": { "bytes": 15 },
+      "about": { "name": "Concert", "node": 1 }
+    },
+    {
+      "node": 3,
+      "name": "poster.png",
+      "data": { "format": "PNG", "bytes": 69 },
+      "about": { "name": "Concert", "node": 1 }
+    },
+    { "node": 5, "name": "film.mp4", "media-type": "video/mp4" },
+    { "node": 6, "name": "empty.txt", "data": { "bytes": 0 } },
+    {
+      "node": 7,
+      "name": "invoice.txt",
+      "media-type": "text/plain",
+      "data": { "bytes": 5 },
+      "about": { "name": "Concert", "node": 1 }
+    },
+    { "node": 8, "name": "scan", "data": { "bytes": 1 }, "about": { "name": "Old contract" } },
+    {
+      "node": 12,
+      "name": "form.txt",
+      "data": { "bytes": 5 },
+      "about": { "name": "Concert", "node": 1 }
+    },
+    {
+      "node": 13,
+      "name": "plan.csv",
+      "data": { "bytes": 4 },
+      "about": { "name": "Buy a lamp", "node": 9 }
+    },
+    { "node": 17, "name": "note.txt", "data": { "bytes": 3 } },
+    {
+      "node": 15,
+      "name": "../../start.sh",
+      "about": { "name": "Walter Sobchak", "node": 14 }
+    }
+  ]
+}

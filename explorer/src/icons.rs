@@ -17,6 +17,7 @@ icons! {
     Copy = "M9 9h11v11H9zM5 15H4V4h11v1";
     Close = "M6 6l12 12M18 6 6 18";
     Right = "M9.5 6l6 6-6 6";
+    Left = "M14.5 6l-6 6 6 6";
     Down = "M6 9.5l6 6 6-6";
     Up = "M12 19V5M6 11l6-6 6 6";
     Back = "M19 12H5M11 6l-6 6 6 6";
@@ -45,6 +46,11 @@ icons! {
     Pencil = "M5 19l1-4L16 5l3 3L9 18z";
     Link = "M10 14l4-4M9 11l-3 3a3.5 3.5 0 0 0 5 5l2-2M15 13l3-3a3.5 3.5 0 0 0-5-5l-2 2";
     Trash = "M4.5 7h15M9 7V4h6v3M6.5 7l1 13h9l1-13M10.2 11v5M13.8 11v5";
+    Large = "M9 4H4v5M15 20h5v-5M4 4l6.5 6.5M20 20l-6.5-6.5";
+    Following = "M5 5v14M9.5 12H20M15.5 7.5 20 12l-4.5 4.5";
+    Minimize = "M6.5 12h11";
+    Maximize = "M6.5 6.5h11v11h-11z";
+    Restore = "M6 9h9v9H6zM9 9V6h9v9h-3";
     Refresh = "M20 12a8 8 0 1 1-2.5-5.8M20 4v4h-4";
 }
 

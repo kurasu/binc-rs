@@ -124,7 +124,11 @@ pub fn dump_tree(nodes: &NodeStore) -> String {
             let kind = attribute_type(&attribute.value).to_lowercase();
             let _ = writeln!(out, "{indent} set {} {kind} {value}", attribute.key);
             if let Some(unit) = node.get_unit(attribute.key) {
-                let _ = writeln!(out, "{indent} unit {} {}", attribute.key, quote(unit));
+                let _ = write!(out, "{indent} unit {} {}", attribute.key, quote(&unit.code));
+                let _ = match unit.digits {
+                    0 => writeln!(out),
+                    digits => writeln!(out, " {digits}"),
+                };
             }
         }
         let mut tags = node.tags.clone();
@@ -164,7 +168,9 @@ pub fn dump_info(loaded: &Loaded) -> String {
     let problem = match &loaded.problem {
         None => "none".to_string(),
         Some(Problem::Torn) => "torn".to_string(),
-        Some(Problem::Invalid { revision, .. }) => format!("invalid {revision}"),
+        Some(Problem::Invalid { revision, .. } | Problem::NeedsNewerVersion { revision, .. }) => {
+            format!("invalid {revision}")
+        }
         Some(Problem::Checkpoint { revision }) => format!("checkpoint {revision}"),
     };
     let document = &loaded.document;

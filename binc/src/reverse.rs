@@ -12,8 +12,8 @@ use crate::place::Place;
 use crate::shift::{Lost, Movable, Shift, Shifts, cross};
 use crate::source::Source;
 use crate::text::{Field, Text, TextId};
+use crate::unit::Unit;
 use std::ops::Range;
-use std::sync::Arc;
 
 /// A step of undoing or redoing a transaction. It can be made much later than it was planned, when the document
 /// has also been changed by others. So each step knows what the transaction did, and is only made as long as
@@ -32,16 +32,16 @@ pub(crate) enum Step {
         attribute: usize,
         to: Option<AttributeValue>,
         from: Option<AttributeValue>,
-        to_unit: Option<Arc<str>>,
-        from_unit: Option<Arc<str>>,
+        to_unit: Option<Unit>,
+        from_unit: Option<Unit>,
     },
     /// Set the unit of an attribute (SP21), unless it is not `from` any more, or somebody has changed the number since:
     /// that was meant in the unit that it has now
     SetUnit {
         node: NodeId,
         attribute: usize,
-        to: Option<Arc<str>>,
-        from: Option<Arc<str>>,
+        to: Option<Unit>,
+        from: Option<Unit>,
         /// `None` if it has a value for which units mean nothing
         value: Option<AttributeValue>,
     },
@@ -54,13 +54,17 @@ pub(crate) enum Step {
         remove: usize,
         insert: Text,
     },
-    /// Move characters back to where they came from, with what others have typed there since
+    /// Move characters back to where they came from, with what others have typed there since. It is left out if they would go past
+    /// the text of a paragraph that wasn't in between then.
     MoveText {
         from: TextId,
         start: usize,
         length: usize,
         to: TextId,
         at: usize,
+        /// Whether they were at the start of the next paragraph. Then what others have typed at the start of that since stays
+        /// behind them.
+        is_next: bool,
     },
     /// Text should have been moved back, but that isn't possible any more. So the node where it is keeps it, and is not
     /// removed: others may have typed something there that isn't known here yet. The other node isn't added again without it.
@@ -140,6 +144,7 @@ impl Movable for Step {
                 length,
                 to,
                 at,
+                ..
             } => Shift::Move {
                 from: *from,
                 start: *start,
@@ -198,7 +203,7 @@ impl Movable for Step {
                     });
                 parts.collect()
             }
-            Step::MoveText { .. } => {
+            Step::MoveText { is_next, .. } => {
                 let parts = parts.into_iter().filter_map(|(shift, _)| match shift {
                     Shift::Move {
                         from,
@@ -212,6 +217,7 @@ impl Movable for Step {
                         length,
                         to,
                         at,
+                        is_next,
                     }),
                     _ => None,
                 });
@@ -239,6 +245,10 @@ impl Movable for Step {
         steps.collect()
     }
 
+    fn goes_in_front(&self) -> bool {
+        matches!(self, Step::MoveText { is_next: true, .. })
+    }
+
     /// It is only left out, and the others are still made
     fn lost(self) -> Result<Vec<Step>, Lost> {
         Ok(match self {
@@ -264,7 +274,7 @@ pub(crate) struct ArrayStep {
     /// The size of the whole array after the edit
     size: Vec<usize>,
     /// The unit after the edit
-    unit: Option<Arc<str>>,
+    unit: Option<Unit>,
     /// Whether somebody else has moved elements of the array since, so the position is not known any more
     is_lost: bool,
 }
@@ -312,6 +322,14 @@ pub(crate) struct Difference {
     arrays_done: Vec<(NodeId, usize)>,
 }
 
+/// What changes for everything afterwards if some changes are made instead of others
+pub(crate) fn instead_of(planned: &[Shift], done: &[Shift]) -> Shifts {
+    let same = planned.iter().zip(done).take_while(|(a, b)| a == b);
+    let same = same.count();
+    let undone = planned[same..].iter().rev().filter_map(|s| s.inverse());
+    undone.chain(done[same..].iter().copied()).collect()
+}
+
 impl Difference {
     pub fn new(steps: &[Step], aliases: &AliasMap) -> Difference {
         let array = |step: &Step| match step {
@@ -322,8 +340,18 @@ impl Difference {
             }
             _ => None,
         };
+        let mut planned = vec![];
+        for step in steps {
+            match step {
+                // A node that comes back has its texts again, which nobody else has set
+                Step::Add { operations, .. } => {
+                    planned.extend(operations.iter().filter_map(|o| o.shift(aliases)));
+                }
+                step => planned.extend(step.shift(aliases)),
+            }
+        }
         Difference {
-            planned: steps.iter().filter_map(|s| s.shift(aliases)).collect(),
+            planned,
             done: vec![],
             arrays: steps.iter().filter_map(array).collect(),
             arrays_done: vec![],
@@ -361,10 +389,7 @@ impl Difference {
 
     pub fn correct<S: StepList>(&self, earlier: &mut [S], aliases: &AliasMap) {
         let Difference { planned, done, .. } = self;
-        let same = planned.iter().zip(done).take_while(|(a, b)| a == b);
-        let same = same.count();
-        let undone = planned[same..].iter().rev().filter_map(|s| s.inverse());
-        let mut shifts = undone.chain(done[same..].iter().copied()).collect();
+        let mut shifts = instead_of(planned, done);
         shift_steps(earlier.iter_mut().rev(), &mut shifts, aliases);
 
         if self.arrays != self.arrays_done {
@@ -461,7 +486,7 @@ fn array_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<&Array>
     }
 }
 
-fn unit_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<Arc<str>> {
+fn unit_of(nodes: &NodeStore, node: NodeId, attribute: usize) -> Option<Unit> {
     nodes.get(node)?.attributes.unit(attribute).cloned()
 }
 
@@ -575,9 +600,13 @@ fn merge_typing(steps: &mut Vec<Step>, last: Step) {
 }
 
 impl Step {
-    /// What is left of it if nobody knows the positions in texts any more
+    /// What is left of it if nobody knows the positions in texts and arrays any more
     pub fn without_positions(self) -> Vec<Step> {
         match self {
+            Step::Array(mut step) => {
+                step.give_up();
+                vec![Step::Array(step)]
+            }
             Step::SpliceText { .. } | Step::FormatText { .. } | Step::MoveText { .. } => {
                 self.lost().unwrap_or_default()
             }
@@ -757,6 +786,7 @@ pub(crate) fn reverse(
                 length: *length,
                 to: *from,
                 at: *start,
+                is_next: *start == 0 && has_text_between(after, *to, *from) == Some(false),
             };
             let created = match to.field {
                 Field::Attribute(attribute) if !was_there => Some(attribute),
@@ -900,8 +930,8 @@ pub(crate) enum Before {
     Type(Option<usize>),
     Name(Option<String>),
     /// The value and the unit
-    Attribute(Option<AttributeValue>, Option<Arc<str>>),
-    Unit(Option<Arc<str>>),
+    Attribute(Option<AttributeValue>, Option<Unit>),
+    Unit(Option<Unit>),
     /// The part of an array
     Elements(Array),
     /// The part of a text
@@ -991,6 +1021,27 @@ impl Before {
             _ => Before::Nothing,
         })
     }
+}
+
+/// Whether there is text in a paragraph between two others. `None` if the second one isn't later than the first one. Names don't
+/// follow each other like that.
+pub(crate) fn has_text_between(nodes: &NodeStore, first: TextId, second: TextId) -> Option<bool> {
+    let (from, to) = (nodes.resolve(first.node), nodes.resolve(second.node));
+    let parent = |id: NodeId| nodes.get(id).and_then(|node| node.parent);
+    if first.field == Field::Name || parent(from) != parent(to) {
+        return None;
+    }
+    let siblings = parent(from).and_then(|id| nodes.get(id));
+    let siblings = siblings.iter().flat_map(|node| &node.children);
+    let mut later = siblings.skip_while(|id| **id != from).skip(1);
+    let has_text = |node: NodeId| TextId { node, ..first }.len_in(nodes) > Some(0);
+    let mut found = false;
+    let has_end = later.any(|id| {
+        let is_end = *id == to;
+        found |= !is_end && has_text(*id);
+        is_end
+    });
+    has_end.then_some(found)
 }
 
 /// Whether what an operation has set is still the same
@@ -1154,7 +1205,7 @@ fn content(node: &Node) -> impl Iterator<Item = Operation> {
         Some(Operation::SetUnit {
             node: id,
             attribute: a.key,
-            unit: node.get_unit(a.key)?.to_string(),
+            unit: node.get_unit(a.key)?.clone(),
         })
     });
     let tags = node.tags.iter();

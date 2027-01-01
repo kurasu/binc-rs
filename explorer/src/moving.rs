@@ -4,6 +4,7 @@ use crate::app::Explorer;
 use crate::browser::Wish;
 use crate::overlays::{Input, Run};
 use crate::places::Place;
+use crate::reasons::of_error;
 use crate::store::{Store, StoreEvent};
 use binc_repo::{DocHandle, Error, Repo, TRASH};
 use binc_view::moving::Target;
@@ -19,6 +20,7 @@ impl Store {
     /// Ask the server for something. The folder at the side is read again afterwards.
     fn ask_server(
         &mut self,
+        address: String,
         ask: impl FnOnce(&Repo) -> Result<Option<String>, Error> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -34,7 +36,7 @@ impl Store {
                     Err(Error::LoginNeeded(_)) => {
                         store.tell("Log in to this server first, and try it again.", cx);
                     }
-                    Err(e) => store.tell(e.to_string(), cx),
+                    Err(e) => store.tell(of_error(&address, &e), cx),
                 }
                 cx.emit(StoreEvent::Moved);
                 cx.notify();
@@ -53,6 +55,7 @@ impl Store {
         let Some(to) = target.destination(typed)? else {
             return Ok(());
         };
+        let address = target.url.to_string();
         let ask = move |repo: &Repo| {
             let moved = target.move_to(repo, &to)?;
             Ok(moved.problem.map(|problem| {
@@ -62,12 +65,13 @@ impl Store {
                 )
             }))
         };
-        self.ask_server(ask, cx);
+        self.ask_server(address, ask, cx);
         Ok(())
     }
 
     pub fn delete(&mut self, target: Target, cx: &mut Context<Self>) {
-        self.ask_server(move |repo| target.delete(repo).map(|()| None), cx);
+        let address = target.url.to_string();
+        self.ask_server(address, move |repo| target.delete(repo).map(|()| None), cx);
     }
 
     pub fn is_gone(&self) -> bool {

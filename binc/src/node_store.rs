@@ -1,12 +1,15 @@
 use crate::alias::{Aliases, IdKind, defined_name};
 use crate::attributes::{AttributeStore, AttributeValue};
 use crate::comments::{Comment, CommentId, Comments};
+use crate::document::Document;
 use crate::error::InvalidOperation;
 use crate::name_dictionary::NameDictionary;
 use crate::node_id::NodeId;
 use crate::operation::Operation;
 use crate::source::Source;
+use crate::unit::Unit;
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 /// The first id that is an alias (SP5). Aliases are never used in a document.
 pub const FIRST_ALIAS: usize = 1 << 31;
@@ -51,8 +54,16 @@ pub(crate) struct Backup {
     sources: BTreeMap<usize, Option<Source>>,
     /// The aliases of nodes that were removed
     removed: BTreeSet<NodeId>,
-    /// The next ids of a node and a comment, and whether the document was complete
-    state: Option<(usize, usize, bool)>,
+    state: Option<State>,
+}
+
+/// What a backup always has
+struct State {
+    next_node_id: usize,
+    next_comment_id: usize,
+    /// Of types, attributes and tags
+    next_ids: [usize; 3],
+    is_complete: bool,
 }
 
 fn check_index(index: usize, count: usize) -> Result {
@@ -156,7 +167,13 @@ impl NodeStore {
     /// replaced already.
     pub(crate) fn back_up(&self, operation: &Operation, backup: &mut Backup) {
         if backup.state.is_none() {
-            backup.state = Some((self.next_node_id, self.comments.next_id, self.is_complete));
+            let names = [&self.type_names, &self.attribute_names, &self.tag_names];
+            backup.state = Some(State {
+                next_node_id: self.next_node_id,
+                next_comment_id: self.comments.next_id,
+                next_ids: names.map(|names| names.next),
+                is_complete: self.is_complete,
+            });
             if let Some(aliases) = &self.aliases {
                 backup.removed.clone_from(&aliases.removed);
             }
@@ -252,10 +269,15 @@ impl NodeStore {
             };
             names.restore(id, name);
         }
-        if let Some((next_node_id, next_comment_id, is_complete)) = backup.state {
-            self.comments.next_id = next_comment_id;
-            self.next_node_id = next_node_id;
-            self.is_complete = is_complete;
+        if let Some(state) = backup.state {
+            self.comments.next_id = state.next_comment_id;
+            self.next_node_id = state.next_node_id;
+            self.is_complete = state.is_complete;
+            [
+                self.type_names.next,
+                self.attribute_names.next,
+                self.tag_names.next,
+            ] = state.next_ids;
             if let Some(aliases) = &mut self.aliases {
                 aliases.removed = backup.removed;
             }
@@ -265,6 +287,15 @@ impl NodeStore {
     pub fn string_attribute(&self, node: NodeId, attribute: &str) -> Option<&str> {
         let key = self.attribute_names.get_index(attribute)?;
         self.get(node)?.get_string_attribute(key)
+    }
+
+    /// The identity of the document, if it has one (SP4)
+    pub fn document_id(&self) -> Option<Uuid> {
+        let key = self.attribute_names.get_index(Document::ID_ATTRIBUTE)?;
+        match self.get(NodeId::ROOT_NODE)?.get_attribute(key)? {
+            AttributeValue::Uuid(id) => Some(*id),
+            _ => None,
+        }
     }
 
     /// The name of a type, or a description if it has none
@@ -286,6 +317,17 @@ impl NodeStore {
         name.unwrap_or_else(|| format!("Tag #{id}"))
     }
 
+    /// Whether a type, an attribute or a tag has a name
+    pub(crate) fn has_name(&self, kind: IdKind, id: usize) -> bool {
+        let names = match kind {
+            IdKind::Type => &self.type_names,
+            IdKind::Attribute => &self.attribute_names,
+            IdKind::Tag => &self.tag_names,
+            IdKind::Node | IdKind::Comment | IdKind::Source => return false,
+        };
+        names.get(id).is_some()
+    }
+
     /// Don't use an id for something new again
     pub(crate) fn mark_used(&mut self, kind: IdKind, id: usize) {
         if id >= FIRST_ALIAS {
@@ -293,8 +335,15 @@ impl NodeStore {
                 let next = &mut aliases.next[kind as usize];
                 *next = (id + 1).max(*next);
             }
-        } else if kind == IdKind::Node {
-            self.next_node_id = self.next_node_id.max(id + 1);
+            return;
+        }
+        match kind {
+            IdKind::Node => self.next_node_id = self.next_node_id.max(id + 1),
+            IdKind::Type => self.type_names.mark_used(id),
+            IdKind::Attribute => self.attribute_names.mark_used(id),
+            IdKind::Tag => self.tag_names.mark_used(id),
+            // Those have all that was ever used
+            IdKind::Comment | IdKind::Source => {}
         }
     }
 
@@ -475,9 +524,10 @@ impl Node {
     }
 
     /// What a number or the elements of an array are measured in (SP21): a code of UCUM such as `kg`, or of ISO 4217 for
-    /// money. It is as it was stored, and means nothing if the attribute has [another value](AttributeValue::can_have_unit).
-    pub fn get_unit(&self, key: usize) -> Option<&str> {
-        self.attributes.unit(key).map(|unit| &**unit)
+    /// money, and how many digits of a whole number are behind the point. It is as it was stored, and means nothing if the
+    /// attribute has [another value](AttributeValue::can_have_unit).
+    pub fn get_unit(&self, key: usize) -> Option<&Unit> {
+        self.attributes.unit(key)
     }
 
     pub fn get_string_attribute(&self, key: usize) -> Option<&str> {

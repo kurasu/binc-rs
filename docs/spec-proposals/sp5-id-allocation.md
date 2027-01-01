@@ -1,6 +1,6 @@
 # SP5: Id allocation
 
-Status: **accepted** 2026-12-21, not yet in the specification. Format change: none. It adds rules for writers, and reserves a range of ids for protocols.
+Status: **accepted** 2026-12-21, part of the [draft of v1.1](binc-v1.1.md). Format change: none. It adds rules for writers, and reserves a range of ids for protocols.
 
 ## Problem
 

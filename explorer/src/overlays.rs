@@ -1,12 +1,14 @@
 //! What is in front of the window: menus, questions, dialogs with fields, and lists to pick something from
 
+use crate::calendar::{Calendar, Chosen};
 use crate::field::{Field, FieldEvent, bind};
+use crate::frame::Frame;
 use crate::icons::Icon;
 use crate::store::Store;
 use crate::theme::Theme;
 use crate::widgets::{Marked, field_box, icon, text_button};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyBinding, MouseButton, Pixels, Point,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyBinding, MouseButton, Pixels, Point,
     ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, actions, anchored,
     deferred, div, prelude::*, px, uniform_list,
 };
@@ -81,6 +83,8 @@ pub struct Input {
     pub label: &'static str,
     pub text: String,
     pub is_secret: bool,
+    /// A day, with a calendar below the fields
+    pub is_day: bool,
 }
 
 impl Input {
@@ -89,6 +93,7 @@ impl Input {
             label,
             text: text.into(),
             is_secret: false,
+            is_day: false,
         }
     }
 }
@@ -108,10 +113,17 @@ enum Overlay {
         title: SharedString,
         text: SharedString,
         inputs: Vec<(&'static str, Entity<Field>)>,
+        calendar: Option<Entity<Calendar>>,
         action: &'static str,
         error: Option<String>,
         accept: Accept,
         _subscriptions: Vec<Subscription>,
+    },
+    /// Something with its own view, such as a calendar
+    Panel {
+        /// In the middle of the window without one
+        position: Option<Point<Pixels>>,
+        view: AnyView,
     },
     Picker {
         /// In the middle of the window without one
@@ -163,6 +175,8 @@ impl Overlays {
         }
         match &overlay {
             Overlay::Menu { .. } | Overlay::Question { .. } => self.focus_handle.focus(window, cx),
+            // Whoever opens it does that
+            Overlay::Panel { .. } => {}
             Overlay::Dialog { inputs, .. } => {
                 if let Some((_, field)) = inputs.first() {
                     field.update(cx, |field, cx| field.focus(window, cx));
@@ -230,6 +244,7 @@ impl Overlays {
         cx: &mut Context<Self>,
     ) {
         let mut subscriptions = vec![];
+        let mut calendar = None;
         let inputs = inputs.into_iter().map(|input| {
             let field = cx.new(|cx| {
                 let mut field = Field::new("", window, cx);
@@ -246,6 +261,23 @@ impl Overlays {
                     _ => {}
                 }),
             );
+            if input.is_day {
+                let chosen = input.text.parse().ok();
+                let days = cx.new(|cx| Calendar::new(chosen, false, cx));
+                let field = field.clone();
+                subscriptions.push(cx.subscribe_in(
+                    &days,
+                    window,
+                    move |_, days, Chosen(day), window, cx| {
+                        days.update(cx, |days, cx| days.choose(day.clone(), cx));
+                        field.update(cx, |field, cx| {
+                            field.set_text(&day.to_string(), cx);
+                            field.focus(window, cx);
+                        });
+                    },
+                ));
+                calendar = Some(days);
+            }
             (input.label, field)
         });
         let inputs = inputs.collect();
@@ -253,12 +285,25 @@ impl Overlays {
             title: title.into(),
             text: text.into(),
             inputs,
+            calendar,
             action,
             error: None,
             accept: Rc::new(accept),
             _subscriptions: subscriptions,
         };
         self.show(dialog, window, cx);
+    }
+
+    pub fn panel(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        view: AnyView,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Overlay::Panel { position, view }, window, cx);
+        focus_handle.focus(window, cx);
     }
 
     pub fn pick(
@@ -376,7 +421,8 @@ impl Overlays {
                     });
                 });
             }
-            None => return,
+            // It does that itself
+            Some(Overlay::Panel { .. }) | None => return,
         };
         self.run(run, window, cx);
     }
@@ -473,7 +519,8 @@ impl Render for Overlays {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let in_middle = |popup: AnyElement| {
             // Nothing behind a dialog can be used
-            let shade = div()
+            let shade = Frame::of(window, cx).round(div());
+            let shade = shade
                 .occlude()
                 .size_full()
                 .bg(theme.shade)
@@ -537,6 +584,7 @@ impl Render for Overlays {
                 title,
                 text,
                 inputs,
+                calendar,
                 action,
                 error,
                 ..
@@ -564,6 +612,7 @@ impl Render for Overlays {
                         popup.child(div().text_color(theme.muted).child(text.clone()))
                     })
                     .children(rows)
+                    .children(calendar.clone())
                     .children(
                         error
                             .clone()
@@ -578,6 +627,19 @@ impl Render for Overlays {
                             .child(cancel),
                     );
                 in_middle(popup.into_any_element())
+            }
+            Overlay::Panel { position, view } => {
+                let popup = popup
+                    .when(position.is_some(), |popup| {
+                        popup.on_mouse_down_out(
+                            cx.listener(|this, _, window, cx| this.close(window, cx)),
+                        )
+                    })
+                    .child(view.clone());
+                match position {
+                    Some(position) => div().child(at(*position, popup)),
+                    None => in_middle(popup.into_any_element()),
+                }
             }
             Overlay::Picker {
                 position,

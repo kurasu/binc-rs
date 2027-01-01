@@ -1,14 +1,17 @@
 //! The windows of the program, and all commands
 
 use crate::browser::Browser;
+use crate::calendar;
 use crate::field::{Field, FieldEvent, bind};
+use crate::frame::{self, Frame, Request};
 use crate::history::History;
 use crate::icons::Icon;
 use crate::inspector::Inspector;
 use crate::overlays::{Choice, Input, Overlays, Parts, Run};
 use crate::places::Place;
 use crate::services::Services;
-use crate::store::{Store, StoreEvent};
+use crate::store::{ONLY_FOR_READING, Store, StoreEvent};
+use crate::table;
 use crate::theme::Theme;
 use crate::tree::{self, Tree};
 use crate::widgets::{
@@ -19,10 +22,10 @@ use binc::node_id::NodeId;
 use binc_repo::{Location, ServerStatus};
 use binc_view::search::Query;
 use gpui::{
-    Action, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, Menu, MenuItem, PathPromptOptions, SharedString, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*,
-    px, size,
+    Action, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Div, DragMoveEvent, Empty,
+    Entity, FocusHandle, Focusable, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathPromptOptions, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
 use std::rc::Rc;
 
@@ -127,6 +130,8 @@ pub fn init(services: Services, cx: &mut App) {
     let mut keys = field::key_bindings(cx);
     keys.extend(overlays::key_bindings(cx));
     keys.extend(tree::key_bindings(cx));
+    keys.extend(table::key_bindings(cx));
+    keys.extend(calendar::key_bindings(cx));
     for command in COMMANDS.iter().filter(|c| !c.keys.is_empty()) {
         let action = (command.action)();
         let context =
@@ -190,6 +195,7 @@ pub fn open_window(
             title: Some("Binc Explorer".into()),
             ..Default::default()
         }),
+        window_decorations: frame::wanted(),
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
@@ -260,6 +266,8 @@ pub struct Explorer {
     inspector_width: f32,
     /// What the user has chosen, instead of what the system has
     is_dark: Option<bool>,
+    /// The mouse is down on the toolbar, and moves the window next
+    moves_window: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -333,6 +341,7 @@ impl Explorer {
                     false => this.focus_handle.focus(window, cx),
                 }
             }),
+            cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.is_dark.is_none() {
                     cx.set_global(Theme::for_window(window.appearance()));
@@ -359,6 +368,7 @@ impl Explorer {
             side_width: 270.,
             inspector_width: 420.,
             is_dark: None,
+            moves_window: false,
             _subscriptions: subscriptions,
         }
     }
@@ -643,6 +653,14 @@ impl Explorer {
         self.browser.update(cx, |b, cx| b.go_to(place, cx));
     }
 
+    /// Show the tree again, if a table is in its place
+    fn close_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.inspector.read(cx).large_table(cx).cloned();
+        if let Some(table) = table {
+            table.update(cx, |table, cx| table.enlarge(false, window, cx));
+        }
+    }
+
     fn show_columns(&mut self, cx: &mut Context<Self>) {
         self.tree
             .update(cx, |tree, cx| tree.set_in_columns(!tree.is_in_columns, cx));
@@ -777,8 +795,18 @@ impl Explorer {
                 .tooltip(tooltip(format!("{name} has this document open")))
                 .child(start)
         });
-        div()
-            .h(px(38.))
+        let frame = Frame::of(window, cx);
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let may_close = this.update(cx, |this, cx| this.may_close(window, cx));
+            if may_close.unwrap_or(true) {
+                window.remove_window();
+            }
+        };
+        let (at_left, at_right) = frame.buttons(close, cx);
+        let bar = frame.round_top(div(), frame::INSIDE);
+        let bar = bar.when(frame.is_ours(), |bar| self.move_with(bar, frame, cx));
+        bar.h(px(38.))
             .flex_none()
             .px_2()
             .flex()
@@ -787,6 +815,8 @@ impl Explorer {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.panel)
+            .mark(|| "toolbar".to_string())
+            .children(at_left)
             .child(places)
             .child(undo)
             .child(redo)
@@ -811,6 +841,8 @@ impl Explorer {
                         field_box(&self.search, window, cx)
                             .flex_none()
                             .w(px(180.))
+                            // Selecting text doesn't move the window
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                             .mark(|| "search".to_string()),
                     )
                     .child(div().text_xs().text_color(theme.muted).child(matches))
@@ -820,7 +852,38 @@ impl Explorer {
             .child(history)
             .child(colors)
             .child(menu)
+            .children(at_right)
             .into_any_element()
+    }
+
+    /// The toolbar moves the window where there is no other title bar
+    fn move_with(&self, bar: Div, frame: Frame, cx: &mut Context<Self>) -> Div {
+        let pressed = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            this.moves_window = event.click_count == 1;
+            if event.click_count == 2 && frame.can_maximize() {
+                frame::ask(Request::Maximize, window, cx);
+            }
+        });
+        // Not before the mouse moves, or there would be no second click
+        let moved = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            if this.moves_window && event.dragging() {
+                this.moves_window = false;
+                frame::ask(Request::Move, window, cx);
+            }
+        });
+        bar.on_mouse_down(MouseButton::Left, pressed)
+            .on_mouse_move(moved)
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moves_window = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moves_window = false),
+            )
+            .on_mouse_down(MouseButton::Right, |event, window, cx| {
+                frame::ask(Request::Menu(event.position), window, cx);
+            })
     }
 
     /// What the user should know or decide, below the toolbar
@@ -828,39 +891,46 @@ impl Explorer {
         let store = self.store(cx);
         let mut result = vec![];
         let theme = cx.global::<Theme>().clone();
-        let line = |text: SharedString, buttons: Vec<AnyElement>, cx: &App| {
-            let copied = text.to_string();
-            let copy = icon_button(
-                SharedString::from(format!("copy {text}")),
-                Icon::Copy,
-                "Copy the text",
-                cx,
-            )
-            .mark(|| "copy message".to_string())
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            });
-            div()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.panel)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme.warning)
-                        .child(text),
+        let line_with =
+            |text: SharedString, detail: Option<String>, buttons: Vec<AnyElement>, cx: &App| {
+                let copied = match &detail {
+                    Some(detail) => format!("{text} ({detail})"),
+                    None => text.to_string(),
+                };
+                let copy = icon_button(
+                    SharedString::from(format!("copy {text}")),
+                    Icon::Copy,
+                    "Copy the text",
+                    cx,
                 )
-                .child(copy)
-                .children(buttons)
-                .into_any_element()
-        };
+                .mark(|| "copy message".to_string())
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                });
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel)
+                    .child(
+                        div()
+                            .id(text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.warning)
+                            .when_some(detail, |line, detail| line.tooltip(tooltip(detail)))
+                            .child(text),
+                    )
+                    .child(copy)
+                    .children(buttons)
+                    .into_any_element()
+            };
+        let line = |text, buttons, cx: &App| line_with(text, None, buttons, cx);
         let button = |name: &'static str,
                       act: fn(&mut Self, &mut Window, &mut Context<Self>),
                       cx: &mut Context<Self>| {
@@ -876,6 +946,9 @@ impl Explorer {
         let is_in_trash = store.is_in_trash() && !is_gone;
         let is_unknown = store.doc().is_some() && !store.shown().can_edit();
         let status = store.status();
+        // Otherwise the status says more
+        let is_live = status.as_ref().is_some_and(|s| s.text.is_empty());
+        let is_only_for_reading = store.is_only_for_reading() && is_live;
         let login = store.login().map(|l| (l.server.clone(), l.page.clone()));
 
         for (i, message) in messages {
@@ -961,7 +1034,7 @@ impl Explorer {
                 }
                 _ => vec![],
             };
-            result.push(line(status.text.into(), buttons, cx));
+            result.push(line_with(status.text.into(), status.detail, buttons, cx));
         }
         if is_in_trash {
             let text = "Somebody has deleted this document. It is in the trash of the server.";
@@ -991,6 +1064,8 @@ impl Explorer {
                 this.change(cx, Store::back_to_now);
             };
             result.push(line(text.into(), vec![button("Back to now", back, cx)], cx));
+        } else if is_only_for_reading {
+            result.push(line(ONLY_FOR_READING.into(), vec![], cx));
         } else if is_unknown {
             let text =
                 "This document has changes that this version doesn't know, so it can only be read.";
@@ -1032,7 +1107,7 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn status_bar(&self, cx: &App) -> AnyElement {
+    fn status_bar(&self, frame: Frame, cx: &App) -> AnyElement {
         let theme = cx.global::<Theme>();
         let store = self.store(cx);
         let place = store.place().map(|p| p.to_string()).unwrap_or_default();
@@ -1065,7 +1140,8 @@ impl Explorer {
             _ => String::new(),
         };
         let kind = store.shown().document_type().unwrap_or("").to_string();
-        div()
+        frame
+            .round_bottom(div(), frame::INSIDE)
             .h(px(24.))
             .flex_none()
             .px_3()
@@ -1108,17 +1184,12 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn move_border(
-        &mut self,
-        event: &DragMoveEvent<Border>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (x, width) = (event.event.position.x, window.viewport_size().width);
+    fn move_border(&mut self, event: &DragMoveEvent<Border>, cx: &mut Context<Self>) {
+        let (x, all) = (event.event.position.x, event.bounds);
         match event.drag(cx) {
-            Border::Side => self.side_width = f32::from(x).clamp(160., 600.),
+            Border::Side => self.side_width = f32::from(x - all.left()).clamp(160., 600.),
             Border::Inspector => {
-                self.inspector_width = f32::from(width - x).clamp(260., 900.);
+                self.inspector_width = f32::from(all.right() - x).clamp(260., 900.);
             }
         }
         cx.notify();
@@ -1181,13 +1252,17 @@ impl Render for Explorer {
             (panel.bg(theme.panel), self.border(Border::Side, cx))
         });
         let (side, side_border) = side.unzip();
+        let middle = match self.inspector.read(cx).large_table(cx) {
+            Some(table) => table.clone().into_any_element(),
+            None => self.tree.clone().into_any_element(),
+        };
         let main = match has_document {
             true => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
-                .child(div().flex_1().min_w_0().h_full().child(self.tree.clone()))
+                .child(div().flex_1().min_w_0().h_full().child(middle))
                 .child(self.border(Border::Inspector, cx))
                 .child(
                     div()
@@ -1198,7 +1273,8 @@ impl Render for Explorer {
                 ),
             false => div().flex_1().h_full().child(self.start(cx)),
         };
-        div()
+        let frame = Frame::of(window, cx);
+        let content = div()
             .key_context("Explorer")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1208,11 +1284,9 @@ impl Render for Explorer {
             .text_color(theme.text)
             .text_size(px(13.))
             .line_height(px(20.))
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<Border>, window, cx| {
-                    this.move_border(event, window, cx);
-                }),
-            )
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Border>, _, cx| {
+                this.move_border(event, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewDocument, _, cx| {
                 this.finish_all(cx);
                 match this.store(cx).would_lose_changes() || this.store(cx).place().is_some() {
@@ -1284,6 +1358,7 @@ impl Render for Explorer {
                 this.show_commands(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToTree, window, cx| {
+                this.close_table(window, cx);
                 this.tree.focus_handle(cx).focus(window, cx);
             }))
             // These also work while the cursor is somewhere else
@@ -1314,8 +1389,9 @@ impl Render for Explorer {
                     .children(side_border)
                     .child(main),
             )
-            .child(self.status_bar(cx))
-            .child(self.parts.overlays.clone())
+            .child(self.status_bar(frame, cx))
+            .child(self.parts.overlays.clone());
+        frame.around(content, window, cx)
     }
 }
 

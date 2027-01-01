@@ -1,7 +1,5 @@
 # `binc.recipe`
 
-Status: **draft** of 2026-12-27, to be decided. No program has it yet.
-
 How to cook something, in a collection that grows over years. The [rules for all conventions](../conventions.md#rules-for-all-conventions) apply, and those for [names, `text`, `uid`, tags and times](../conventions.md#7-fields-that-several-types-have).
 
 | Field | Value | [schema.org](https://schema.org/Recipe) |
@@ -19,22 +17,9 @@ How to cook something, in a collection that grows over years. The [rules for all
 | Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links, such as the page that it is from | `url` |
 
 - **All fields are optional.** A name and a photo of a handwritten card is a recipe.
+- **Lengths** can also be in days. Those that aren't more than zero are unknown.
 - **`total-time` isn't the sum of the others,** since dough also has to rest.
 - **Folders** keep a collection in order, and nothing else is needed for a cookbook.
-
-```
-Baking  binc.folder
-  Flat bread  binc.recipe  [quick]  yield=6 pieces  prep-time=PT15M  total-time=PT1H15M  added=2026-12-27T10:00:00Z
-    flour  binc.ingredient  amount=300 g
-    water  binc.ingredient  amount=180 ml  text=lukewarm
-    salt  binc.ingredient  amount=1 pinch
-    binc.step  text=Mix everything, and knead for five minutes.
-    binc.step  text=Let it rest for an hour.
-    For the top  binc.recipe.part
-      garlic  binc.ingredient  amount=2-3 cloves
-      binc.step  text=Chop it, and fry it with the bread.
-    Where it is from  binc.bookmark  url=https://example.com/bread
-```
 
 ## `binc.ingredient`
 
@@ -59,6 +44,9 @@ The text is plain. So steps don't have to wait for texts with formats ([SP19](..
 ## Parts
 
 `binc.recipe.part` has a name, and ingredients and steps in it. It isn't a folder, because a program has to [find it](folder.md#not-for-what-programs-look-for). Ingredients and steps in a folder, or in a node that a program doesn't know, still belong to the recipe, as tasks do.
+
+- **Each belongs to the nearest part or recipe above it.** An ingredient in no recipe belongs to nothing.
+- **A recipe in another one** is one of its own, such as a sauce that somebody has put there.
 
 The order between ingredients and steps means nothing. A program can show all ingredients first.
 
@@ -85,17 +73,51 @@ To cook for more people, a program reads the number at the beginning: `300`, `1.
 | Another recipe as an ingredient, such as a sauce | The same |
 | Tools, calories, cost | In few recipes, and can be added |
 
-## What it needs
+## Examples
 
-Nothing in the format.
+[`recipes.binc`](examples/recipes.binc) and [what is in it](examples/recipes.json), where `parts` has the nodes of type `binc.recipe.part`. Some things are easy to get wrong:
 
-## Questions
+- "sesame" belongs to "Flat bread", although it is in a folder there. "butter" belongs to "Herb butter".
+- "Plum cake" is only a photo.
+- "Soup stock" takes two days. Its ingredient is one text, as from an import.
+- "Unknown values" has a number in `yield`, a text instead of a length, a length that is less than zero, and one that is zero.
+- "sugar" is in no recipe.
 
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | Is an amount the text that somebody wrote? | **Yes.** "A pinch" and "2-3" are normal, and nothing has to wait. |
-| 2 | Are steps plain text? | **Yes** |
+```
+Baking  binc.folder  #1
+  Flat bread  binc.recipe  [quick]  text=For a large pan  yield=6 pieces  prep-time=PT15M  cook-time=PT10M  total-time=PT1H25M  added=2026-12-27T10:00:00Z  #2
+    flour  binc.ingredient  amount=300 g  #3
+    water  binc.ingredient  amount=180 ml  text=lukewarm  #4
+    salt  binc.ingredient  amount=1 pinch  #5
+    binc.step  text=Mix everything, and knead for five minutes.  #6
+    Rest  binc.step  text=Cover it, and wait for an hour.  photo=PNG, 69 bytes  #7
+    For the top  binc.recipe.part  #8
+      garlic  binc.ingredient  amount=2-3 cloves  text=finely chopped  #9
+      binc.step  text=Fry it with the bread.  #10
+    Where it is from  binc.bookmark  url=https://example.com/bread  #11
+    If you like  binc.folder  #12
+      sesame  binc.ingredient  amount=a little  #13
+    Herb butter  binc.recipe  #14
+      butter  binc.ingredient  amount=1/2 cup  #15
+    Buy flour  binc.task  #16
+Plum cake  binc.recipe  photo=PNG, 69 bytes  #17
+Soup stock  binc.recipe  total-time=P2D  #18
+  1 bunch of carrots, peeled  binc.ingredient  #19
+Unknown values  binc.recipe  yield=4  prep-time=ten minutes  cook-time=-PT10M  total-time=PT0S  #20
+sugar  binc.ingredient  amount=1 kg  #21
+Not a recipe for others  recipe  #22
+```
+
+## Decisions
+
+By the spec owner on 2027-01-01, all as proposed:
+
+| # | Question | Decision | What else was possible |
+|---|---|---|---|
+| 1 | Is an amount the text that somebody wrote? | Yes. "A pinch" and "2-3" are normal, and nothing has to wait. | A number with a unit, which needs v1.2 and can't say everything |
+| 2 | Are steps plain text? | Yes | Texts with formats, which also need v1.2 |
 
 ## Changes
 
 - 2026-12-27: The first draft
+- 2027-01-01: Accepted, with example files, and what belongs to a recipe in another one

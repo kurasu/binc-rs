@@ -1,0 +1,88 @@
+# Programs of `binc` and `binc-server`, as a draft of a release that nobody else can see until you publish it.
+# The steps are in docs/cli.md, under "Publishing".
+name: Release
+
+on:
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Check that the tag is the version
+      run: |
+        for folder in cli server; do
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' $folder/Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but $folder/Cargo.toml has $version"
+            exit 1
+          fi
+        done
+
+  build:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+        - target: aarch64-apple-darwin
+          os: macos-26
+        - target: x86_64-apple-darwin
+          os: macos-26-intel
+        # The oldest Ubuntu there is, because the programs need its glibc (2.35) or a newer one
+        - target: x86_64-unknown-linux-gnu
+          os: ubuntu-22.04
+        - target: aarch64-unknown-linux-gnu
+          os: ubuntu-22.04-arm
+        # With the C library inside, or Windows could ask for a DLL
+        - target: x86_64-pc-windows-msvc
+          os: windows-2025
+          flags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Build
+      run: |
+        rustup update stable
+        rustup target add ${{ matrix.target }}
+        cargo build --release --locked --target ${{ matrix.target }} -p binc-cli -p binc-server
+      env:
+        RUSTFLAGS: ${{ matrix.flags }}
+    - name: Pack
+      run: packaging/pack.sh "$GITHUB_REF_NAME" ${{ matrix.target }} target/${{ matrix.target }}/release
+    - uses: actions/upload-artifact@v7
+      with:
+        name: binc-${{ matrix.target }}
+        path: target/dist/*
+        if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        path: target/dist
+        merge-multiple: true
+    - name: Checksums and the Homebrew formula
+      run: |
+        (cd target/dist && sha256sum -- *.tar.gz *.zip | tee SHA256SUMS)
+        packaging/formula.sh "$GITHUB_REF_NAME" target/dist/SHA256SUMS > target/dist/binc.rb
+    - name: Make a draft
+      run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "binc $GITHUB_REF_NAME" --generate-notes target/dist/*
+      env:
+        GH_TOKEN: ${{ github.token }}

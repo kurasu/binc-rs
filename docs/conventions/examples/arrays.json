@@ -1,0 +1,124 @@
+{
+  "people": [],
+  "tasks": [],
+  "events": [],
+  "bookmarks": [],
+  "folders": [{ "node": 29, "name": "Others" }],
+  "arrays": [
+    {
+      "node": 1,
+      "name": "Office",
+      "text": "With the sensor on the shelf",
+      "added": "2026-12-27T10:00:00Z",
+      "parts": [
+        {
+          "node": 3,
+          "name": "Temperature",
+          "values": { "type": "f32", "size": [4], "unit": "Cel", "first": [21.5, 21.25, null, 21] },
+          "axes": [
+            {
+              "name": "Time",
+              "start": "2026-12-27T10:00:00Z",
+              "unit": "s",
+              "positions": [0, 10, 20, 30]
+            }
+          ]
+        },
+        {
+          "node": 4,
+          "name": "Humidity",
+          "values": { "type": "u8", "size": [4], "unit": "%", "first": [40, 41, null, 42] },
+          "axes": [
+            {
+              "name": "Time",
+              "start": "2026-12-27T10:00:00Z",
+              "unit": "s",
+              "positions": [0, 10, 20, 30]
+            }
+          ]
+        },
+        {
+          "node": 5,
+          "name": "Door is open",
+          "values": { "type": "bool", "size": [3], "first": [0, 1, 1] },
+          "axes": [
+            {
+              "name": "Time",
+              "start": "2026-12-27T10:00:00Z",
+              "unit": "s",
+              "positions": [0, 10, 20]
+            }
+          ]
+        },
+        {
+          "node": 6,
+          "name": "Pressure",
+          "values": { "type": "i16", "size": [2], "unit": "hPa", "first": [1013, null] },
+          "axes": [
+            {
+              "name": "Later",
+              "start": "2026-12-27T10:05:00Z",
+              "unit": "min",
+              "positions": [0, 0.5]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "node": 8,
+      "name": "Picture",
+      "values": { "type": "u8", "size": [2, 2, 3], "first": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+      "axes": [
+        { "name": "Height", "unit": "mm", "positions": [0, 0.25] },
+        { "name": "Width", "unit": "mm", "positions": [10, 9.5] },
+        { "name": "Color", "labels": ["red", "green", "blue"], "positions": [0, 1, 2] }
+      ]
+    },
+    {
+      "node": 15,
+      "name": "Pulse",
+      "values": { "type": "i32", "size": [3], "unit": "/min", "first": [90, 120, 150] },
+      "axes": [{ "name": "Distance", "unit": "km", "positions": [0.5, 2, 5] }],
+      "parts": [
+        {
+          "node": 17,
+          "name": "Pulse, second time",
+          "values": { "type": "i32", "size": [2], "unit": "/min", "first": [95, 130] },
+          "axes": [{ "name": "Distance", "positions": [0, 1] }]
+        }
+      ]
+    },
+    {
+      "node": 18,
+      "name": "Unknown unit",
+      "values": { "type": "i64", "size": [2], "first": [1, -2] },
+      "axes": [{ "name": "Way", "positions": [0, 1] }]
+    },
+    {
+      "node": 22,
+      "name": "Two units",
+      "values": { "type": "i64", "size": [2], "first": [1, -2] },
+      "axes": [{ "name": "Way", "positions": [0, 1] }]
+    },
+    {
+      "node": 30,
+      "name": "Without axes",
+      "values": { "type": "i64", "size": [2], "unit": "kg", "first": [1, -2] },
+      "axes": [{ "positions": [0, 1] }]
+    },
+    {
+      "node": 24,
+      "name": "No distance",
+      "values": { "type": "i64", "size": [2], "first": [1, -2] },
+      "axes": [{ "name": "Way", "positions": [0, 1] }]
+    },
+    {
+      "node": 26,
+      "name": "One label",
+      "values": { "type": "i64", "size": [2], "first": [1, -2] },
+      "axes": [{ "name": "Side", "positions": [0, 1] }]
+    },
+    { "node": 31, "name": "No array" }
+  ]
+}

@@ -222,7 +222,8 @@ impl Login {
         let expiry = Duration::from_secs(expiry.clamp(0.0, 1e11) as u64);
 
         let is_user = self.config.users.contains(&id);
-        let has_groups = is_user || claims.contains_key(&self.config.groups_claim);
+        // Also for those who may come in anyway, because folders can have rights for groups (SP27)
+        let has_groups = claims.contains_key(&self.config.groups_claim);
         if !has_groups || name(&claims).is_none() {
             claims.extend(self.user_info(token, &id).await?);
         }
@@ -230,25 +231,23 @@ impl Login {
         let name = ComposingNormalizer::new_nfc().normalize(name(&claims).unwrap_or(&id));
         // Newer versions return a `Cow`
         let name = name.to_string();
-        if !is_user && !self.is_in_group(&claims) {
+        let groups = self.groups(&claims);
+        if !is_user && !groups.iter().any(|g| self.config.groups.contains(g)) {
             log::warn!("refused {name:?}, who has the id {id:?} and is in none of the groups");
             let text = format!("{name} may not use this server");
             return Err(RemoteError::new(ErrorCode::NotAllowed, text));
         }
-        Ok((Person { id, name }, SystemTime::UNIX_EPOCH + expiry))
+        let person = Person { id, name, groups };
+        Ok((person, SystemTime::UNIX_EPOCH + expiry))
     }
 
-    fn is_in_group(&self, claims: &Map<String, Value>) -> bool {
-        let is_allowed = |v: &Value| v.as_str().is_some_and(|g| self.is_allowed_group(g));
+    fn groups(&self, claims: &Map<String, Value>) -> Vec<String> {
+        let text = |v: &Value| v.as_str().map(str::to_string);
         match claims.get(&self.config.groups_claim) {
-            Some(Value::Array(groups)) => groups.iter().any(is_allowed),
-            Some(group) => is_allowed(group),
-            None => false,
+            Some(Value::Array(groups)) => groups.iter().filter_map(text).collect(),
+            Some(group) => text(group).into_iter().collect(),
+            None => vec![],
         }
-    }
-
-    fn is_allowed_group(&self, group: &str) -> bool {
-        self.config.groups.iter().any(|g| g == group)
     }
 
     async fn user_info(&self, token: &str, id: &str) -> Result<Map<String, Value>, RemoteError> {

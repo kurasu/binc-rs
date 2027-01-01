@@ -3,7 +3,7 @@
 
 use binc::attributes::AttributeValue;
 use binc::node_id::NodeId;
-use binc_repo::{DocHandle, Repo};
+use binc_repo::{DocHandle, RIGHTS, Repo, Right, Rights, Who};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -152,17 +152,45 @@ fn throughput() {
 #[test]
 #[ignore = "only prints measurements"]
 fn followers() {
+    follow(false);
+}
+
+/// The same when each of the 100 folders has its own rights (SP27)
+#[test]
+#[ignore = "only prints measurements"]
+fn followers_with_rights() {
+    follow(true);
+}
+
+fn follow(with_rights: bool) {
     const LIMIT: Duration = Duration::from_secs(60);
     const DOCUMENTS: usize = 10_000;
     const FOLLOWERS: usize = 1000;
-    let folder = std::env::temp_dir().join(format!("binc-followers-{}", std::process::id()));
+    let name = format!("binc-followers-{with_rights}-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
     let new = Repo::new().create();
     new.transact(|tx| tx.set_name(NodeId::ROOT_NODE, "new"))
         .unwrap();
+    let path = std::env::temp_dir().join(format!("binc-followers-{}.binc", std::process::id()));
+    new.save_as(&path).unwrap();
+    drop(new);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
     for i in 0..DOCUMENTS {
         let folder = folder.join(format!("{}", i % 100));
         std::fs::create_dir_all(&folder).unwrap();
-        new.save_as(folder.join(format!("{i}.binc"))).unwrap();
+        // Not with `save_as`, which waits for the disk each time
+        std::fs::write(folder.join(format!("{i}.binc")), &bytes).unwrap();
+    }
+    if with_rights {
+        let group = Who::Group("group".to_string());
+        let rights = Rights(vec![(Who::Everybody, Right::Write), (group, Right::Manage)]);
+        let new = Repo::new().create();
+        new.transact(|tx| rights.write(tx)).unwrap();
+        for i in 0..100 {
+            new.save_as(folder.join(i.to_string()).join(RIGHTS))
+                .unwrap();
+        }
     }
     let mut config = binc_server::Config::new(&folder, ([127, 0, 0, 1], 0).into());
     config.max_connections = 2 * FOLLOWERS;

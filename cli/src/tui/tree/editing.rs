@@ -268,6 +268,10 @@ impl Tree {
     }
 
     fn open_editor(&mut self, target: Target, title: String, text: &str, is_long: bool) {
+        if !self.doc.can_edit() {
+            self.message = Some("You may only read this document".to_string());
+            return;
+        }
         if text.len() > LONGEST {
             self.message = Some("This text is too long to edit it here".to_string());
             return;

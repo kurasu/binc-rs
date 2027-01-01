@@ -44,7 +44,20 @@ users = []                               # and people with these ids
   can be copied from there.
 - The claim that has the groups is called `groups` by default. OpenID Connect doesn't define one, so this can be
   changed with `groups_claim`. The scopes that apps ask for can be changed with `scopes`.
-- The shared token can be set as well, for scripts and backups. It gives access to everything.
+- The shared token can be set as well, for scripts and backups. It gives access to everything that isn't in a folder with [rights](#rights-for-folders).
+
+### Rights for folders
+
+A folder can have a document that says who may read and change what is in it ([SP27](spec-proposals/sp27-rights.md)). People make these themselves, in a program or with `binc rights`. The settings only have this, and all of it can be left out:
+
+```toml
+[rights]
+default = "write"                        # what everybody may do where no folder says anything: none, read or write
+manager_groups = ["admins"]              # members of these groups may do everything everywhere,
+manager_users = []                       # and people with these ids
+```
+
+**Set at least one manager.** Somebody has to help when the only person who could open a folder has left.
 
 ## Configuring the provider
 

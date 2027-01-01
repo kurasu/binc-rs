@@ -6,6 +6,7 @@ use binc_protocol::directory;
 use binc_protocol::message::{Details, Entry};
 use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
 use binc_protocol::people::People;
+use binc_protocol::rights::RIGHTS;
 use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
@@ -23,6 +24,8 @@ const MOVES_FILE: &str = ".binc-server.moves";
 /// Has the names of people who have logged in, in the order in which they got them. In each line, there are the name, a tab,
 /// and the id that the person has at the provider.
 const PEOPLE_FILE: &str = ".binc-server.people";
+/// Is there if anybody has ever used rights on this server. It is empty.
+const RIGHTS_USED_FILE: &str = ".binc-server.rights";
 /// What was removed for good, until that is done
 const REMOVED_DIRECTORY: &str = ".binc-server.removed";
 
@@ -42,6 +45,8 @@ pub struct FileStorage {
     moves_file: File,
     people: People,
     people_file: File,
+    /// Until the server has asked for them
+    rights: Vec<String>,
     /// How many moves there were when those that lead to nothing were forgotten
     checked_moves: usize,
     lists: Lists,
@@ -122,8 +127,13 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Names that clients can't use. The trash is the only one that starts with a dot and that they can.
+/// Names that clients can't use. The trash and documents with rights are the only ones that start with a dot and that they can.
 fn is_hidden(path: &str) -> bool {
+    let path = match path.strip_suffix(RIGHTS) {
+        Some("") => return false,
+        Some(folder) => folder.strip_suffix('/').unwrap_or(path),
+        None => path,
+    };
     let path = match path.strip_prefix(TRASH) {
         Some("") => return false,
         Some(rest) => rest.strip_prefix('/').unwrap_or(path),
@@ -197,6 +207,38 @@ fn existing(root: &Path, path: &str) -> io::Result<PathBuf> {
     Ok(full)
 }
 
+/// All documents with rights below a directory. Links are not followed.
+fn find_rights(root: &Path) -> io::Result<Vec<String>> {
+    let mut found = vec![];
+    let mut directories = vec![String::new()];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(root.join(&directory)) {
+            // Then clients can't look into it either
+            Err(e) if !directory.is_empty() && e.kind() == ErrorKind::PermissionDenied => continue,
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = match directory.as_str() {
+                "" => name,
+                directory => format!("{directory}/{name}"),
+            };
+            if is_hidden(&path) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                directories.push(path);
+            } else if path == RIGHTS || path.ends_with(&format!("/{RIGHTS}")) {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
 impl FileStorage {
     pub fn new(root: &Path) -> io::Result<FileStorage> {
         let root = fs::canonicalize(root)?;
@@ -240,11 +282,14 @@ impl FileStorage {
             moves_file,
             people,
             people_file,
+            rights: vec![],
             checked_moves: 0,
             lists,
             background: None,
         };
         storage.forget_moves()?;
+        // Without them, everybody could read everything, so the server doesn't start
+        storage.rights = find_rights(&storage.root)?;
         // The files that were made above keep their names after a crash
         sync_directory(&storage.root)?;
         Ok(storage)
@@ -623,6 +668,19 @@ impl Storage for FileStorage {
             Err(_) => _ = self.people_file.set_len(length),
         }
         result
+    }
+
+    fn rights(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rights)
+    }
+
+    fn had_rights(&self) -> bool {
+        self.root.join(RIGHTS_USED_FILE).exists()
+    }
+
+    fn note_rights(&mut self) -> io::Result<()> {
+        File::create(self.root.join(RIGHTS_USED_FILE))?;
+        sync_directory(&self.root)
     }
 }
 

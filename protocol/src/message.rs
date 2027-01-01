@@ -1,5 +1,6 @@
 //! The messages and their encoding
 
+use crate::rights::Right;
 use binc::journal::Hash;
 use binc::node_id::NodeId;
 use binc::place::Place;
@@ -41,10 +42,12 @@ pub enum ErrorCode {
     NotAllowed,
     /// The server can't let anyone in at the moment, such as when it can't check tokens. The connection is closed.
     TryLater,
+    /// This person may read it, but not do that with it (SP27). What they may not read is not found.
+    NoRight,
     Other(u64),
 }
 
-const ERROR_CODES: [(ErrorCode, u64); 12] = [
+const ERROR_CODES: [(ErrorCode, u64); 13] = [
     (ErrorCode::Local, 0),
     (ErrorCode::Token, 2),
     (ErrorCode::Malformed, 3),
@@ -57,6 +60,7 @@ const ERROR_CODES: [(ErrorCode, u64); 12] = [
     (ErrorCode::InvalidDocument, 10),
     (ErrorCode::NotAllowed, 11),
     (ErrorCode::TryLater, 12),
+    (ErrorCode::NoRight, 13),
 ];
 
 const VERSION_ERROR: u64 = 1;
@@ -497,6 +501,12 @@ pub enum ServerMessage {
         changes: Vec<Change>,
         details: Details,
     },
+    /// What this person may do with a document (SP27), after `Opened` and whenever it changes
+    May {
+        channel: u64,
+        /// With `Right::None`, the channel is closed
+        right: Right,
+    },
 }
 
 const CONNECT: u64 = 1;
@@ -521,6 +531,7 @@ const ERROR: u64 = 71;
 const PERSON: u64 = 72;
 const MOVED: u64 = 73;
 const CHANGED: u64 = 74;
+const MAY: u64 = 75;
 
 fn read_optional<const N: usize>(r: &mut &[u8]) -> io::Result<Option<[u8; N]>> {
     let bytes = r.read_bytes()?;
@@ -859,6 +870,10 @@ impl ServerMessage {
                 w.write_bool(presence.is_some())?;
                 presence.clone().unwrap_or_default().write(w)
             }),
+            ServerMessage::May { channel, right } => message(MAY, request, |w| {
+                w.write_varint(*channel)?;
+                w.write_varint(right.number())
+            }),
             ServerMessage::Moved { channel, path } => message(MOVED, request, |w| {
                 w.write_varint(*channel)?;
                 w.write_str(path.as_deref().unwrap_or_default())
@@ -1015,6 +1030,10 @@ impl ServerMessage {
                     details,
                 }
             }
+            MAY => ServerMessage::May {
+                channel: r.read_varint()?,
+                right: Right::from_number(r.read_varint()?),
+            },
             _ => return Ok((request, None)),
         };
         Ok((request, Some(message)))

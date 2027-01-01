@@ -29,14 +29,14 @@ use binc_protocol::message::{
 use binc_protocol::moves::{Moves, after_move, is_below, is_in_trash};
 use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Write;
 use std::io;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
@@ -361,6 +361,18 @@ impl Storage for Disk {
         let names: BTreeSet<_> = names.map(str::to_string).collect();
         Ok(names.into_iter().collect())
     }
+
+    fn rights(&mut self) -> Vec<String> {
+        vec![]
+    }
+
+    fn had_rights(&self) -> bool {
+        false
+    }
+
+    fn note_rights(&mut self) -> io::Result<()> {
+        unreachable!("nobody makes any")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -423,6 +435,9 @@ struct Peer {
     made: Vec<Vec<Uuid>>,
     /// The nodes that the user selected last, if any, for each document
     selected: Vec<Option<Vec<NodeId>>>,
+    /// What the user sees, as text, and the nodes from which it was made. That is most of the work here, and a message often
+    /// changes nothing.
+    views: RefCell<Vec<(Weak<NodeStore>, Rc<str>)>>,
     /// What they did to the text in the root
     texts: BTreeMap<Uuid, TextChange>,
     /// The letters that were changed by undo or redo
@@ -438,6 +453,24 @@ struct Peer {
     paths: Vec<String>,
     /// The documents of which it only knows the address any more, where there can be another one
     forgotten: BTreeSet<usize>,
+}
+
+impl Peer {
+    fn view(&self, document: DocumentId) -> Rc<str> {
+        let nodes = self.client.replica(document).unwrap().snapshot();
+        let mut views = self.views.borrow_mut();
+        // Nobody can change nodes in place while there is a weak pointer to them, so the same place has the same nodes
+        views.retain(|(old, _)| old.strong_count() > 0);
+        if let Some((_, text)) = views
+            .iter()
+            .find(|(old, _)| old.as_ptr() == Arc::as_ptr(&nodes))
+        {
+            return text.clone();
+        }
+        let text: Rc<str> = view(&nodes).into();
+        views.push((Arc::downgrade(&nodes), text.clone()));
+        text
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1264,6 +1297,7 @@ impl Simulation {
                 client,
                 made: vec![vec![]; documents.len()],
                 selected: vec![None; documents.len()],
+                views: RefCell::default(),
                 documents,
                 link: None,
                 latency: random.time(latency),
@@ -1415,6 +1449,7 @@ impl Simulation {
                     let is_possible = self.now >= END || self.random.chance(90);
                     let result = match is_possible {
                         true => Ok(Person {
+                            groups: vec![],
                             id: token.clone(),
                             name: token,
                         }),
@@ -1768,7 +1803,7 @@ impl Simulation {
                 let replica = replica(d);
                 let status = peer.client.status(*d);
                 let drafts = replica.drafts().len();
-                (status, drafts, replica.revision(), view(replica.nodes()))
+                (status, drafts, replica.revision(), peer.view(*d))
             };
             peer.documents.iter().map(state).collect()
         };

@@ -1,4 +1,5 @@
 use binc::compact::parse_age;
+use binc_protocol::rights::{Right, RightsConfig};
 use binc_server::{Config, LoginConfig, start};
 use clap::Parser;
 use serde::Deserialize;
@@ -71,6 +72,41 @@ fn age(text: &str) -> Result<Duration, String> {
 #[serde(deny_unknown_fields)]
 struct Settings {
     login: Option<LoginConfig>,
+    #[serde(default)]
+    rights: RightsSettings,
+}
+
+/// Who may do what where no folder has rights of its own
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RightsSettings {
+    /// For everybody: `none`, `read` or `write`, which is the default
+    default: Option<String>,
+    /// Members of these groups may manage everything
+    #[serde(default)]
+    manager_groups: Vec<String>,
+    /// And so may people with these ids, which are not their names
+    #[serde(default)]
+    manager_users: Vec<String>,
+}
+
+impl RightsSettings {
+    fn config(self) -> Result<RightsConfig, String> {
+        let default = match self.default.as_deref() {
+            Some("none") => Right::None,
+            Some("read") => Right::Read,
+            Some("write") | None => Right::Write,
+            Some(other) => {
+                let text = "the default right has to be none, read or write, and not";
+                return Err(format!("{text} {other}"));
+            }
+        };
+        Ok(RightsConfig {
+            default,
+            manager_groups: self.manager_groups,
+            manager_users: self.manager_users,
+        })
+    }
 }
 
 fn read_settings(path: &Path) -> Result<Settings, String> {
@@ -86,6 +122,13 @@ fn main() -> ExitCode {
     let is_public = addresses.any(|a| a.is_some_and(|a| !a.ip().is_loopback()));
     let settings = match arguments.config.as_deref().map(read_settings).transpose() {
         Ok(settings) => settings.unwrap_or_default(),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rights = match settings.rights.config() {
+        Ok(rights) => rights,
         Err(e) => {
             eprintln!("Error: {e}");
             return ExitCode::FAILURE;
@@ -108,6 +151,7 @@ fn main() -> ExitCode {
     config.tcp_address = arguments.listen_tcp;
     config.token = arguments.token;
     config.login = settings.login;
+    config.rights = rights;
     config.origins = arguments.origins;
     config.max_message = arguments.max_message << 20;
     config.max_array = arguments.max_array.saturating_mul(1 << 20);

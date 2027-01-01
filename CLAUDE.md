@@ -109,7 +109,8 @@ Specified in `docs/spec-proposals/live-sync-protocol.md`, which goes through the
 encoding, `url.rs` the addresses, `client.rs` and `server.rs` the engines: they take messages that arrived and return those to send. The
 server's files are behind the `Storage` trait, and `directory.rs` makes the lists of folders, with the details of SP15 if they are wanted. With `with_history`, the server removes old history, when a document is opened and in `tick`, and
 puts its time, from `set_time`, in transactions that have none. Presence (who has a document open, and what is selected) only goes to
-clients that send it themselves, and is never stored. The server and all clients shift the cursors in it with every change, so nothing is sent about them for typing. `follow.rs` has who follows which folder (SP26): whoever changes files in the engine tells it with `changed`, `directory_gone` and `directory_appeared`, and `Server::tell`, which is called before `sync`, sends the news. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `frame.rs` and `transport.rs` carry messages, for the server and
+clients that send it themselves, and is never stored. The server and all clients shift the cursors in it with every change, so nothing is sent about them for typing. `follow.rs` has who follows which folder (SP26): whoever changes files in the engine tells it with `changed`, `directory_gone` and `directory_appeared`, and `Server::tell`, which is called before `sync`, sends the news. `moves.rs` remembers where documents went that were moved or deleted (SP18), and has the paths of the trash. `rights.rs` has what a `.rights.binc` says (SP27), and `server/access.rs` who may do what: **every message that has a path or a channel must ask it,** and nothing may tell that something exists which that person may not read. A new message has to be added
+to `expected` in `tests/rights.rs`, which tries every message with every right. `frame.rs` and `transport.rs` carry messages, for the server and
 `binc-repo`. In a browser, `transport_web.rs` takes the place of the latter.
 
 `tests/simulation.rs` runs eight clients against a server with late messages, broken connections, disk failures,
@@ -118,6 +119,12 @@ and repeat a failure with `BINC_SEED`:
 
 ```bash
 BINC_SEEDS=10000 cargo test --release -p binc-protocol --test simulation -- --nocapture
+```
+
+After a change to what somebody may see or do, also run many series of the one for rights:
+
+```bash
+BINC_SEEDS=2000 cargo test --release -p binc-protocol --test rights
 ```
 
 ## Application API (`repo/src`)
@@ -130,6 +137,7 @@ appends when it can, otherwise replaces the file, and never overwrites a damaged
 `Repo::move_to`, `move_document`, `delete` and `trash` are for documents on servers (SP18). The address of an open document can change at any time: ask `location`, and never keep it. `Event::Moved` tells when, and it needs no lock of
 the document, since edits need it. `is_in_trash` and `is_gone` have to be shown by every application, with `restore` and `discard`.
 `sources.rs` opens sources (SP17) only for reading, files without a lock, which a thread reads again when they have changed. Those on other servers or outside of the folder need `allow_source` first, and a document from a server never leads to a local file.
+`DocHandle::right` is what the server lets this person do, and applications ask `can_edit` before they let somebody type. `rights.rs` reads and changes the rights of a folder.
 `folder.rs` has `Repo::follow`, for what is in a folder while it is shown, here or on a server. `remote.rs` has a thread with a connection for each document on a server, which connects again by itself. `lists.rs` has one connection for all lists of a
 server, which stays open. `list_with` returns the details, also for local folders. `cache.rs`
 stores a copy and the changes that were not sent. The changes must be saved **before** the copy, or some would be sent
@@ -167,7 +175,7 @@ Changes are written by `Storage::append` and only safe after `Storage::sync`. Th
 `Server::sync` once with all actions: **nothing may be sent before that,** or an acknowledged change could be lost.
 Lists are made by other threads, at most 8 at a time, because large folders take long. Beyond that, the engine makes them itself.
 `Storage::replace` puts a file without its old history in place of the other one. `--keep-history 1y` turns that on; it is off by default.
-`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `.binc-server.people` has the names that belong to people (`people.rs` in the protocol): **a name that somebody has is never given to another.** `--keep-trash 30d` empties that by age, which is also off by default.
+`Storage::rename` is on the disk before it returns, with its line in `.binc-server.moves`, and deleting moves to `.trash`. `.binc-server.people` has the names that belong to people (`people.rs` in the protocol): **a name that somebody has is never given to another.** `.binc-server.rights` says that there were rights once. `--keep-trash 30d` empties that by age, which is also off by default.
 
 `tests/live.rs` runs the real program with `binc-repo` clients, and kills both. Run it for longer after a change to
 either:

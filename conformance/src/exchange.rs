@@ -7,6 +7,7 @@ use binc_protocol::frame;
 use binc_protocol::message::{Change, Details, Entry, FileInfo, Kind, ServerMessage};
 use binc_protocol::moves::{Deleted, Moves, TRASH, after_move, is_below};
 use binc_protocol::people::People;
+use binc_protocol::rights::RIGHTS;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Server, Storage};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -64,12 +65,12 @@ impl Exchange {
 }
 
 #[derive(Default)]
-struct Memory(Files, Moves, People);
+struct Memory(Files, Moves, People, bool);
 
 impl Memory {
     fn entries(&self, path: &str, below: bool) -> io::Result<Vec<Entry>> {
         let names = names_in(self.0.keys().map(String::as_str), path, below);
-        if names.is_empty() && !path.is_empty() {
+        if !path.is_empty() && !self.0.keys().any(|p| is_below(p, path)) {
             return Err(io::ErrorKind::NotFound.into());
         }
         let entry = |(name, is_directory): (String, bool)| {
@@ -191,12 +192,31 @@ impl Storage for Memory {
         let entries = self.entries(TRASH, false).unwrap_or_default();
         Ok(entries.into_iter().map(|e| e.name).collect())
     }
+
+    fn rights(&mut self) -> Vec<String> {
+        let is_rights = |p: &&String| *p == RIGHTS || p.ends_with(&format!("/{RIGHTS}"));
+        self.0.keys().filter(is_rights).cloned().collect()
+    }
+
+    fn had_rights(&self) -> bool {
+        self.3
+    }
+
+    fn note_rights(&mut self) -> io::Result<()> {
+        self.3 = true;
+        Ok(())
+    }
 }
 
 /// Let the server of binc-rs answer the messages of the clients. Returns everything that happens, and the
 /// files afterwards.
 pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
-    let storage = Memory(exchange.before.clone(), Moves::default(), People::default());
+    let storage = Memory(
+        exchange.before.clone(),
+        Moves::default(),
+        People::default(),
+        false,
+    );
     let mut server = Server::new(storage, "test", TOKEN, MAX_MESSAGE);
     let mut connections: BTreeMap<u64, ConnectionId> = BTreeMap::new();
     let mut steps = vec![];
@@ -299,6 +319,9 @@ fn describe(message: &[u8]) -> Result<String> {
             Some(path) => format!("Error: {}, but it is {path} now", e.text),
             None => format!("Error: {}", e.text),
         },
+        Some(ServerMessage::May { channel, right }) => {
+            format!("May {} with channel {channel}", right.name())
+        }
         Some(ServerMessage::Moved { channel, path }) => match path {
             Some(path) => format!("Moved: channel {channel} is {path} now"),
             None => format!("Moved: the document of channel {channel} is gone"),

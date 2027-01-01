@@ -5,6 +5,7 @@ use crate::message::{
     ServerMessage,
 };
 use crate::moves::is_in_trash;
+use crate::rights::Right;
 use binc::document::Document;
 use binc::error::{Error, InvalidOperation};
 use binc::node_store::FIRST_ALIAS;
@@ -60,6 +61,9 @@ pub enum Event {
     },
     /// The document has another path now, see `Client::path`, which can be in the trash. Nothing else has changed.
     Moved(DocumentId),
+    /// This user may do something else with the document than before, see `Client::right`. If it may not be read any more,
+    /// that is `Failed` with `ErrorCode::NoRight`.
+    Right(DocumentId),
     /// The answer to `Client::move_to`
     MovedTo {
         path: String,
@@ -139,6 +143,8 @@ struct OpenDocument {
     path: String,
     replica: Replica,
     state: State,
+    /// `None` if the server hasn't told yet, or is from before SP27
+    right: Option<Right>,
     /// The number of drafts that were submitted, and how many of them have come back
     submitted: Option<(usize, usize)>,
     /// How many times in a row this client couldn't make sense of the document
@@ -555,6 +561,7 @@ impl Client {
             path: path.to_string(),
             replica,
             state: State::Offline,
+            right: None,
             submitted: None,
             failures: 0,
             hops: 0,
@@ -635,6 +642,13 @@ impl Client {
             open.path = path.to_string();
             self.events.push_back(Event::Moved(id));
         }
+    }
+
+    /// What this user may do with the document, as far as the server has told. Changes that are not allowed are rejected, so an
+    /// application shouldn't offer them. A server from before there were rights tells nothing, and everybody can read and change
+    /// what is there.
+    pub fn right(&self, id: DocumentId) -> Option<Right> {
+        self.documents.get(&id)?.right
     }
 
     pub fn replica(&self, id: DocumentId) -> Option<&Replica> {
@@ -888,6 +902,10 @@ impl Client {
                     self.moved(channel, path);
                     Ok(())
                 }
+                ServerMessage::May { channel, right } => {
+                    self.may(channel, right);
+                    Ok(())
+                }
                 ServerMessage::Changed {
                     follow, changes, ..
                 } => {
@@ -1059,6 +1077,7 @@ impl Client {
             return Ok(());
         };
         open.hops = 0;
+        open.right = None;
         let replica = &mut open.replica;
         let old_id = replica.document_id();
         if old_id.is_some() && old_id != id && replica.drafts().len() > 0 {
@@ -1085,20 +1104,43 @@ impl Client {
     /// The document of a channel has another path, or was removed for good
     fn moved(&mut self, channel: u64, path: Option<String>) {
         let mut documents = self.documents.iter_mut();
-        let Some((&id, open)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
+        let Some((&id, _)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
             // It was closed in the meantime
             return;
         };
-        if let Some(path) = path {
-            return self.set_path(id, &path);
+        match path {
+            Some(path) => self.set_path(id, &path),
+            None => {
+                let error = RemoteError::new(ErrorCode::NotFound, "the document was deleted");
+                self.closed(id, error);
+            }
         }
+    }
+
+    fn may(&mut self, channel: u64, right: Right) {
+        let mut documents = self.documents.iter_mut();
+        let Some((&id, open)) = documents.find(|(_, o)| o.state.is_channel(channel)) else {
+            return;
+        };
+        open.right = Some(right);
+        if right == Right::None {
+            let text = "you may not read this document any more";
+            return self.closed(id, RemoteError::new(ErrorCode::NoRight, text));
+        }
+        self.events.push_back(Event::Right(id));
+    }
+
+    /// The server has closed the channel of a document
+    fn closed(&mut self, id: DocumentId, error: RemoteError) {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
         open.state = State::Failed;
         open.submitted = None;
         if !open.people.is_empty() {
             self.events.push_back(Event::People(id));
         }
         open.forget_people();
-        let error = RemoteError::new(ErrorCode::NotFound, "the document was deleted");
         let document = id;
         self.events.push_back(Event::Failed { document, error });
     }

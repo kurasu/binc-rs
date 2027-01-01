@@ -17,7 +17,7 @@ use binc_explorer::tree::node_title;
 use binc_explorer::values::set_from_file;
 use binc_explorer::widgets::Marks;
 use binc_login::Logins;
-use binc_repo::{Location, Repo, View};
+use binc_repo::{Location, Repo, Right, Rights, View, Who};
 use gpui::{
     Action, AnyWindowHandle, App, Context, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels,
     Point, ResizeEdge, Tiling, VisualTestAppContext, Window, WindowButton, WindowButtonLayout,
@@ -1505,6 +1505,44 @@ fn server_config(name: &str) -> binc_server::Config {
     binc_server::Config::new(files, "127.0.0.1:0".parse().unwrap())
 }
 
+/// A folder in which somebody else decides who may do what (SP27)
+fn rights() {
+    let server = binc_server::start(server_config("rights")).unwrap();
+    let folder = format!("binc://{}/team", server.address);
+    // Nobody has logged in here, so the group is only there because somebody must be able to change the rights
+    let group = (Who::Group("group".to_string()), Right::Manage);
+    let set = |repo: &Repo, right| {
+        let rights = Rights(vec![(Who::Everybody, right), group.clone()]);
+        repo.set_rights(&folder, &rights).unwrap();
+    };
+    let repo = Repo::new();
+    set(&repo, Right::Manage);
+    let address = format!("{folder}/tasks.binc");
+    let doc = repo.open(example("tasks").to_str().unwrap()).unwrap();
+    doc.upload(&address).unwrap();
+
+    let mut test = Test::new();
+    test.keys("cmd-k");
+    test.fill("input Address", &address);
+    test.click("accept");
+    test.wait("document on the server", |store| {
+        is_live(store) && store.is_editable()
+    });
+    test.store(|store, cx| store.expand_all(cx));
+    set(&repo, Right::Read);
+    test.wait("the right", |store| !store.is_editable());
+    test.picture("only for reading");
+    let text = test.read(|store| store.refusal());
+    assert_eq!(text, Some("You may only read this document."));
+    test.click("node 6");
+    let name = test.name(node(6));
+    test.keys("backspace");
+    test.keys("f2");
+    test.write("x");
+    test.keys("enter");
+    assert_eq!(test.name(node(6)), name);
+}
+
 /// Uploading, folders on a server, and two people in one document
 fn servers() {
     let mut config = server_config("server");
@@ -2030,7 +2068,7 @@ fn speed() {
 }
 
 fn main() {
-    let all: [(&str, fn()); 21] = [
+    let all: [(&str, fn()); 22] = [
         ("typing", typing),
         ("values", values),
         ("tables", tables),
@@ -2048,6 +2086,7 @@ fn main() {
         ("title_bar", title_bar),
         ("files", files),
         ("servers", servers),
+        ("rights", rights),
         ("moving", moving),
         ("login", login),
         ("unclear", unclear),

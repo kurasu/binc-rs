@@ -26,6 +26,7 @@ use binc::transaction::Transaction;
 use binc_protocol::directory;
 use binc_protocol::message::{Details, Entry, Presence};
 use binc_protocol::moves::is_in_trash;
+use binc_protocol::rights::Right;
 use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -669,6 +670,7 @@ impl DocHandle {
                 Ok(result)
             }
             Inner::Remote(remote) => {
+                self.check_right()?;
                 let result = remote.edit(|client, id| client.transact(id, info, edit))??;
                 if !is_empty {
                     remote.subscribe(|s| s.send(&Event::Changed));
@@ -693,6 +695,7 @@ impl DocHandle {
                 state.changed();
             }
             Inner::Remote(remote) => {
+                self.check_right()?;
                 remote.edit(|client, id| client.add_snapshot(id, info))??;
                 remote.subscribe(|s| s.send(&Event::Changed));
             }
@@ -746,6 +749,9 @@ impl DocHandle {
     }
 
     pub fn can_undo(&self) -> bool {
+        if !self.can_edit() {
+            return false;
+        }
         match &self.inner {
             Inner::Local(state) => lock(state).document.can_undo(),
             Inner::Remote(remote) => remote.read(|s| s.replica().can_undo()),
@@ -753,6 +759,9 @@ impl DocHandle {
     }
 
     pub fn can_redo(&self) -> bool {
+        if !self.can_edit() {
+            return false;
+        }
         match &self.inner {
             Inner::Local(state) => lock(state).document.can_redo(),
             Inner::Remote(remote) => remote.read(|s| s.replica().can_redo()),
@@ -871,6 +880,35 @@ impl DocHandle {
                 status: state.status(),
                 pending: state.replica().drafts().len(),
             }),
+        }
+    }
+
+    /// What this person may do with the document on the server (SP27). `None` for files, and as long as the server has not told,
+    /// which older ones never do. `Event::Right` tells when it changes. With `Right::None`, this person may not even read it any
+    /// more. Then there is nothing new from the server, and `location` has the reason. When it is opened the next time, it isn't
+    /// there for them.
+    ///
+    /// **An application that promises that something is private has to check that this is there,** because a server that
+    /// doesn't know rights shows everything to everybody.
+    pub fn right(&self) -> Option<Right> {
+        match &self.inner {
+            Inner::Local(_) => None,
+            Inner::Remote(remote) => remote.read(|state| state.client.right(state.id)),
+        }
+    }
+
+    /// Whether this person may change the document. Otherwise `transact` fails, and an application shouldn't let anybody start
+    /// typing.
+    pub fn can_edit(&self) -> bool {
+        self.right().is_none_or(|right| right >= Right::Write)
+    }
+
+    fn check_right(&self) -> Result<(), Error> {
+        match self.can_edit() {
+            true => Ok(()),
+            false => Err(Error::NoRight(
+                "you may only read this document".to_string(),
+            )),
         }
     }
 

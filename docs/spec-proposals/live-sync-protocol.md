@@ -89,6 +89,7 @@ From the server:
 | 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
 | 73 | Moved | varint channel, string new path, or empty if the document is gone |
 | 74 | Changed | varint request id of the `Follow`, varint count, then for each entry: bool whether it is gone, bool is a directory, string path. Then the [details](sp15-document-lists.md), as in `Listing`, of all that are not gone. |
+| 75 | May | varint channel, varint [right](#rights) of this person: 0 nothing, 1 read, 3 write, 4 manage |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
 this connection, which the server picks.
@@ -110,6 +111,7 @@ characters.
 | 10 | The contents for a new document are invalid, or have no id | No |
 | 11 | The token is valid, but this person may not use the server | Yes |
 | 12 | The server can't let anybody in at the moment, and the client should try again later | Yes |
+| 13 | This person may see what is there, but not [do that](#rights) | No |
 
 An `Error` that is not a reply has request id 0.
 
@@ -185,7 +187,8 @@ that didn't get the reply can send the same message again.
    revision 0, and the client discards its confirmed copy. Changes it hasn't sent yet are kept, and so
    is what the user sees until everything has been received. The id can still match, because the server may have
    [removed old history](#removing-old-history).
-3. The server sends everything from the start revision as a series of `Appended`, each holding whole
+3. The server tells with `May` what this person may do with the document, see [rights](#rights).
+4. It sends everything from the start revision as a series of `Appended`, each holding whole
    transactions, and larger than the size limit only if a single transaction is, and then new ones as they happen.
 
 There is no difference between catching up and following along.
@@ -359,6 +362,17 @@ above it, and follows those that came later than the one before. If that doesn't
 - A `Follow` ends with `Unfollow` or the connection. A connection can have at most 100. More, or the request id of one that hasn't ended, is `Error` 3.
 - After a lost connection, a client follows again, and uses the new `Listing` in place of what it knew.
 
+## Rights
+
+A document `.rights.binc` in a folder says who may do what there. [SP27](sp27-rights.md) has its contents and the reasons. A server can also do without.
+
+- **`May`** comes after every `Opened`, before the first `Appended`, and again when the right changes. A server that has no rights for a document still sends it, so that a client can tell it from an older one, which shows everything to everybody. With 0, the
+  channel is closed, and the client keeps its copy, as after `Moved` with an empty path.
+- A client treats a number that it doesn't know like the next lower one. 2 is reserved.
+- **What somebody may not read isn't there for them.** `Open`, `Move` and `Delete` answer with error 6 and without a path, and lists, `Changed` and `Moved` leave it out. `Create` is refused with error 13 in such a folder, because it must not put anything there.
+- **What somebody may read but not change** is refused with error 13. A `Submit` is answered with `Accepted`, with nothing accepted and the reason why the first one was rejected.
+- **A `.rights.binc` is changed like any other document.** The server rejects a transaction after which it couldn't be understood, or nobody could change it.
+
 ## Losing the connection
 
 If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
@@ -381,7 +395,7 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each folder, also for deleting for good: [SP27](sp27-rights.md), which is accepted and not built yet. Only changing what is one's own is [SP28](sp28-own-nodes.md), which is not decided.
+- Only changing what is one's own: [SP28](sp28-own-nodes.md), which is not decided.
 - Files that other programs change in the folder of a server. Nobody hears of them, neither those who have them open nor those who follow the folder.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
@@ -442,3 +456,4 @@ And also **accepted 2026-12-22**:
 
 16. **Names that belong to one person** (SP27), with the names at the end of `Connected`. Older clients ignore them, so it needs no new protocol version.
 17. **[Following a folder](#following-a-folder)** (SP26), with `Follow`, `Unfollow` and `Changed`, and the last change as detail 4. Older servers answer with error 5, so it needs no new protocol version.
+18. **[Rights](#rights)** for each folder (SP27), with `May` and error 13. Older clients ignore `May`, and show the text of the error, so it needs no new protocol version.

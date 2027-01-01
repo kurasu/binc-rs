@@ -169,6 +169,7 @@ impl State {
                 client::Event::Unclear(_) => self.subscribers.send(&Event::Unclear),
                 client::Event::People(_) => self.subscribers.send(&Event::People),
                 client::Event::Failed { error, .. } => self.failure = Some(error),
+                client::Event::Right(_) => self.subscribers.send(&Event::Right),
                 client::Event::Moved(id) => {
                     if let Some(path) = self.client.path(id) {
                         lock(&self.url).path = path.to_string();
@@ -769,6 +770,7 @@ pub(crate) fn refused(e: RemoteError) -> Error {
     match e.login {
         Some(login) => Error::LoginNeeded(login),
         None if e.code == ErrorCode::NotFound => Error::NotFound(e.text),
+        None if e.code == ErrorCode::NoRight => Error::NoRight(e.text),
         None => Error::Server(e.text),
     }
 }

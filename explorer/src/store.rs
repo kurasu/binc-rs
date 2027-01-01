@@ -67,6 +67,8 @@ pub struct Store {
     wanted: Option<NodeId>,
 }
 
+pub const ONLY_FOR_READING: &str = "You may only read this document.";
+
 /// What is asked for in every frame. Another thread can use the document for a while, such as to save it, and the window
 /// must not wait for that.
 struct Known {
@@ -77,6 +79,8 @@ struct Known {
     can_redo: bool,
     unclear: usize,
     people: Vec<Presence>,
+    /// This person may only read it (SP27)
+    is_only_for_reading: bool,
     /// Another thread changes the document, so it can't be edited now
     is_locked: bool,
 }
@@ -91,6 +95,7 @@ impl Default for Known {
             can_redo: false,
             unclear: 0,
             people: vec![],
+            is_only_for_reading: false,
             is_locked: false,
         }
     }
@@ -239,6 +244,7 @@ impl Store {
             can_redo: doc.can_redo(),
             unclear: doc.unclear(),
             people: doc.people(),
+            is_only_for_reading: !doc.can_edit(),
             is_locked: false,
         });
     }
@@ -297,6 +303,10 @@ impl Store {
         self.refusal().is_none()
     }
 
+    pub fn is_only_for_reading(&self) -> bool {
+        self.known.is_only_for_reading
+    }
+
     /// Why nothing can be changed now
     pub fn refusal(&self) -> Option<&'static str> {
         match self.location() {
@@ -308,6 +318,7 @@ impl Store {
             {
                 Some("The document has not been received yet.")
             }
+            _ if self.known.is_only_for_reading => Some(ONLY_FOR_READING),
             _ if !self.view.can_edit() => Some(
                 "The document has changes that this version doesn't know, so it can only be read.",
             ),

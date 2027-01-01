@@ -13,6 +13,7 @@ pub mod frame;
 pub mod message;
 pub mod moves;
 pub mod people;
+pub mod rights;
 pub mod server;
 #[cfg(feature = "transport")]
 #[cfg_attr(target_arch = "wasm32", path = "transport_web.rs")]

@@ -102,6 +102,7 @@ SERVER = {
     72: ("Person", number, number, boolean, string, varints),
     73: ("Moved", number, string),
     74: ("Changed", number, changes),
+    75: ("May", number, number),
 }
 CLOSING = {1, 2, 3, 4}
 
@@ -167,13 +168,37 @@ def move(files, old, new):
             files[new + file[len(old) :]] = content
 
 
+READ, WRITE, MANAGE = 1, 3, 4
+WORDS = {"read": READ, "write": WRITE, "manage": MANAGE}
+NOT_FOUND, NO_RIGHT = 6, 13
+
+
+def right(files, path):
+    """What everybody may do with a file (SP27), from the nearest document with rights. Nobody has logged in here."""
+    name = path.rpartition("/")[2]
+    while "/" in path:
+        path = path.rpartition("/")[0]
+        content = files.get(path + "/.rights.binc")
+        if content is not None:
+            document = File(content).replay()
+            everybody = {i for i, name in document.types.items() if name == "everybody"}
+            may = {i for i, name in document.attributes.items() if name == "may"}
+            nodes = [document.nodes[i] for i in document.nodes[0].children]
+            nodes = [n for n in nodes if n.type_id in everybody]
+            highest = max((WORDS.get(str(v[1]), 0) for n in nodes for a, v in n.attributes.items() if a in may), default=0)
+            # Who may not change the rights can still read them
+            return READ if name == ".rights.binc" and highest == WRITE else highest
+    return WRITE
+
+
 def check_folder(folder, asked, *stored):
     """Whether somebody who follows a folder knows the same files as everybody else"""
     path, below, _ = asked
     prefix = path + "/" if path else ""
     files = {name: content for files in stored for name, content in files.items() if content is not None}
     expected = {name[len(prefix) :]: files[name] for name in files if name.startswith(prefix)}
-    expected = {name: c for name, c in expected.items() if not name.startswith(".") and (below or "/" not in name)}
+    expected = {name: c for name, c in expected.items() if "/." not in "/" + name and (below or "/" not in name)}
+    expected = {name: c for name, c in expected.items() if right(files, prefix + name) >= READ}
     assert {p for p, e in folder.items() if not e[0]} == set(expected), "a folder has other files"
     for name, content in expected.items():
         _, _, size, _, last = folder[name]
@@ -184,7 +209,7 @@ def check_folder(folder, asked, *stored):
 def check(path):
     before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
     submitted, appended, ended = {}, {}, set()
-    present, people, folders = {}, {}, {}
+    present, people, folders, rights = {}, {}, {}, {}
     for line in open(path, encoding="utf-8"):
         words = line.split("#")[0].split()
         if not words:
@@ -206,6 +231,7 @@ def check(path):
         else:
             name, request, fields = last[first] = decode(SERVER, content)
             asked = requests.get((first, request), ("", []))
+            files = {**before, **documents}
             if name == "Opened":
                 channel, _, start, current = fields
                 file = asked[1][0]
@@ -216,8 +242,18 @@ def check(path):
                 assert start == 0 or copy.hash() == asked[1][3], "a start with another hash"
                 assert current == len(stored), "wrong current revision"
                 copy.file = file
+            elif name == "May":
+                channel, rights[first, channel] = fields
+                file = copies[first, channel].file
+                assert request == 0 and fields[1] == right(files, file), "another right"
+            elif name == "Error" and fields[0] == NO_RIGHT:
+                assert right(files, asked[1][0]) < WRITE, "this person may do that"
+            elif name == "Error" and fields[0] == NOT_FOUND and asked[0] == "Open":
+                # With an id, there can be another document
+                assert asked[1][1] or asked[1][0] not in files or not right(files, asked[1][0]), "it is there"
             elif name == "Appended":
                 channel, revision, expected, operations = fields
+                assert rights[first, channel] >= READ, "nobody may read this"
                 copy = copies[first, channel]
                 assert copy.file, "a change of a document that is gone"
                 copy.append(operations)
@@ -230,6 +266,7 @@ def check(path):
                 sent = list(transactions(asked[1][1]).items())
                 count, rejected, _ = fields
                 assert rejected == (count < len(sent)), "nothing about some transactions"
+                assert not count or rights[first, asked[1][0]] >= WRITE, "accepted from somebody who may only read"
                 for i, (identity, operations) in enumerate(sent):
                     same = appended.get(identity) == operations
                     assert same == (i < count), "accepted, but not appended, or the other way round"

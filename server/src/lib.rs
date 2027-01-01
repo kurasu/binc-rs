@@ -14,6 +14,7 @@ pub use login::LoginConfig;
 pub use storage::FileStorage;
 
 use binc_protocol::message::{Entry, RemoteError};
+use binc_protocol::rights::RightsConfig;
 use binc_protocol::server::{
     Action, ConnectionId, DEFAULT_MAX_ARRAY_SIZE, ListRequest, Person, Server,
 };
@@ -54,6 +55,8 @@ pub struct Config {
     pub token: String,
     /// Let people in who have an account somewhere else
     pub login: Option<LoginConfig>,
+    /// Who may do what where no document says anything (SP27)
+    pub rights: RightsConfig,
     /// The size of the largest message from a client, and so of the largest file that can be uploaded
     pub max_message: usize,
     /// The number of bytes in the largest array, without compression
@@ -79,6 +82,7 @@ impl Config {
             name: concat!("binc-server ", env!("CARGO_PKG_VERSION")).to_string(),
             token: String::new(),
             login: None,
+            rights: RightsConfig::default(),
             max_message: 16 << 20,
             max_array: DEFAULT_MAX_ARRAY_SIZE,
             max_connections: 1000,
@@ -463,6 +467,7 @@ pub fn start(config: Config) -> io::Result<Running> {
     storage.list_in_background(runtime.handle().clone(), inputs.downgrade());
     let mut server = Server::new(storage, &config.name, &config.token, config.max_message)
         .with_max_array_size(config.max_array)
+        .with_rights(config.rights.clone())
         .with_history(config.keep_history.map(|keep| keep.as_millis() as u64))
         .with_trash(config.keep_trash.map(|keep| keep.as_millis() as u64));
     let login = config.login.clone().map(Login::new).transpose()?;

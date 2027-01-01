@@ -1,5 +1,7 @@
 //! The protocol step by step, without a simulated network
 
+mod common;
+
 use binc::array::{Array, ElementType};
 use binc::attributes::AttributeValue;
 use binc::document::Document;
@@ -9,36 +11,25 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
 use binc::replica::{Replica, Unconfirmed};
-use binc::summary::{LastChange, Summary};
+use binc::summary::LastChange;
 use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
 use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, FolderId, Status};
-use binc_protocol::directory::names_in;
 use binc_protocol::message::{
     Change, ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
     Presence, RemoteError, ServerMessage,
 };
-use binc_protocol::moves::{Moves, after_move, is_below};
+use binc_protocol::moves::Moves;
 use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Person, Server, Storage};
-use std::collections::BTreeMap;
+use common::Memory;
 use std::io;
 use uuid::Uuid;
 
 const ROOT: NodeId = NodeId::ROOT_NODE;
 
-#[derive(Default)]
-struct Memory(BTreeMap<String, Vec<u8>>, Moves, People);
-
-impl Memory {
-    fn below(&self, path: &str) -> Vec<String> {
-        let paths = self.0.keys().filter(|p| is_below(p, path));
-        paths.cloned().collect()
-    }
-}
-
 /// Keeps the last request for a list
-struct Recorder<'a>(&'a mut Option<ListRequest>);
+struct Recorder<'a>(&'a mut Option<ListRequest>, People, Moves);
 
 impl Storage for Recorder<'_> {
     fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
@@ -73,11 +64,11 @@ impl Storage for Recorder<'_> {
         unreachable!()
     }
     fn moves(&self) -> &Moves {
-        unreachable!()
+        &self.2
     }
 
     fn people(&self) -> &People {
-        unreachable!()
+        &self.1
     }
 
     fn add_name(&mut self, _: &str, _: &str) -> io::Result<()> {
@@ -86,120 +77,14 @@ impl Storage for Recorder<'_> {
     fn trash(&mut self) -> io::Result<Vec<String>> {
         unreachable!()
     }
-}
-
-impl Storage for Memory {
-    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        if list.path == "later" {
-            return None;
-        }
-        let names = names_in(self.0.keys().map(String::as_str), &list.path, list.below);
-        if names.is_empty() && !list.path.is_empty() {
-            return Some(Err(io::ErrorKind::NotFound.into()));
-        }
-        let full = |name: &str| match list.path.as_str() {
-            "" => name.to_string(),
-            path => format!("{path}/{name}"),
-        };
-        let entry = |(name, _): (String, bool)| Entry {
-            name: name.clone(),
-            ..self.find(&full(&name), list.details).unwrap().unwrap()
-        };
-        Some(Ok(names.into_iter().map(entry).collect()))
+    fn rights(&mut self) -> Vec<String> {
+        vec![]
     }
-
-    fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        if self.0.contains_key(path) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        self.0.insert(path.to_string(), data.to_vec());
-        Ok(())
+    fn had_rights(&self) -> bool {
+        false
     }
-
-    fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        let file = self.0.get(path);
-        file.cloned().ok_or(io::ErrorKind::NotFound.into())
-    }
-
-    fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.0.get_mut(path).unwrap().extend(data);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        *self.0.get_mut(path).unwrap() = data.to_vec();
-        Ok(())
-    }
-
-    fn truncate(&mut self, path: &str, length: u64) -> io::Result<()> {
-        self.0.get_mut(path).unwrap().truncate(length as usize);
-        Ok(())
-    }
-
-    fn find(&mut self, path: &str, _: Details) -> io::Result<Option<Entry>> {
-        let Some(data) = self.0.get(path) else {
-            let directory = Entry {
-                is_directory: true,
-                file: Some(FileInfo::default()),
-                kind: Some(Kind::Unknown),
-                last_change: Some(LastChange::default()),
-                ..Entry::default()
-            };
-            return Ok((!self.below(path).is_empty()).then_some(directory));
-        };
-        let summary = Summary::read(io::Cursor::new(data)).unwrap();
-        Ok(Some(Entry {
-            file: Some(FileInfo {
-                size: data.len() as u64,
-                time: 5,
-            }),
-            last_change: summary.as_ref().map(|s| s.last_change.clone()),
-            kind: Some(summary.map_or(Kind::Other, |s| Kind::Document {
-                id: s.id,
-                document_type: s.document_type,
-            })),
-            ..Entry::default()
-        }))
-    }
-
-    fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
-        if !self.below(new).is_empty() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        for old in self.below(path) {
-            let data = self.0.remove(&old).unwrap();
-            self.0.insert(after_move(&old, path, new).unwrap(), data);
-        }
-        self.1.add(path, new);
-        Ok(())
-    }
-
-    fn remove(&mut self, path: &str) -> io::Result<()> {
-        self.0.retain(|p, _| !is_below(p, path));
-        Ok(())
-    }
-
-    fn moves(&self) -> &Moves {
-        &self.1
-    }
-
-    fn people(&self) -> &People {
-        &self.2
-    }
-
-    fn add_name(&mut self, id: &str, name: &str) -> io::Result<()> {
-        self.2.add(id, name);
-        Ok(())
-    }
-
-    fn trash(&mut self) -> io::Result<Vec<String>> {
-        let names = self.0.keys().filter_map(|p| p.strip_prefix(".trash/"));
-        let names = names.filter_map(|p| p.split('/').next());
-        Ok(names.map(str::to_string).collect())
+    fn note_rights(&mut self) -> io::Result<()> {
+        unreachable!()
     }
 }
 
@@ -262,7 +147,11 @@ impl Setup {
                             "b" => "ä".repeat(200),
                             _ => format!("Name of {token}"),
                         };
-                        let person = Person { id: token, name };
+                        let person = Person {
+                            id: token,
+                            name,
+                            groups: vec![],
+                        };
                         let actions = self.server.checked(connection, Ok(person));
                         self.to_clients.extend(actions);
                         continue;
@@ -522,7 +411,7 @@ fn a_list_can_come_later() {
     assert_eq!(server.receive(connection, &list("../a").encode(4)).len(), 1);
     // The storage returns what it got
     let mut request = None;
-    let storage = Recorder(&mut request);
+    let storage = Recorder(&mut request, People::default(), Moves::default());
     let mut other = Server::new(storage, "test", "secret", 1000);
     let id = other.connect();
     other.receive(id, &connect(2, "secret").encode(1));
@@ -1600,6 +1489,7 @@ fn logins() {
     let person = |id: &str| Person {
         id: id.to_string(),
         name: format!("Name of {id}"),
+        groups: vec![],
     };
     let new = |token| Server::new(Memory::default(), "test", token, 10_000).with_login(login());
     let mut server = new("");
@@ -1736,6 +1626,7 @@ fn nobody_takes_the_name_of_somebody_else() {
         let person = Person {
             id: id.to_string(),
             name: name.to_string(),
+            groups: vec![],
         };
         let actions = server.checked(connection, Ok(person));
         let [Action::Send(_, message)] = &actions[..] else {

@@ -98,7 +98,7 @@ The full text of the live sync protocol is accepted as well, with all of its [ad
 **Accepted by the spec owner on 2027-01-01,** both as additions to the live sync protocol that need no new version:
 
 - [SP26](sp26-following.md), following a folder: the server tells what changes there. Built.
-- [SP27](sp27-rights.md), rights for each folder, which are not built yet, and names that belong to one person, which are. The right to only add things waits for SP28.
+- [SP27](sp27-rights.md), rights for each folder, and names that belong to one person. Built. The right to only add things waits for SP28.
 
 ## To be decided
 

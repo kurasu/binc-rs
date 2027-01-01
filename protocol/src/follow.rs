@@ -88,12 +88,15 @@ impl Follow {
             .is_none_or(|last| now < last || now - last >= INTERVAL)
     }
 
-    fn set_gone(&mut self, path: &str) {
+    /// `is_known` tells whether the client may know that there was anything (SP27)
+    fn set_gone(&mut self, path: &str, is_known: bool) {
         self.changed.retain(|p| !is_below(p, path));
         self.appeared.retain(|p| !is_below(p, path));
         self.found.retain(|e| !is_below(&e.name, path));
         self.is_outdated |= self.listing.as_ref().is_some_and(|l| is_below(l, path));
-        self.gone.insert(path.to_string());
+        if is_known {
+            self.gone.insert(path.to_string());
+        }
     }
 }
 
@@ -156,10 +159,11 @@ impl Follows {
         }
     }
 
-    /// Those who hear about something at a path, because they follow a directory above it
-    fn above(&self, path: &str) -> Vec<FollowId> {
+    /// Those who hear about something at a path, because they follow a directory above it. Nothing is above the top.
+    pub fn above(&self, path: &str) -> Vec<FollowId> {
         let ends = path.match_indices('/').map(|(i, _)| i);
         let directories = std::iter::once("").chain(ends.map(|end| &path[..end]));
+        let directories = directories.filter(|_| !path.is_empty());
         let found = directories.filter_map(|directory| self.by_path.get(directory));
         let found = found.flatten().copied();
         found
@@ -168,7 +172,10 @@ impl Follows {
     }
 
     /// Those who follow a directory, or one below it
-    fn inside(&self, path: &str) -> Vec<FollowId> {
+    pub fn inside(&self, path: &str) -> Vec<FollowId> {
+        if path.is_empty() {
+            return self.all.keys().copied().collect();
+        }
         // Between the two, there can be names such as `a.b` for `a`
         let found = self.by_path.range(path.to_string()..);
         let found = found.take_while(|(p, _)| p.starts_with(path));
@@ -181,10 +188,29 @@ impl Follows {
         self.change(self.above(path), |f| _ = f.changed.insert(path.to_string()));
     }
 
-    /// A directory isn't there any more, with everything in it
-    pub fn directory_gone(&mut self, path: &str) {
-        self.change(self.above(path), |f| f.set_gone(path));
-        self.change(self.inside(path), |f| f.set_gone(&f.path.clone()));
+    /// The same for one who follows
+    pub fn changed_for(&mut self, id: FollowId, path: &str) {
+        if self.all.contains_key(&id) {
+            self.change(vec![id], |f| _ = f.changed.insert(path.to_string()));
+        }
+    }
+
+    /// A directory isn't there any more, with everything in it. Only those hear of it for whom `is_known` is true.
+    pub fn directory_gone(&mut self, path: &str, is_known: impl Fn(FollowId) -> bool) {
+        for id in self.above(path) {
+            self.gone_for(id, path, is_known(id));
+        }
+        for id in self.inside(path) {
+            let path = self.all[&id].path.clone();
+            self.gone_for(id, &path, is_known(id));
+        }
+    }
+
+    /// The same for one who follows
+    pub fn gone_for(&mut self, id: FollowId, path: &str, is_known: bool) {
+        if self.all.contains_key(&id) {
+            self.change(vec![id], |f| f.set_gone(path, is_known));
+        }
     }
 
     /// A directory is there now, with everything in it
@@ -321,7 +347,7 @@ mod tests {
         start(&mut follows, inner, "a/b", false);
         // What happened there before doesn't matter any more
         follows.changed("a/x.binc");
-        follows.directory_gone("a");
+        follows.directory_gone("a", |_| true);
         follows.changed("a/new.binc");
         follows.directory_appeared("c");
         assert_eq!(follows.next_list(), Some((deep, "c".to_string())));
@@ -345,7 +371,7 @@ mod tests {
         follows.directory_appeared("a");
         assert_eq!(follows.next_list(), Some((deep, "a".to_string())));
         assert_eq!(follows.next_list(), Some((inner, "a/b".to_string())));
-        follows.directory_gone("a");
+        follows.directory_gone("a", |_| true);
         follows.listed(deep, vec![entry("a/x")]);
         follows.listed(inner, vec![entry("a/b/x")]);
         for (id, path) in [(deep, "a"), (inner, "a/b")] {

@@ -1,6 +1,6 @@
 # SP27: Rights for each folder
 
-Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. The right `add` waits for [SP28](sp28-own-nodes.md), which is not decided. An addition to the [live sync protocol](live-sync-protocol.md), and a document type for the server. [Names that belong to one person](#first-who-is-who) are built, the rights are not yet. Format change: **none.**
+Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. The right `add` waits for [SP28](sp28-own-nodes.md), which is not decided. An addition to the [live sync protocol](live-sync-protocol.md), and a document type for the server. All of it is built, with [some details](#details-that-came-with-the-building) that the text didn't have. Format change: **none.**
 
 Who may read, write and manage what is in a folder.
 
@@ -29,7 +29,7 @@ If the server gets another provider, everybody has another id there, and would g
 
 ### A document with the rights
 
-A folder can have a document with the name `.rights.binc`, of the type `urn:uuid:…`, which will be made when this is accepted. It applies to everything in the folder, and below it.
+A folder can have a document with the name `.rights.binc`, of the type `urn:uuid:331b5e7c-719a-4e6c-bf0d-93531110e6e3`. It applies to everything in the folder, and below it.
 
 ```
 .rights.binc
@@ -77,6 +77,33 @@ With 0, the channel is closed. The client tells the user, and the application de
 - Moving needs `write` at both places. What is moved has the rights of its new place from then on.
 - **In the trash, the rights of the place count from which it came.** If that isn't there any more, only people who may manage everything can see it. A folder that was deleted takes its `.rights.binc` along, and that counts.
 - Removing something from the trash for good needs `manage`. Emptying all of it needs the right to manage everything. Today everybody can do both.
+
+## Details that came with the building
+
+| Question | How it works |
+|---|---|
+| **How does somebody get to a folder in a folder that they may not read?** | They see the folders on the way, but only their names. So the lists of the top and of the trash always work, and show what somebody may see. |
+| **Moving or deleting a folder in which others have rights of their own?** | It needs the right to change everything in it. Otherwise the answer is that there is something in it that one may not change, which is the only thing that it tells. |
+| **Who can make rights for a folder that is there already?** | Only who may `manage` it now. If there are no rights above it, those are the people in the settings. Otherwise anybody could lock everybody else out of a shared folder. For a new folder, `write` above it is enough. |
+| **Can a `.rights.binc` be moved?** | Only to another folder, with the same name. |
+| **Who may write, but not manage?** | They can only read the rights. |
+| **A name that nobody has logged in with yet?** | The server rejects it. Somebody else could take the name otherwise. So a person has to log in once before they can get rights. A group has no such problem. |
+| **Two folders with the same path, one after the other?** | What is in the trash keeps the rights of the folder from which it came, also if that was moved since. A new folder with its old name doesn't count. |
+| **If `.rights.binc` is damaged?** | Nobody gets in, except for people who may manage everything. |
+| **Files that somebody copies into the directory of the server?** | A `.rights.binc` counts after the next start of the server. |
+| **The trash of a server that never had rights?** | Everybody can empty it, as before. Once there are rights anywhere, that needs the right to manage everything. The server remembers this in the file `.binc-server.rights`. |
+| **The shared token?** | It is "everybody", so it doesn't give access to private folders. A script for backups should copy the files on the server instead. |
+
+`May` is sent after every `Opened`, also if there are no rights anywhere.
+
+**How fast it is:** with 1,000 clients that follow 10,000 documents in 100 folders, which all have rights of their own, a change is stored after 4.1 ms (median), and 3.9 ms without rights. That is within what differs between two runs.
+
+### In the programs
+
+- **The settings of the server** are in [logging in](../login.md#rights-for-folders).
+- `binc rights binc://nas.local/team "Ann Berg=write"` shows and changes them, and makes the folder if it isn't there.
+- **Applications** ask `DocHandle::right` and `can_edit`, and get `Event::Right` when it changes. `Repo::rights` and `Repo::set_rights` are for a dialog that shares a folder.
+- The explorer and the terminal show that a document is only for reading. Everybody who may manage a folder can also open its `.rights.binc` there and edit it. There is no dialog for it yet.
 
 ## What it doesn't do
 

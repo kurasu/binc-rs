@@ -2,7 +2,7 @@
 
 use binc::node_id::NodeId;
 use binc_login::{Error, Logins};
-use binc_repo::{DocHandle, Location, LoginInfo, Repo, ServerStatus};
+use binc_repo::{DocHandle, Event, Location, LoginInfo, Repo, Right, Rights, ServerStatus, Who};
 use binc_server::{Config, LoginConfig, Running};
 use fake_provider::Provider;
 use std::path::PathBuf;
@@ -359,4 +359,87 @@ fn unsafe_places() {
     assert!(!waiting.is_finished());
     is_cancelled.store(true, Ordering::Relaxed);
     assert_eq!(waiting.join().unwrap(), Err(Error::Cancelled));
+}
+
+#[test]
+fn private_folders() {
+    let mut setup = Setup::new();
+    let start = |setup: &Setup, person: &str| {
+        let repo = Repo::new().with_storage(setup.folder.join(person));
+        repo.set_token(&setup.provider.token(person));
+        // The server has to know the name before it can have rights
+        repo.list(&setup.url.replace("a.binc", "")).unwrap();
+        repo
+    };
+    let (alice, bob) = (start(&setup, "alice"), start(&setup, "bob"));
+    let url = setup.url.clone();
+    let at = |path: &str| url.replace("a.binc", path);
+    let person = |name: &str| Who::Person(name.to_string());
+    let only_alice = Rights(vec![(person("alice"), Right::Manage)]);
+    let folder = at("private");
+    assert_eq!(alice.rights(&folder).unwrap(), None);
+    alice.set_rights(&folder, &only_alice).unwrap();
+    assert_eq!(alice.rights(&folder).unwrap(), Some(only_alice.clone()));
+    let private = at("private/p.binc");
+    let doc = alice.create();
+    add(&doc, "x");
+    doc.upload(&private).unwrap();
+    let doc = alice.open(&private).unwrap();
+    wait_until_live(&doc);
+    assert_eq!(doc.right(), Some(Right::Manage));
+
+    let names = |repo: &Repo, path: &str| {
+        let entries = repo.list(&at(path)).unwrap();
+        entries.into_iter().map(|e| e.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&bob, ""), ["a.binc"]);
+    assert_eq!(bob.rights(&folder).unwrap(), None);
+    let error = bob.set_rights(&folder, &only_alice).unwrap_err();
+    assert!(matches!(error, binc_repo::Error::NoRight(_)), "{error:?}");
+    let error = bob.open(&private).unwrap().wait(LIMIT).unwrap_err();
+    assert!(matches!(error, binc_repo::Error::NotFound(_)), "{error:?}");
+
+    // Everybody in the group of both may read it
+    let mut rights = only_alice.clone();
+    rights.0.push((Who::Group("binc".to_string()), Right::Read));
+    alice.set_rights(&folder, &rights).unwrap();
+    assert_eq!(names(&bob, ""), ["a.binc", "private"]);
+    let seen = bob.open(&private).unwrap();
+    wait_until_live(&seen);
+    assert!(!seen.can_edit());
+    let error = seen.transact(|tx| tx.set_name(ROOT, "no")).unwrap_err();
+    assert!(matches!(error, binc_repo::Error::NoRight(_)), "{error:?}");
+    let error = bob.set_rights(&folder, &rights).unwrap_err();
+    assert!(matches!(error, binc_repo::Error::NoRight(_)), "{error:?}");
+
+    let events = seen.subscribe();
+    rights.0.push((person("Bob"), Right::Write));
+    alice.set_rights(&folder, &rights).unwrap();
+    wait_until("bob may write", || seen.can_edit());
+    assert!(events.try_iter().any(|e| e == Event::Right));
+    add(&seen, "from bob");
+    wait_until_live(&seen);
+    // Nobody has this name yet, so anybody could take it
+    rights.0.push((person("Carol"), Right::Write));
+    let error = alice.set_rights(&folder, &rights).unwrap_err();
+    assert!(error.to_string().contains("Carol"), "{error}");
+
+    // After the next start of the server it is the same
+    setup.server = None;
+    setup.start();
+    seen.retry();
+    wait_until_live(&seen);
+    assert_eq!(seen.right(), Some(Right::Write));
+    alice.set_rights(&folder, &only_alice).unwrap();
+    wait_until("bob is out", || seen.right() == Some(Right::None));
+    assert!(matches!(status(&seen), ServerStatus::Failed(_)));
+    assert!(!seen.is_gone() && !seen.can_edit());
+    assert_eq!(names(&bob, ""), ["a.binc"]);
+
+    // Who may manage everything is in the settings
+    setup.server = None;
+    setup.config.rights.manager_users = vec![fake_provider::person_id("bob")];
+    setup.start();
+    let bob = start(&setup, "bob");
+    assert_eq!(names(&bob, "private"), ["p.binc"]);
 }

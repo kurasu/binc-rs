@@ -1,11 +1,12 @@
-//! Renaming, deleting and restoring documents and folders on a server (SP18)
+//! Renaming, deleting and restoring documents and folders on a server (SP18), and their rights (SP27)
 
 use super::Context;
 use crate::address::is_url;
 use crate::output::{Color, Failure, Kind, Result};
 use crate::text::safe;
 use binc_repo::{
-    Deleted, Details, DocumentUrl, Error, Kind as FileKind, Relocated, TRASH, is_in_trash,
+    Deleted, Details, DocumentUrl, Error, Kind as FileKind, Relocated, Right, TRASH, Who,
+    is_in_trash,
 };
 use binc_view::changes::format_time;
 use binc_view::moving;
@@ -27,7 +28,78 @@ fn destination(from: &DocumentUrl, to: &str) -> Result<DocumentUrl> {
     moving::destination(from, to).map_err(|e| Failure::usage(e).at(to))
 }
 
+/// Somebody in the rights of a folder, as they are typed and printed
+fn who(text: &str) -> Who {
+    match text.split_once(':') {
+        Some(("person", name)) => Who::Person(name.trim().to_string()),
+        Some(("group", name)) => Who::Group(name.trim().to_string()),
+        _ if text == "everybody" => Who::Everybody,
+        _ => Who::Person(text.to_string()),
+    }
+}
+
+/// Such as `Ann Berg=write`. `None` takes the right away.
+fn parse_right(text: &str) -> Result<(Who, Option<Right>)> {
+    let invalid = || {
+        let text =
+            "write who may do what, such as \"Ann Berg=read\". There is read, write and manage";
+        Failure::usage(text)
+    };
+    let (name, right) = text.rsplit_once('=').ok_or_else(invalid)?;
+    let (name, right) = (name.trim(), right.trim());
+    let right = match right {
+        "" => None,
+        right => Some(Right::from_name(right).ok_or_else(|| invalid().at(text))?),
+    };
+    match who(name) {
+        Who::Person(name) | Who::Group(name) if name.is_empty() => Err(invalid().at(text)),
+        who => Ok((who, right)),
+    }
+}
+
 impl Context {
+    pub fn rights(&self, folder: &str, changes: &[String]) -> Result<()> {
+        let url = parse(folder, "the permissions of your computer")?;
+        let changes = changes.iter().map(|text| parse_right(text));
+        let changes = changes.collect::<Result<Vec<_>>>()?;
+        let address = url.to_string();
+        let failed = |e: Error| Failure::from(e).at(&url);
+        let mut rights = self.repo.rights(&address).map_err(failed)?;
+        if !changes.is_empty() {
+            let mut new = rights.unwrap_or_default();
+            for (who, right) in changes {
+                new.0.retain(|(other, _)| *other != who);
+                new.0.extend(right.map(|right| (who, right)));
+            }
+            self.repo.set_rights(&address, &new).map_err(failed)?;
+            rights = Some(new);
+        }
+        if rights.is_none() {
+            self.out
+                .note("This folder has no rights of its own, so those of the folder above count");
+        }
+        for (who, right) in rights.unwrap_or_default().0 {
+            let (kind, name) = match &who {
+                Who::Person(name) => ("person", name.as_str()),
+                Who::Group(name) => ("group", name.as_str()),
+                Who::Everybody => ("everybody", ""),
+            };
+            if self.out.is_json {
+                let json = json!({"who": kind, "name": name, "may": right.name()});
+                self.out.json(json)?;
+                continue;
+            }
+            let text = match &who {
+                Who::Person(name) if self::who(name) == who => name.clone(),
+                Who::Everybody => kind.to_string(),
+                _ => format!("{kind}:{name}"),
+            };
+            self.out
+                .line(format!("{:8}{}", right.name(), safe(&text)))?;
+        }
+        Ok(())
+    }
+
     /// The id of a document. `None` if it has none, or is something else, or isn't there.
     fn look_up(&self, url: &DocumentUrl) -> Result<Option<Uuid>> {
         let (folder, name) = url.path.rsplit_once('/').unwrap_or(("", &url.path));

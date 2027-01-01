@@ -208,6 +208,19 @@ enum Commands {
         server: String,
     },
 
+    /// Show who may do what in a folder on a server, or change it
+    ///
+    /// Without any changes, this prints the rights of the folder. If it has none of its own, those of the folder above count. A
+    /// folder that isn't there is made, so nobody else can look into it before.
+    Rights {
+        #[arg(add = ArgValueCompleter::new(completion::places))]
+        folder: String,
+        /// Such as "Ann Berg=write", "group:family=read" or everybody=read. The rights are read, write and manage, and nothing after
+        /// the = takes the right away.
+        #[arg(value_name = "WHO=RIGHT")]
+        changes: Vec<String>,
+    },
+
     /// Add a node in this one, and print its id
     Add {
         #[arg(value_name = "DOCUMENT[#PARENT]", add = ArgValueCompleter::new(completion::nodes))]
@@ -562,6 +575,7 @@ fn run(context: &Context, command: Commands) -> Result<()> {
         Commands::Delete { addresses, yes } => context.delete(&addresses, yes),
         Commands::Restore { address, to } => context.restore(&address, to.as_deref()),
         Commands::Trash { server } => context.trash(&server),
+        Commands::Rights { folder, changes } => context.rights(&folder, &changes),
         Commands::Add {
             parent,
             fields,

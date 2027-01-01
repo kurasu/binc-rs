@@ -64,12 +64,18 @@ pub fn names_in<'a>(
                 .strip_prefix(directory)
                 .and_then(|rest| rest.strip_prefix('/')),
         };
-        let Some(rest) = rest.filter(|rest| !rest.split('/').any(|name| name.starts_with('.')))
-        else {
+        let Some(rest) = rest else {
             continue;
         };
+        // A directory is also there if everything in it is hidden
+        let hidden = match rest.starts_with('.') {
+            true => Some(0),
+            false => rest.find("/.").map(|slash| slash + 1),
+        };
         let directories = rest.match_indices('/').map(|(end, _)| (&rest[..end], true));
-        let all = directories.chain([(rest, false)]);
+        let directories = directories.take_while(|(d, _)| hidden.is_none_or(|h| d.len() < h));
+        let file = hidden.is_none().then_some((rest, false));
+        let all = directories.chain(file);
         let all = all.filter(|(name, _)| below || !name.contains('/'));
         names.extend(all.map(|(name, is_directory)| (name.to_string(), is_directory)));
     }

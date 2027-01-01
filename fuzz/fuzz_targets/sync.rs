@@ -8,6 +8,7 @@ use binc_protocol::directory::names_in;
 use binc_protocol::message::{ClientMessage, Details, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
 use binc_protocol::people::People;
 use binc_protocol::moves::{Moves, after_move, is_below};
+use binc_protocol::rights::{RIGHTS, Right, Rights, Who};
 use binc_protocol::server::{ListRequest, Server, Storage};
 use libfuzzer_sys::fuzz_target;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ struct Files {
     files: BTreeMap<String, Vec<u8>>,
     moves: Moves,
     people: People,
+    had_rights: bool,
 }
 
 impl Files {
@@ -109,6 +111,17 @@ impl Storage for Files {
         let names: BTreeSet<_> = names.map(str::to_string).collect();
         Ok(names.into_iter().collect())
     }
+    fn rights(&mut self) -> Vec<String> {
+        let is_rights = |path: &&String| path.ends_with(RIGHTS);
+        self.files.keys().filter(is_rights).cloned().collect()
+    }
+    fn had_rights(&self) -> bool {
+        self.had_rights
+    }
+    fn note_rights(&mut self) -> io::Result<()> {
+        self.had_rights = true;
+        Ok(())
+    }
 }
 
 /// Moves and deletes that work, which would rarely be found
@@ -163,6 +176,23 @@ fuzz_target!(|data: &[u8]| {
     let create = ClientMessage::Create { path, operations };
     for message in [connect, create, open] {
         server.receive(connection, &message.encode(1));
+    }
+    // Half of them have a folder with rights, and a channel for those
+    if let Some(byte) = data.first() && byte & 1 == 1 {
+        let all = [Right::None, Right::Read, Right::Write, Right::Manage];
+        let right = all[usize::from(byte >> 1 & 3)];
+        let group = Who::Group("group".to_string());
+        let rights = Rights(vec![(group, Right::Manage), (Who::Everybody, right)]);
+        let rights = rights.to_document().unwrap();
+        let mut operations = vec![];
+        let range = 0..rights.num_operations();
+        rights.journal.write_operations(range, &mut operations).unwrap();
+        let path = format!("b/{RIGHTS}");
+        let create = ClientMessage::Create { path: path.clone(), operations };
+        let open = ClientMessage::Open { path, id: None, revision: 0, hash: None };
+        for message in [create, open] {
+            server.receive(connection, &message.encode(1));
+        }
     }
     let mut client = Client::new("", "", session);
     client.connected();

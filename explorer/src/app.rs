@@ -10,7 +10,7 @@ use crate::inspector::Inspector;
 use crate::overlays::{Choice, Input, Overlays, Parts, Run};
 use crate::places::Place;
 use crate::services::Services;
-use crate::store::{Store, StoreEvent};
+use crate::store::{ONLY_FOR_READING, Store, StoreEvent};
 use crate::table;
 use crate::theme::Theme;
 use crate::tree::{self, Tree};
@@ -946,6 +946,9 @@ impl Explorer {
         let is_in_trash = store.is_in_trash() && !is_gone;
         let is_unknown = store.doc().is_some() && !store.shown().can_edit();
         let status = store.status();
+        // Otherwise the status says more
+        let is_live = status.as_ref().is_some_and(|s| s.text.is_empty());
+        let is_only_for_reading = store.is_only_for_reading() && is_live;
         let login = store.login().map(|l| (l.server.clone(), l.page.clone()));
 
         for (i, message) in messages {
@@ -1061,6 +1064,8 @@ impl Explorer {
                 this.change(cx, Store::back_to_now);
             };
             result.push(line(text.into(), vec![button("Back to now", back, cx)], cx));
+        } else if is_only_for_reading {
+            result.push(line(ONLY_FOR_READING.into(), vec![], cx));
         } else if is_unknown {
             let text =
                 "This document has changes that this version doesn't know, so it can only be read.";

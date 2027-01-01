@@ -105,6 +105,7 @@ lists their ids.
 | `edit` | Read many edits from the input, as JSON, and make them one transaction | |
 | `comment` | Add, answer, resolve | |
 | `rename` (or `move`), `delete`, `restore`, `trash` | Documents and folders on a server ([SP18](spec-proposals/sp18-move-and-delete.md)). `mv` and `rm` are for nodes. | |
+| `rights` | Who may do what in a folder on a server ([SP27](spec-proposals/sp27-rights.md)) | |
 | `source` | List the other documents to which this one refers, or add one ([SP17](spec-proposals/sp17-references.md)) | |
 | `log`, `diff`, `snapshot` | Who changed what, between any two versions, and marking one | `history` |
 | `watch` | Print changes as they happen | |
@@ -292,6 +293,12 @@ binc restore binc://nas.local/team/plan.binc
 `rename` corrects the relative addresses of sources (SP17) in a document that gets into another folder. `delete` asks before something in the trash is removed for good, or needs `--yes`. `restore` takes the old address or the one in the trash,
 and also a new one.
 
+`rights` shows who may do what in a folder, or changes it. Somebody without a right after the `=` loses it. A folder that isn't there is made, so nobody can look into it before:
+
+```bash
+binc rights binc://nas.local/accounts "Ann Berg=manage" group:family=read
+```
+
 ### History and polish, as it is built
 
 Step 5 came before step 4. The recording is [binc.gif](binc.gif), of the real program with a real server that is killed in between.
@@ -349,6 +356,7 @@ Known limits:
 - Times ([SP16](spec-proposals/sp16-times.md)) are text, such as `{"type": "time", "value": "2027-03-20"}`. The type has to be there, as in `due:time=2027-03-20`, unless the attribute already is a time.
 - `rename` and `restore` print `{"address": …, "corrected_sources": 1}`, and `delete` `{"address": …, "forever": false}` for each address. `trash` prints one object for each thing in it: `address` in the trash, `old_address`,
   `deleted` in milliseconds since 1970 or null, `directory` and `type`.
+- `rights` prints `{"who": "person", "name": "Ann Berg", "may": "write"}` for each. `who` is `person`, `group` or `everybody`, and `may` is `read`, `write` or `manage`.
 - References ([SP17](spec-proposals/sp17-references.md)) are `{"type": "reference", "value": "People#2", "node": 2, "name": "Walter Sobchak", "source": {"id": 1, "document": …, "name": "People", "address": "people.binc"}}`,
   without `source` for a node of the same document. To write one, the `value` is enough, also with names, such as `/Soups/Leek`, or the `node` with the `source`.
 - Characters that could control a terminal are written as `\u001b`, so the meaning stays the same.

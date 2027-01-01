@@ -494,6 +494,35 @@ fn moving_and_deleting() {
 }
 
 #[test]
+fn rights() {
+    let s = Script::new("rights");
+    let (_server, url) = s.server();
+    let url = url.replace("/recipes.binc", "");
+    let folder = format!("{url}/team");
+    let ran = s.run(&["rights", &folder]);
+    assert!(ran.error.contains("no rights of its own"), "{}", ran.error);
+    assert!(ran.output.is_empty());
+    // Nobody could change them any more
+    assert_eq!(s.run(&["rights", &folder, "everybody=read"]).failed().0, 6);
+    assert_eq!(s.run(&["rights", &folder, "everybody"]).failed().0, 2);
+    assert_eq!(s.run(&["rights", &folder, "everybody=all"]).failed().0, 2);
+    assert_eq!(s.run(&["rights", "team"]).failed().0, 2);
+    let set = ["rights", &folder, "everybody=manage", "group:family=read"];
+    let text = "manage  everybody\nread    group:family\n";
+    assert_eq!(s.run(&set).text(), text);
+    assert_eq!(s.run(&["rights", &folder]).text(), text);
+    s.run(&["rights", &folder, "group:family="]).text();
+    let rights = s.run(&["rights", &folder, "--json"]).json();
+    assert_eq!(rights.len(), 1);
+    assert_eq!(rights[0]["who"], "everybody");
+    assert_eq!(rights[0]["may"], "manage");
+    // A name that nobody has
+    let ran = s.run(&["rights", &folder, "Ann=read"]);
+    assert!(ran.error.contains("Ann"), "{}", ran.error);
+    assert_eq!(s.run(&["ls", &url]).text(), "team/\n");
+}
+
+#[test]
 fn watching() {
     let s = Script::new("watch");
     let (_server, url) = s.server();

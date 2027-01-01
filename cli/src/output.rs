@@ -168,7 +168,7 @@ impl From<binc_repo::Error> for Failure {
                 let text = format!("{e}. Use this command first: binc login <address>");
                 return Failure::new(Kind::LoginNeeded, text);
             }
-            Error::Server(_) | Error::OnlyServer => Kind::Refused,
+            Error::Server(_) | Error::NoRight(_) | Error::OnlyServer => Kind::Refused,
             Error::InUse | Error::ChangedOnDisk => Kind::InUse,
             Error::Unclear => Kind::Unclear,
             Error::NeedsPath => Kind::Failed,

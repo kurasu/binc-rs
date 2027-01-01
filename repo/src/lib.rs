@@ -29,6 +29,8 @@ mod handle;
 mod lists;
 pub mod prelude;
 mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod rights;
 mod sources;
 #[cfg(target_arch = "wasm32")]
 mod time;
@@ -40,6 +42,7 @@ mod view;
 
 pub use binc_protocol::message::{Details, Entry, FileInfo, Kind, LoginInfo, Presence};
 pub use binc_protocol::moves::{Deleted, TRASH, is_in_trash};
+pub use binc_protocol::rights::{RIGHTS, RIGHTS_TYPE, Right, Rights, Who};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
 pub use folder::{Entries, FollowedFolder};
@@ -72,7 +75,9 @@ pub enum Error {
     Address(String),
     /// The server refused something, for this reason
     Server(String),
-    /// There is no such document or directory on the server. This is what it said.
+    /// This person may read it, but not do that with it. See `DocHandle::right`.
+    NoRight(String),
+    /// There is no such document or directory on the server, or this person may not read it. This is what it said.
     NotFound(String),
     /// It is at this address on the server now, because somebody has moved or deleted it
     Moved(String),
@@ -112,6 +117,7 @@ impl Display for Error {
             ),
             Error::Address(text)
             | Error::Server(text)
+            | Error::NoRight(text)
             | Error::NotFound(text)
             | Error::NoConnection(text) => write!(f, "{text}"),
             Error::Moved(url) => write!(f, "somebody has moved it, and it is {url} now"),

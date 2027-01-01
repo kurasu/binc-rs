@@ -392,7 +392,7 @@ else sees it until you publish it. It has:
 
 - An archive for each system, with `binc`, `binc-server` and the license: macOS (Apple silicon and Intel), Linux (x86-64 and ARM, with glibc 2.35 or newer, such as
   Ubuntu 22.04 and Debian 12) and Windows (x86-64). Those for macOS and Linux also have completions for bash, fish and zsh.
-- `SHA256SUMS`, and the `Cargo.lock` with which all of them were built.
+- `SHA256SUMS`. All of them are built with the versions of dependencies in `Cargo.lock`.
 - `binc.rb`, the Homebrew formula with the right checksums, made from [`packaging/binc.rb`](../packaging/binc.rb).
 
 **Not `cargo-dist`,** as this plan said at first. It is maintained (0.34.0 is from November 2026), but it makes the workflow itself, and regards every change to that as an error. So it has to be
@@ -434,9 +434,7 @@ Ours has about 100 lines and two short scripts, and uses only actions by GitHub.
 
 #### To decide
 
-- **`Cargo.lock`.** It is not committed, so a release has the newest dependencies of that day, which no test has seen, and building the same tag again gives something else. **Suggested:** take it out of `.gitignore` and commit it, and
-  also `explorer/Cargo.lock`. Cargo suggests that for programs. The workflow uses it as soon as it is there. To hear of new versions that break something, CI can run
-  `cargo update` once a week.
+- **`Cargo.lock`.** Decided 2027-01-01: it is committed, and so is `explorer/Cargo.lock`. So a release has the dependencies that were tested. They only get newer with `cargo update`, also when there is a fix for a security problem.
 - **Signatures.** The programs aren't signed by Apple or Microsoft. With Homebrew or `curl` that doesn't matter, but macOS refuses programs that were downloaded with a browser until somebody allows them in the settings, and Windows warns. Signing needs
   paid accounts.
 - **crates.io.** The crates have a license, a description and the repository, but they depend on each other only by path. To publish them there, those need versions too.

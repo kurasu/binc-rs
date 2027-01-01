@@ -30,15 +30,6 @@ jobs:
             exit 1
           fi
         done
-    # All programs of a release have the same dependencies, and the release says which
-    - name: Decide the versions of dependencies, unless there is a Cargo.lock
-      run: |
-        rustup update stable
-        test -f Cargo.lock || cargo generate-lockfile
-    - uses: actions/upload-artifact@v7
-      with:
-        name: lock
-        path: Cargo.lock
 
   build:
     needs: prepare
@@ -61,9 +52,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
-    - uses: actions/download-artifact@v8
-      with:
-        name: lock
     - name: Build
       run: |
         rustup update stable
@@ -92,7 +80,7 @@ jobs:
         merge-multiple: true
     - name: Checksums and the Homebrew formula
       run: |
-        (cd target/dist && sha256sum -- *.tar.gz *.zip Cargo.lock | tee SHA256SUMS)
+        (cd target/dist && sha256sum -- *.tar.gz *.zip | tee SHA256SUMS)
         packaging/formula.sh "$GITHUB_REF_NAME" target/dist/SHA256SUMS > target/dist/binc.rb
     - name: Make a draft
       run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "binc $GITHUB_REF_NAME" --generate-notes target/dist/*

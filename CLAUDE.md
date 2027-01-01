@@ -319,8 +319,8 @@ ship with it, go through the spec owner: implement them only as proposals on exp
 - A `MoveNode` index is the final position: remove the node, then insert it. Drop positions in the explorer are
   gaps between the current children; `drop_position` in `explorer/src/editing.rs` converts them.
 - Development happens on `next`; `main` is the PR target.
-- `Cargo.lock` is not committed (`.gitignore` lists it), so CI resolves the newest compatible
-  dependencies on every run.
+- `Cargo.lock` and `explorer/Cargo.lock` are committed. After a change to dependencies, commit them as well, or a release can't be built.
+  Newer versions only come with `cargo update`.
 - Tags are a set.
 - Comments change no node, so older programs skip their operations. The server sets the author of new ones for people who have logged in.
 - Because a single edit can replace the previous one, the journal can be shorter than the number of edits.

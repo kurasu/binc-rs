@@ -669,6 +669,10 @@ impl<'a> Transaction<'a> {
         self.apply(Operation::SetType { node, type_id })
     }
 
+    /// Set the value of an attribute as it is stored. If it has a unit, that stays.
+    ///
+    /// **An integer doesn't get the digits behind the point that the attribute has:** if there are two, 20 is 0.20. Use
+    /// [`set_decimal`](Self::set_decimal) for attributes with exact numbers (SP24).
     pub fn set_attribute(
         &mut self,
         node: NodeId,

@@ -123,6 +123,7 @@ The first draft had `Set Decimal`, a new type of value with its digits.
 - **The digits are only written if there are any.** So `Set Unit` without them has the same bytes as before.
 - **Typing a type with digits:** `price:decimal=12.50` in the command line stores an `int 64` with as many digits as were typed. The explorer has the type "decimal" as well, which starts with two.
 - **The same attribute of another node** gets the same number of digits when somebody types a number, as it gets the same type. It doesn't get the unit, because it can be other money.
+- **When a program sets a whole number** and the attribute has two digits, 20 is stored as 2000 in Python, Java, C++ and Swift, as if it had been typed. A float has a point of its own, so the digits are 0 then. Every library also has a way to set what is stored. In Rust, `set_attribute` is that one, and `set_decimal` is for exact numbers.
 - **In JSON,** the number is text, with its digits next to it: `{"type": "i64", "value": "19.99", "unit": "EUR", "digits": 2}`.
 
 ## Changes

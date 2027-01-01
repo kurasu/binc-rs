@@ -1,6 +1,6 @@
 # SP2: Operations that can be reversed
 
-Status: **accepted** 2026-12-22, not yet in the specification. Format change: new operations. `Remove Attribute` and
+Status: **accepted** 2026-12-22, part of the [draft of v1.1](binc-v1.1.md). Format change: new operations. `Remove Attribute` and
 tags as a set are in binc-rs. Comments with ids are in [SP14](sp14-comments.md), which replaces the outline below.
 
 ## Problem

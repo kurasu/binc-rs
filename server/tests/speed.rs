@@ -147,3 +147,79 @@ fn throughput() {
     drop(server);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// How much it costs that many follow the same folder (SP26). It needs many open files: `ulimit -n 20000`.
+#[test]
+#[ignore = "only prints measurements"]
+fn followers() {
+    const LIMIT: Duration = Duration::from_secs(60);
+    const DOCUMENTS: usize = 10_000;
+    const FOLLOWERS: usize = 1000;
+    let folder = std::env::temp_dir().join(format!("binc-followers-{}", std::process::id()));
+    let new = Repo::new().create();
+    new.transact(|tx| tx.set_name(NodeId::ROOT_NODE, "new"))
+        .unwrap();
+    for i in 0..DOCUMENTS {
+        let folder = folder.join(format!("{}", i % 100));
+        std::fs::create_dir_all(&folder).unwrap();
+        new.save_as(&folder.join(format!("{i}.binc"))).unwrap();
+    }
+    let mut config = binc_server::Config::new(&folder, ([127, 0, 0, 1], 0).into());
+    config.max_connections = 2 * FOLLOWERS;
+    let server = binc_server::start(config).unwrap();
+    let url = |i: usize| format!("binc://{}/{}/{i}.binc", server.address, i % 100);
+
+    let repo = Repo::new();
+    let documents: Vec<DocHandle> = (0..50).map(|i| repo.open(url(i)).unwrap()).collect();
+    documents.iter().for_each(|d| d.wait(LIMIT).unwrap());
+    let edit = |doc: &DocHandle, i: usize| {
+        let start = Instant::now();
+        doc.transact(|tx| tx.set_name(NodeId::ROOT_NODE, &i.to_string()))
+            .unwrap();
+        doc.wait(LIMIT).unwrap();
+        start.elapsed()
+    };
+    let edits = |what: &str| {
+        let mut times = vec![];
+        for i in 0..1000 {
+            times.push(edit(&documents[i % documents.len()], i));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        times.sort();
+        println!(
+            "{what}, until a change is stored: median {:?}, 99 %: {:?}, longest {:?}",
+            times[500], times[990], times[999]
+        );
+    };
+    edits("without followers");
+
+    let start = Instant::now();
+    let top = format!("binc://{}", server.address);
+    let follow = |_| repo.follow(&top, true, binc_repo::Details::LAST_CHANGE);
+    let followers: Vec<_> = (0..FOLLOWERS).map(|i| follow(i).unwrap()).collect();
+    let wait_for = |is_done: &(dyn Fn(&binc_repo::Entries) -> bool + Sync)| {
+        for follower in &followers {
+            while !follower.entries().is_some_and(|e| is_done(&e)) {
+                assert!(start.elapsed() < 2 * LIMIT, "{:?}", follower.status());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    wait_for(&|entries| entries.len() == DOCUMENTS + 100);
+    println!("{FOLLOWERS} first lists: {:?}", start.elapsed());
+
+    let revision = |entries: &binc_repo::Entries| {
+        let change = entries["0/0.binc"].last_change.as_ref();
+        change.map_or(0, |c| c.revision)
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    let before = revision(&followers[0].entries().unwrap());
+    let changed = Instant::now();
+    edit(&documents[0], 1_000_000);
+    println!("one change is stored after {:?}", changed.elapsed());
+    wait_for(&|entries| revision(entries) != before);
+    println!("everybody has heard of it after {:?}", changed.elapsed());
+    edits("with followers");
+    drop((documents, followers, server));
+    std::fs::remove_dir_all(&folder).unwrap();
+}

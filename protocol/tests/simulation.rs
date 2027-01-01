@@ -17,12 +17,14 @@ use binc::node_store::{FIRST_ALIAS, Node, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::replica::Replica;
 use binc::source::Reference;
+use binc::summary::{LastChange, Summary};
 use binc::text::{Field, Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
-use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
+use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, FolderId, Status};
+use binc_protocol::directory::names_in;
 use binc_protocol::message::{
-    ClientMessage, Entry, ErrorCode, Kind, LoginInfo, PROTOCOL_VERSION, Presence, RemoteError,
-    ServerMessage,
+    ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
+    Presence, RemoteError, ServerMessage,
 };
 use binc_protocol::moves::{Moves, after_move, is_below, is_in_trash};
 use binc_protocol::people::People;
@@ -183,17 +185,71 @@ impl Disk {
         let paths = self.files.keys().filter(|p| is_below(p, path));
         paths.cloned().collect()
     }
+
+    /// Nothing can be where something else is, nor below a file
+    fn check_free(&self, path: &str) -> io::Result<()> {
+        let mut above = path.match_indices('/').map(|(end, _)| &path[..end]);
+        if above.any(|directory| self.files.contains_key(directory)) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        match self.below(path).is_empty() {
+            true => Ok(()),
+            false => Err(io::ErrorKind::AlreadyExists.into()),
+        }
+    }
+
+    /// Without the name
+    fn entry(&self, path: &str, details: Details) -> Entry {
+        let has = |detail| details.contains(detail);
+        let Some(file) = self.files.get(path) else {
+            return Entry {
+                is_directory: true,
+                file: has(Details::FILE).then(FileInfo::default),
+                kind: has(Details::KIND).then_some(Kind::Unknown),
+                last_change: has(Details::LAST_CHANGE).then(LastChange::default),
+                ..Entry::default()
+            };
+        };
+        let size = file.data.len() as u64;
+        let summary = (has(Details::KIND) || has(Details::LAST_CHANGE))
+            .then(|| Summary::read(io::Cursor::new(&file.data)).unwrap().unwrap());
+        Entry {
+            file: has(Details::FILE).then_some(FileInfo { size, time: 7 }),
+            kind: summary
+                .as_ref()
+                .filter(|_| has(Details::KIND))
+                .map(|s| Kind::Document {
+                    id: s.id,
+                    document_type: s.document_type.clone(),
+                }),
+            last_change: summary
+                .filter(|_| has(Details::LAST_CHANGE))
+                .map(|s| s.last_change),
+            ..Entry::default()
+        }
+    }
+
+    fn entries(&self, path: &str, below: bool, details: Details) -> Vec<Entry> {
+        let names = names_in(self.files.keys().map(String::as_str), path, below);
+        let full = |name: &str| match path {
+            "" => name.to_string(),
+            path => format!("{path}/{name}"),
+        };
+        let entry = |(name, _): (String, bool)| Entry {
+            name: name.clone(),
+            ..self.entry(&full(&name), details)
+        };
+        names.into_iter().map(entry).collect()
+    }
 }
 
 impl Storage for Disk {
-    fn list(&mut self, _: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        Some(Ok(vec![]))
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        Some(Ok(self.entries(&list.path, list.below, list.details)))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        if self.files.contains_key(path) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
+        self.check_free(path)?;
         let file = StoredFile {
             data: data.to_vec(),
             synced: data.len(),
@@ -258,21 +314,14 @@ impl Storage for Disk {
         Ok(())
     }
 
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
-        if let Some(file) = self.files.get(path) {
-            let id = Some(file.id());
-            let document_type = None;
-            return Ok(Some(Kind::Document { id, document_type }));
-        }
-        let is_directory = !self.below(path).is_empty();
-        Ok(is_directory.then_some(Kind::Unknown))
+    fn find(&mut self, path: &str, details: Details) -> io::Result<Option<Entry>> {
+        let is_there = !self.below(path).is_empty();
+        Ok(is_there.then(|| self.entry(path, details)))
     }
 
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
         self.fails()?;
-        if !self.below(new).is_empty() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
+        self.check_free(new)?;
         for old in self.below(path) {
             let new = after_move(&old, path, new).unwrap();
             let file = self.files.remove(&old).unwrap();
@@ -341,6 +390,8 @@ enum What {
     Move(usize),
     /// The server stores what it has received until then, and answers
     Sync,
+    /// There may be something to tell those who follow folders
+    Tell,
 }
 
 /// A connection. Messages in one direction stay in order.
@@ -362,6 +413,9 @@ struct Link {
 
 struct Peer {
     client: Client,
+    /// The folder that it follows, and how
+    folder: FolderId,
+    follow: (&'static str, bool, Details),
     documents: Vec<DocumentId>,
     link: Option<usize>,
     latency: u64,
@@ -413,6 +467,8 @@ struct Simulation {
     failure: Rc<Cell<Option<usize>>>,
     /// What the server wants to do after the next `Sync`, if there is one
     held: Option<Vec<Action>>,
+    /// When to look for what those who follow folders have to be told
+    alarm: Option<u64>,
     /// The longest time until then
     sync_delay: u64,
     max_size: usize,
@@ -1197,7 +1253,14 @@ impl Simulation {
             };
             let mut client = Client::new(&i.to_string(), &token, random.uuid());
             let documents: Vec<_> = paths.iter().map(|p| client.open(p)).collect();
+            let path = random.pick(&["", "", "folder", "other", "folder2/folder", ".trash"]);
+            let details = [Details::FILE, Details::KIND, Details::LAST_CHANGE]
+                .map(|d| if random.chance(70) { d } else { Details::NONE });
+            let details = details.into_iter().fold(Details::NONE, Details::or);
+            let follow = (path, random.chance(70), details);
             Peer {
+                folder: client.follow(follow.0, follow.1, follow.2),
+                follow,
                 client,
                 made: vec![vec![]; documents.len()],
                 selected: vec![None; documents.len()],
@@ -1225,6 +1288,7 @@ impl Simulation {
             server,
             failure,
             held: None,
+            alarm: None,
             sync_delay,
             max_size,
             has_login,
@@ -1448,10 +1512,16 @@ impl Simulation {
             }
             What::Sync => {
                 // There may have been a crash since
-                if let Some(actions) = self.held.take() {
+                if let Some(mut actions) = self.held.take() {
+                    actions.extend(self.server.tell());
+                    self.set_alarm();
                     let actions = self.server.sync(actions);
                     self.perform(actions);
                 }
+            }
+            What::Tell => {
+                self.alarm = None;
+                self.hold(vec![]);
             }
             What::DiskFailure => {
                 if self.now < END {
@@ -1473,6 +1543,17 @@ impl Simulation {
                     }
                 }
             }
+        }
+    }
+
+    /// There is an answer later, when nothing else happens
+    fn set_alarm(&mut self) {
+        if let Some(time) = self.server.next_time()
+            && self.alarm.is_none()
+        {
+            let time = (time - START).max(self.now);
+            self.alarm = Some(time);
+            self.after(time - self.now, What::Tell);
         }
     }
 
@@ -1537,6 +1618,8 @@ impl Simulation {
             self.close_client(link);
         }
         let peer = &mut self.peers[i];
+        let (path, below, details) = peer.follow;
+        peer.folder = client.follow(path, below, details);
         peer.client = client;
         peer.forgotten = forgotten;
         peer.documents = documents;
@@ -2038,8 +2121,29 @@ impl Simulation {
         }
     }
 
+    /// In the end, everyone knows what is in the folder that they follow
+    fn check_folders(&self) {
+        let disk = self.server.storage();
+        for (i, peer) in self.peers.iter().enumerate() {
+            let (path, below, details) = peer.follow;
+            let known = peer.client.folder(peer.folder).unwrap();
+            let expected = disk.entries(path, below, details);
+            let names: BTreeSet<_> = expected.iter().map(|e| &e.name).collect();
+            for entry in &expected {
+                let context = format!("client {i} has something else in {path:?}");
+                assert_eq!(known.get(&entry.name), Some(entry), "{context}");
+            }
+            // This disk has no empty folders, and doesn't tell when they have gone
+            let others = known.values().filter(|e| !names.contains(&e.name));
+            for entry in others {
+                assert!(entry.is_directory, "client {i} still has {}", entry.name);
+            }
+        }
+    }
+
     fn check(mut self) -> Statistics {
         self.check_people();
+        self.check_folders();
         let mut statistics = Statistics {
             connections: self.links.len() as u64,
             ..self.statistics

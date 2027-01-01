@@ -3,7 +3,7 @@
 use crate::Input;
 use binc::summary::Summaries;
 use binc_protocol::directory;
-use binc_protocol::message::{Details, Entry, Kind};
+use binc_protocol::message::{Details, Entry};
 use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
 use binc_protocol::people::People;
 use binc_protocol::server::{ListRequest, Storage};
@@ -89,7 +89,10 @@ impl Lists {
             path => existing(&self.root, path)?,
         };
         // Links can't be opened either
-        directory::list(&path, list.details, false, &self.known)
+        match list.below {
+            true => directory::list_below(&path, list.details, &self.known),
+            false => directory::list(&path, list.details, false, &self.known),
+        }
     }
 }
 
@@ -508,7 +511,7 @@ impl Storage for FileStorage {
         Ok(())
     }
 
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, path: &str, details: Details) -> io::Result<Option<Entry>> {
         let full = match self.existing(path) {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 return Ok(None);
@@ -516,19 +519,12 @@ impl Storage for FileStorage {
             result => result?,
         };
         let metadata = fs::metadata(&full)?;
-        if metadata.is_dir() {
-            return Ok(Some(Kind::Unknown));
-        }
-        let summary = self.lists.known.get(&[(full, metadata)]).pop();
-        Ok(Some(match summary {
-            Some(Ok(Some(summary))) => Kind::Document {
-                id: summary.id,
-                document_type: summary.document_type,
-            },
-            Some(Ok(None)) => Kind::Other,
-            // It is there, but nobody can tell what it is
-            _ => Kind::Unknown,
-        }))
+        Ok(Some(directory::describe(
+            full,
+            metadata,
+            details,
+            &self.lists.known,
+        )))
     }
 
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
@@ -816,12 +812,12 @@ mod tests {
                 .any(|e| e.name == TRASH)
         );
         assert_eq!(list(&mut storage, ".trash/1").unwrap()[0].name, "Other");
-        assert!(matches!(storage.find(".trash/1"), Ok(Some(Kind::Unknown))));
+        assert!(matches!(storage.find(".trash/1", Details::KIND), Ok(Some(e)) if e.is_directory));
         assert!(matches!(
-            storage.find(".trash/1/Other"),
-            Ok(Some(Kind::Other))
+            storage.find(".trash/1/Other", Details::KIND),
+            Ok(Some(e)) if e.kind == Some(binc_protocol::message::Kind::Other)
         ));
-        assert!(matches!(storage.find("Other/x"), Ok(None)));
+        assert!(matches!(storage.find("Other/x", Details::KIND), Ok(None)));
 
         // They are still known after the server was stopped, also while it wrote another one
         let file = folder.0.join(MOVES_FILE);

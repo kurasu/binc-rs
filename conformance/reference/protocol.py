@@ -48,10 +48,28 @@ def optional(size):
 def entries(r):
     """Whether each is a directory, its name, and its details (SP15): (size, time) and (kind, id, type)"""
     names = [(boolean(r), r.string()) for _ in range(r.varint())]
+    return with_details(r, names)
+
+
+def with_details(r, names):
+    """Also (revision, author, time) of the last change (SP26)"""
     details = later(number)(r) or 0
     files = [(r.varint(), r.varint()) if details & 1 else None for _ in names]
     kinds = [kind(r) if details & 2 else None for _ in names]
-    return [(*name, file, k) for name, file, k in zip(names, files, kinds)]
+    last = [change(r) if details & 4 else None for _ in names]
+    return [(*name, *more) for name, *more in zip(names, files, kinds, last)]
+
+
+def change(r):
+    revision = r.varint()
+    return (revision, r.string(), r.varint()) if revision else (0,)
+
+
+def changes(r):
+    """What is gone, and what is there, as in a list"""
+    names = [(boolean(r), boolean(r), r.string()) for _ in range(r.varint())]
+    gone = [path for is_gone, _, path in names if is_gone]
+    return gone, with_details(r, [name for is_gone, *name in names if not is_gone])
 
 
 def kind(r):
@@ -70,6 +88,8 @@ CLIENT = {
     7: ("Present", number, string, varints),
     8: ("Move", string, uuid, string),
     9: ("Delete", string, uuid),
+    10: ("Follow", string, boolean, number),
+    11: ("Unfollow", number),
 }
 SERVER = {
     65: ("Connected", number, string, number, varints, later(strings)),
@@ -81,6 +101,7 @@ SERVER = {
     71: ("Error", number, string, later(lambda r: r.bytes(len(r.data) - r.position))),
     72: ("Person", number, number, boolean, string, varints),
     73: ("Moved", number, string),
+    74: ("Changed", number, changes),
 }
 CLOSING = {1, 2, 3, 4}
 
@@ -146,10 +167,24 @@ def move(files, old, new):
             files[new + file[len(old) :]] = content
 
 
+def check_folder(folder, asked, *stored):
+    """Whether somebody who follows a folder knows the same files as everybody else"""
+    path, below, _ = asked
+    prefix = path + "/" if path else ""
+    files = {name: content for files in stored for name, content in files.items() if content is not None}
+    expected = {name[len(prefix) :]: files[name] for name in files if name.startswith(prefix)}
+    expected = {name: c for name, c in expected.items() if not name.startswith(".") and (below or "/" not in name)}
+    assert {p for p, e in folder.items() if not e[0]} == set(expected), "a folder has other files"
+    for name, content in expected.items():
+        _, _, size, _, last = folder[name]
+        assert size is None or size[0] == len(content), "another size"
+        assert last is None or last[0] == len(list(split(content[8:]))), "another revision"
+
+
 def check(path):
     before, after, copies, requests, last, documents = {}, {}, {}, {}, {}, {}
     submitted, appended, ended = {}, {}, set()
-    present, people = {}, {}
+    present, people, folders = {}, {}, {}
     for line in open(path, encoding="utf-8"):
         words = line.split("#")[0].split()
         if not words:
@@ -215,9 +250,21 @@ def check(path):
                     move(documents, copy.file, new)
                 copy.file = new
             elif name == "Listing":
-                assert asked[0] == "List"
+                assert asked[0] in ("List", "Follow")
+                if asked[0] == "Follow":
+                    folders[first, request] = {entry[1]: entry for entry in fields[0]}
+            elif name == "Changed":
+                follow, (gone, there) = fields
+                folder = folders[first, follow]
+                for path in gone:
+                    for other in [p for p in folder if not path or p == path or p.startswith(path + "/")]:
+                        del folder[other]
+                folder.update({entry[1]: entry for entry in there})
+                check_folder(folder, requests[first, follow][1], before, documents)
             elif name == "Done":
-                assert asked[0] in ("Create", "Close", "Present", "Move", "Delete")
+                assert asked[0] in ("Create", "Close", "Present", "Move", "Delete", "Unfollow")
+                if asked[0] == "Unfollow":
+                    del folders[first, asked[1][0]]
                 if asked[0] == "Move":
                     # If nobody has the file open
                     move(before, asked[1][0], asked[1][2])

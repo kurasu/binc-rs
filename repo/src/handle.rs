@@ -4,6 +4,7 @@ use crate::events::{Event, Subscribers};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file::ReadFile;
 use crate::file::{OpenFile, canonical, read};
+use crate::folder::{self, FollowedFolder};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::lists::Lists;
 use crate::remote::{self, Remote, ServerStatus};
@@ -23,9 +24,7 @@ use binc::text::Selection;
 use binc::transaction::Transaction;
 #[cfg(not(target_arch = "wasm32"))]
 use binc_protocol::directory;
-#[cfg(not(target_arch = "wasm32"))]
-use binc_protocol::message::Details;
-use binc_protocol::message::{Entry, Presence};
+use binc_protocol::message::{Details, Entry, Presence};
 use binc_protocol::moves::is_in_trash;
 use binc_protocol::url::DocumentUrl;
 use std::collections::HashMap;
@@ -49,6 +48,7 @@ pub(crate) struct Shared {
     /// The documents in files that are open now, by canonical path
     files: HashMap<PathBuf, Weak<Mutex<State>>>,
     remotes: Vec<Weak<Remote>>,
+    folders: Vec<Weak<folder::Shared>>,
     permissions: Permissions,
     permissions_folder: Option<PathBuf>,
     /// Files that are only read, because they are sources (SP17)
@@ -218,6 +218,11 @@ impl Repo {
                 remote.tokens_changed();
             }
         }
+        for folder in shared.folders.iter().filter_map(Weak::upgrade) {
+            if folder.server.as_ref() == Some(&server) {
+                folder.tokens_changed(&shared.access.fixed);
+            }
+        }
         Ok(())
     }
 
@@ -358,6 +363,55 @@ impl Repo {
         };
         let url = parse_url(url)?;
         self.lists(&url)?.get(&url.path, details)
+    }
+
+    /// Hear about everything that changes in a directory (SP26), or also in those below it, on this computer or on a server.
+    /// The paths of the entries begin after that of the directory, which doesn't have to exist yet. Doesn't wait:
+    /// `FollowedFolder::entries` has what is there as soon as it is known.
+    ///
+    /// The connection to the server is open until the result is dropped, so follow a directory and everything below it rather
+    /// than many of them. With `Details::LAST_CHANGE`, an application sees which documents somebody has changed, and who.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow(
+        &self,
+        path: impl AsRef<Path>,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        let path = path.as_ref();
+        if let Some(url) = path.to_str().filter(|p| p.contains("://")) {
+            return self.follow_on_server(url, below, details);
+        }
+        let known = lock(&self.shared).summaries.clone();
+        FollowedFolder::on_this_computer(path.to_path_buf(), move |path| match below {
+            true => directory::list_below(path, details, &known),
+            false => directory::list(path, details, true, &known),
+        })
+    }
+
+    /// Hear about everything that changes in a directory of a server (SP26), or also in those below it.
+    /// `FollowedFolder::entries` has what is there as soon as it is known.
+    #[cfg(target_arch = "wasm32")]
+    pub fn follow(
+        &self,
+        url: &str,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        self.follow_on_server(url, below, details)
+    }
+
+    fn follow_on_server(
+        &self,
+        url: &str,
+        below: bool,
+        details: Details,
+    ) -> Result<FollowedFolder, Error> {
+        let folder = FollowedFolder::on_server(parse_url(url)?, below, details, self.access())?;
+        let mut shared = lock(&self.shared);
+        shared.folders.retain(|folder| folder.strong_count() > 0);
+        shared.folders.push(Arc::downgrade(&folder.shared));
+        Ok(folder)
     }
 
     /// The connection for the lists of a server

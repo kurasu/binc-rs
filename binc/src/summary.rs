@@ -2,7 +2,7 @@
 
 use crate::document::Document;
 use crate::journal::Journal;
-use crate::operation::OperationIds;
+use crate::operation::{Operation, OperationIds, TransactionInfo};
 use crate::parallel::in_parallel;
 use crate::readwrite::ReadExt;
 use crate::text::Field;
@@ -24,6 +24,72 @@ pub struct Summary {
     pub id: Option<Uuid>,
     /// `binc.type` (SP7), unless it has more than about 2000 bytes
     pub document_type: Option<String>,
+    pub last_change: LastChange,
+}
+
+/// The last transaction of a document (SP26). Checkpoints and snapshots don't count, but are part of the revision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LastChange {
+    /// The number of operations in the document
+    pub revision: u64,
+    /// Empty if it isn't known
+    pub author: String,
+    /// In milliseconds since 1970, or 0 if it isn't known
+    pub time: u64,
+}
+
+impl LastChange {
+    /// The same as in the summary of the file
+    pub fn of(journal: &Journal) -> LastChange {
+        let mut end = journal.len();
+        let mut change = LastChange {
+            revision: end as u64,
+            ..LastChange::default()
+        };
+        while end > 0 {
+            let start = journal.previous_boundary(end);
+            match &journal.operations()[start] {
+                Operation::Checkpoint { .. } | Operation::Snapshot { .. } => end = start,
+                Operation::Transaction { info, .. } => {
+                    change.set_info(info.author.clone(), info.time);
+                    break;
+                }
+                _ => break,
+            }
+        }
+        change
+    }
+
+    fn set_info(&mut self, author: String, time: u64) {
+        // Too long for a list
+        self.author = Some(author)
+            .filter(|a| a.len() as u64 <= LARGEST / 2)
+            .unwrap_or_default();
+        self.time = time;
+    }
+}
+
+/// Knows its position without asking the system for it. `BufReader` asks for it each time, which is for every operation.
+struct Counted<R> {
+    inner: R,
+    position: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl<R: Seek> Seek for Counted<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if to != SeekFrom::Current(0) {
+            self.position = self.inner.seek(to)?;
+        }
+        Ok(self.position)
+    }
 }
 
 /// Something in an operation that matters here
@@ -41,7 +107,10 @@ impl Summary {
     pub fn read<R: Read + Seek>(mut r: R) -> io::Result<Option<Summary>> {
         let end = r.seek(SeekFrom::End(0))?;
         r.rewind()?;
-        let mut r = BufReader::new(r);
+        let mut r = BufReader::new(Counted {
+            inner: r,
+            position: 0,
+        });
         let mut header = [0; 4];
         match r.read_exact(&mut header) {
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
@@ -69,6 +138,7 @@ struct Finder {
     type_key: Option<usize>,
     /// The texts of the root, because their names can come later
     values: HashMap<usize, String>,
+    last_change: LastChange,
 }
 
 impl Finder {
@@ -76,6 +146,8 @@ impl Finder {
         // A transaction counts only if it is complete
         let mut left = 0;
         let mut changes = vec![];
+        let mut count = 0;
+        let mut info = None;
         while r.stream_position()? < end {
             let operation = r.read_varint_flipped()?;
             let size = r.read_varint()?;
@@ -83,8 +155,16 @@ impl Finder {
             if next.is_none_or(|next| next > end) {
                 return Ok(());
             }
+            count += 1;
+            if left == 0 {
+                let is_change =
+                    !matches!(operation, OperationIds::CHECKPOINT | OperationIds::SNAPSHOT);
+                info = is_change.then(TransactionInfo::default);
+            }
             if operation == OperationIds::TRANSACTION {
-                left = r.take(size).read_varint()?;
+                let mut start = r.take(size);
+                left = start.read_varint()?;
+                info = Some(TransactionInfo::read_without_message(&mut start)?);
                 changes.clear();
             } else {
                 changes.extend(read_change(r, operation, size)?);
@@ -95,6 +175,10 @@ impl Finder {
             r.seek_relative(i64::try_from(skipped).map_err(io::Error::other)?)?;
             if left == 0 {
                 changes.drain(..).for_each(|change| self.apply(change));
+                self.last_change.revision = count;
+                if let Some(info) = info.take() {
+                    self.last_change.set_info(info.author, info.time);
+                }
             }
         }
         Ok(())
@@ -132,6 +216,7 @@ impl Finder {
         Summary {
             id: value(self.id_key).and_then(|id| Uuid::parse_str(&id).ok()),
             document_type: value(self.type_key),
+            last_change: self.last_change,
         }
     }
 }

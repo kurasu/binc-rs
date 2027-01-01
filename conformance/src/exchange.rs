@@ -2,8 +2,9 @@
 
 use crate::{Result, parse_hex};
 use binc::summary::Summary;
+use binc_protocol::directory::names_in;
 use binc_protocol::frame;
-use binc_protocol::message::{Entry, FileInfo, Kind, ServerMessage};
+use binc_protocol::message::{Change, Details, Entry, FileInfo, Kind, ServerMessage};
 use binc_protocol::moves::{Deleted, Moves, TRASH, after_move, is_below};
 use binc_protocol::people::People;
 use binc_protocol::server::{Action, ConnectionId, ListRequest, Server, Storage};
@@ -66,51 +67,54 @@ impl Exchange {
 struct Memory(Files, Moves, People);
 
 impl Memory {
-    fn entries(&self, path: &str) -> io::Result<Vec<Entry>> {
-        let prefix = match path {
-            "" => String::new(),
-            path => format!("{path}/"),
-        };
-        let names = self.0.keys().filter_map(|p| p.strip_prefix(&prefix));
-        let entries = names.map(|name| match name.split_once('/') {
-            Some((directory, _)) => (directory.to_string(), true),
-            None => (name.to_string(), false),
-        });
-        let entries: BTreeSet<_> = entries.collect();
-        if entries.is_empty() && !path.is_empty() {
+    fn entries(&self, path: &str, below: bool) -> io::Result<Vec<Entry>> {
+        let names = names_in(self.0.keys().map(String::as_str), path, below);
+        if names.is_empty() && !path.is_empty() {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let entries = entries.into_iter();
-        Ok(entries
-            .map(|(name, is_directory)| {
-                let data = self.0.get(&format!("{prefix}{name}"));
-                Entry {
-                    name,
-                    is_directory,
-                    file: Some(FileInfo {
-                        size: data.map_or(0, |d| d.len() as u64),
-                        time: 0,
-                    }),
-                    kind: data.map(|data| kind(data)),
-                }
-            })
-            .collect())
+        let entry = |(name, is_directory): (String, bool)| {
+            let full = match path {
+                "" => name.clone(),
+                path => format!("{path}/{name}"),
+            };
+            Entry {
+                name,
+                ..entry(self.0.get(&full).filter(|_| !is_directory))
+            }
+        };
+        Ok(names.into_iter().map(entry).collect())
     }
 }
 
-fn kind(data: &[u8]) -> Kind {
-    match Summary::read(io::Cursor::new(data)) {
-        Ok(Some(summary)) => Kind::Document {
-            id: summary.id,
-            document_type: summary.document_type,
-        },
-        _ => Kind::Other,
+/// For a file with these contents, or for a directory
+fn entry(data: Option<&Vec<u8>>) -> Entry {
+    let mut entry = Entry {
+        is_directory: data.is_none(),
+        file: Some(FileInfo::default()),
+        ..Entry::default()
+    };
+    if let Some(data) = data {
+        entry.file = Some(FileInfo {
+            size: data.len() as u64,
+            time: 0,
+        });
+        entry.kind = Some(match Summary::read(io::Cursor::new(data)) {
+            Ok(Some(summary)) => {
+                entry.last_change = Some(summary.last_change);
+                Kind::Document {
+                    id: summary.id,
+                    document_type: summary.document_type,
+                }
+            }
+            _ => Kind::Other,
+        });
     }
+    entry
 }
 
 impl Storage for Memory {
     fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        Some(self.entries(&list.path))
+        Some(self.entries(&list.path, list.below))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -148,14 +152,14 @@ impl Storage for Memory {
         Ok(())
     }
 
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, path: &str, _: Details) -> io::Result<Option<Entry>> {
         let is_directory = || self.0.keys().any(|p| is_below(p, path));
-        let found = self.0.get(path).map(|data| kind(data));
-        Ok(found.or_else(|| is_directory().then_some(Kind::Unknown)))
+        let found = self.0.get(path).map(|data| entry(Some(data)));
+        Ok(found.or_else(|| is_directory().then(|| entry(None))))
     }
 
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
-        if self.find(new)?.is_some() {
+        if self.find(new, Details::NONE)?.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let files = std::mem::take(&mut self.0).into_iter();
@@ -184,7 +188,7 @@ impl Storage for Memory {
     }
 
     fn trash(&mut self) -> io::Result<Vec<String>> {
-        let entries = self.entries(TRASH).unwrap_or_default();
+        let entries = self.entries(TRASH, false).unwrap_or_default();
         Ok(entries.into_iter().map(|e| e.name).collect())
     }
 }
@@ -204,7 +208,9 @@ pub fn answer(exchange: &Exchange) -> (Vec<Step>, Files) {
         let id = *connections
             .entry(*number)
             .or_insert_with(|| server.connect());
-        for action in server.receive(id, message) {
+        let mut actions = server.receive(id, message);
+        actions.extend(server.tell());
+        for action in actions {
             let number = |id| {
                 connections
                     .iter()
@@ -297,6 +303,17 @@ fn describe(message: &[u8]) -> Result<String> {
             Some(path) => format!("Moved: channel {channel} is {path} now"),
             None => format!("Moved: the document of channel {channel} is gone"),
         },
+        Some(ServerMessage::Changed {
+            follow, changes, ..
+        }) => {
+            let changes = changes.iter().map(|change| match change {
+                Change::Is(entry) if entry.is_directory => format!("{}/", entry.name),
+                Change::Is(entry) => entry.name.clone(),
+                Change::Gone { path, .. } => format!("not {path:?}"),
+            });
+            let changes = changes.collect::<Vec<_>>().join(", ");
+            format!("Changed, for request {follow}: {changes}")
+        }
         Some(ServerMessage::Person {
             channel,
             person,
@@ -333,6 +350,16 @@ fn matches(actual: &[u8], expected: &[u8]) -> Result<bool> {
             ServerMessage::Listing { entries, .. } => {
                 let files = entries.iter_mut().filter_map(|e| e.file.as_mut());
                 files.for_each(|file| file.time = 0);
+            }
+            ServerMessage::Changed { changes, .. } => {
+                for change in changes {
+                    if let Change::Is(Entry {
+                        file: Some(file), ..
+                    }) = change
+                    {
+                        file.time = 0;
+                    }
+                }
             }
             _ => {}
         }

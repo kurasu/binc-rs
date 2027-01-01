@@ -23,6 +23,7 @@
 mod cache;
 mod events;
 mod file;
+mod folder;
 mod handle;
 #[cfg(not(target_arch = "wasm32"))]
 mod lists;
@@ -41,6 +42,7 @@ pub use binc_protocol::message::{Details, Entry, FileInfo, Kind, LoginInfo, Pres
 pub use binc_protocol::moves::{Deleted, TRASH, is_in_trash};
 pub use binc_protocol::url::DocumentUrl;
 pub use events::Event;
+pub use folder::{Entries, FollowedFolder};
 pub use handle::{DocHandle, History, Keep, Location, Relocated, Removed, Repo, Shown};
 pub use remote::ServerStatus;
 pub use sources::{SourceHandle, SourcePlace, SourceTarget, document_id, source_address};

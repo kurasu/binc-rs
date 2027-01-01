@@ -9,11 +9,13 @@ use binc::node_id::NodeId;
 use binc::operation::{Operation, TransactionInfo};
 use binc::place::Place;
 use binc::replica::{Replica, Unconfirmed};
+use binc::summary::{LastChange, Summary};
 use binc::text::{Inherit, Selection, Text, TextId, TextPosition};
 use binc::transaction::Transaction;
-use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, Status};
+use binc_protocol::client::{Client, ConnectionError, DocumentId, Event, FolderId, Status};
+use binc_protocol::directory::names_in;
 use binc_protocol::message::{
-    ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
+    Change, ClientMessage, Details, Entry, ErrorCode, FileInfo, Kind, LoginInfo, PROTOCOL_VERSION,
     Presence, RemoteError, ServerMessage,
 };
 use binc_protocol::moves::{Moves, after_move, is_below};
@@ -61,7 +63,7 @@ impl Storage for Recorder<'_> {
     fn truncate(&mut self, _: &str, _: u64) -> io::Result<()> {
         unreachable!()
     }
-    fn find(&mut self, _: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, _: &str, _: Details) -> io::Result<Option<Entry>> {
         unreachable!()
     }
     fn rename(&mut self, _: &str, _: &str) -> io::Result<()> {
@@ -91,16 +93,19 @@ impl Storage for Memory {
         if list.path == "later" {
             return None;
         }
-        let entry = |(name, data): (&String, &Vec<u8>)| Entry {
-            name: name.clone(),
-            is_directory: false,
-            file: Some(FileInfo {
-                size: data.len() as u64,
-                time: 5,
-            }),
-            kind: Some(Kind::Other),
+        let names = names_in(self.0.keys().map(String::as_str), &list.path, list.below);
+        if names.is_empty() && !list.path.is_empty() {
+            return Some(Err(io::ErrorKind::NotFound.into()));
+        }
+        let full = |name: &str| match list.path.as_str() {
+            "" => name.to_string(),
+            path => format!("{path}/{name}"),
         };
-        Some(Ok(self.0.iter().map(entry).collect()))
+        let entry = |(name, _): (String, bool)| Entry {
+            name: name.clone(),
+            ..self.find(&full(&name), list.details).unwrap().unwrap()
+        };
+        Some(Ok(names.into_iter().map(entry).collect()))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -135,17 +140,30 @@ impl Storage for Memory {
         Ok(())
     }
 
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
-        Ok(match self.0.get(path) {
-            Some(data) => match Document::read(&mut data.as_slice()) {
-                Ok(document) => Some(Kind::Document {
-                    id: document.id(),
-                    document_type: None,
-                }),
-                Err(_) => Some(Kind::Other),
-            },
-            None => (!self.below(path).is_empty()).then_some(Kind::Unknown),
-        })
+    fn find(&mut self, path: &str, _: Details) -> io::Result<Option<Entry>> {
+        let Some(data) = self.0.get(path) else {
+            let directory = Entry {
+                is_directory: true,
+                file: Some(FileInfo::default()),
+                kind: Some(Kind::Unknown),
+                last_change: Some(LastChange::default()),
+                ..Entry::default()
+            };
+            return Ok((!self.below(path).is_empty()).then_some(directory));
+        };
+        let summary = Summary::read(io::Cursor::new(data)).unwrap();
+        Ok(Some(Entry {
+            file: Some(FileInfo {
+                size: data.len() as u64,
+                time: 5,
+            }),
+            last_change: summary.as_ref().map(|s| s.last_change.clone()),
+            kind: Some(summary.map_or(Kind::Other, |s| Kind::Document {
+                id: s.id,
+                document_type: s.document_type,
+            })),
+            ..Entry::default()
+        }))
     }
 
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
@@ -430,10 +448,12 @@ fn lists_with_details() {
         path: String::new(),
         details,
     };
-    assert_eq!(hex(&list(Details::ALL).encode(5)), "02050003");
+    let both = Details::FILE.or(Details::KIND);
+    assert_eq!(hex(&list(both).encode(5)), "02050003");
     // As before there were any
     assert_eq!(hex(&list(Details::NONE).encode(5)), "020500");
     let entry = |name: &str, size, kind| Entry {
+        last_change: None,
         name: name.to_string(),
         is_directory: size == 0,
         file: Some(FileInfo {
@@ -458,15 +478,15 @@ fn lists_with_details() {
         entries: entries.clone(),
         details,
     };
-    let bytes = listing(&entries, Details::ALL).encode(5);
+    let bytes = listing(&entries, both).encode(5);
     assert_eq!(hex(&bytes), format!("{names}03{files}{kinds}"));
     let bytes = listing(&entries, Details::FILE).encode(5);
     assert_eq!(hex(&bytes), format!("{names}01{files}"));
 
     // A client that doesn't know them stops after the names. One from now ignores later ones.
-    let mut later = message_bytes(&format!("{names}07{files}{kinds}"));
+    let mut later = message_bytes(&format!("{names}0b{files}{kinds}"));
     later.extend([9; 20]);
-    let expected = (5, Some(listing(&entries, Details::ALL)));
+    let expected = (5, Some(listing(&entries, both)));
     assert_eq!(ServerMessage::decode(&later).unwrap(), expected);
     for entry in &mut entries {
         (entry.file, entry.kind) = (None, None);
@@ -1154,6 +1174,12 @@ fn messages_can_be_read_again() {
             path: text(),
             id: None,
         },
+        ClientMessage::Follow {
+            path: text(),
+            below: true,
+            details: Details::ALL,
+        },
+        ClientMessage::Unfollow { follow: 300 },
     ];
     for message in client {
         let mut bytes = message.encode(1000);
@@ -1165,6 +1191,14 @@ fn messages_can_be_read_again() {
     }
 
     let entry = |kind| Entry {
+        last_change: Some(match kind {
+            Kind::Document { .. } => LastChange {
+                revision: 1 << 40,
+                author: text(),
+                time: 1 << 41,
+            },
+            _ => LastChange::default(),
+        }),
         name: text(),
         is_directory: kind == Kind::Unknown,
         file: Some(FileInfo {
@@ -1181,6 +1215,25 @@ fn messages_can_be_read_again() {
             max_size: 1 << 20,
             operations: vec![1, 300],
             names: vec![text(), "x".to_string()],
+        },
+        ServerMessage::Changed {
+            follow: 300,
+            changes: vec![
+                Change::Gone {
+                    path: text(),
+                    is_directory: true,
+                },
+                Change::Is(entry(Kind::Unknown)),
+                Change::Gone {
+                    path: String::new(),
+                    is_directory: false,
+                },
+                Change::Is(entry(Kind::Document {
+                    id,
+                    document_type: None,
+                })),
+            ],
+            details: Details::ALL,
         },
         ServerMessage::Listing {
             entries: vec![
@@ -2290,4 +2343,129 @@ fn the_trash_is_emptied_by_age() {
         assert_eq!(status == Some(Status::Live), is_there);
         assert_eq!(setup.server.storage().0.is_empty(), !is_there);
     }
+}
+
+/// What a client knows about a folder: the paths, and the revision of each document
+fn known(setup: &Setup, i: usize, folder: FolderId) -> Vec<(String, u64)> {
+    let entries = setup.clients[i].0.folder(folder).unwrap().iter();
+    let entries = entries.map(|(path, entry)| {
+        let change = entry.last_change.as_ref();
+        (path.clone(), change.map_or(0, |c| c.revision))
+    });
+    entries.collect()
+}
+
+/// What the server does from time to time
+fn tell(setup: &mut Setup, time: u64) {
+    setup.server.set_time(time);
+    let actions = setup.server.tell();
+    setup.to_clients.extend(actions);
+    setup.deliver_all();
+}
+
+#[test]
+fn following_a_folder() {
+    let (mut setup, documents) = Setup::new(2);
+    let create = |setup: &mut Setup, path: &str| {
+        let client = &mut setup.clients[0].0;
+        assert!(client.create(path, &mut Document::default()).unwrap());
+        setup.deliver_all();
+    };
+    create(&mut setup, "team/a.binc");
+    let details = Details::LAST_CHANGE;
+    let client = &mut setup.clients[1].0;
+    let all = client.follow("", true, details);
+    let team = client.follow("team", false, details);
+    let new = client.follow("new/inner", true, details);
+    assert!(client.folder(all).is_none());
+    setup.deliver_all();
+    let known = |setup: &Setup, folder| known(setup, 1, folder);
+    let is = |path: &str, revision| (path.to_string(), revision);
+    let a = is("team/a.binc", 3);
+    assert_eq!(known(&setup, all), [is("doc.binc", 3), is("team", 0), a]);
+    assert_eq!(known(&setup, team), [is("a.binc", 3)]);
+    assert_eq!(known(&setup, new), []);
+    let folders = |setup: &mut Setup| {
+        let events = setup.events(1).into_iter();
+        let folders = events.filter_map(|e| match e {
+            Event::Folder(id) => Some(id),
+            _ => None,
+        });
+        folders.collect::<Vec<_>>()
+    };
+    assert_eq!(folders(&mut setup), [all, team, new]);
+
+    // The first change is told at once, and those after it together
+    setup.edit(0, documents[0], |tx| tx.set_name(ROOT, "1"));
+    setup.deliver_all();
+    tell(&mut setup, 10_000);
+    assert_eq!(known(&setup, all)[0], is("doc.binc", 5));
+    assert_eq!(folders(&mut setup), [all]);
+    for i in 0..3 {
+        setup.edit(0, documents[0], |tx| tx.add_node(&format!("{i}"), ROOT));
+        setup.deliver_all();
+        tell(&mut setup, 10_100);
+    }
+    assert_eq!(folders(&mut setup), []);
+    assert_eq!(setup.server.next_time(), Some(11_000));
+    tell(&mut setup, 11_000);
+    assert_eq!(folders(&mut setup), [all]);
+    let revision = setup.stored().num_operations() as u64;
+    assert_eq!(known(&setup, all)[0], is("doc.binc", revision));
+    assert_eq!(setup.server.next_time(), None);
+
+    // A folder is moved, with an open document in it, to where somebody waits for one
+    let client = &mut setup.clients[0].0;
+    client.move_to("team", None, "new/inner");
+    setup.deliver_all();
+    tell(&mut setup, 13_000);
+    let inner = [is("new", 0), is("new/inner", 0), is("new/inner/a.binc", 3)];
+    assert_eq!(known(&setup, all)[1..], inner);
+    assert_eq!(known(&setup, team), []);
+    assert_eq!(known(&setup, new), [is("a.binc", 3)]);
+
+    // What is in the trash is only for those who follow that
+    let trash = setup.clients[1].0.follow(".trash", true, Details::NONE);
+    setup.clients[0].0.delete("new/inner/a.binc", None);
+    setup.deliver_all();
+    tell(&mut setup, 15_000);
+    assert_eq!(known(&setup, new), []);
+    let paths: Vec<_> = known(&setup, trash).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths.len(), 4, "{paths:?}");
+    assert!(paths[3].ends_with("Z/new/inner/a.binc"));
+    setup.clients[0].0.delete(".trash", None);
+    setup.deliver_all();
+    tell(&mut setup, 17_000);
+    assert_eq!(known(&setup, trash), []);
+
+    // Nothing comes after the end, and what was known stays over a lost connection
+    let client = &mut setup.clients[1].0;
+    client.unfollow(all);
+    client.unfollow(trash);
+    assert!(client.folder(all).is_none());
+    setup.deliver_all();
+    setup.events(1);
+    create(&mut setup, "team/b.binc");
+    tell(&mut setup, 19_000);
+    assert_eq!(folders(&mut setup), [team]);
+    let (client, connection) = &mut setup.clients[1];
+    setup.server.disconnect(*connection);
+    client.disconnected();
+    create(&mut setup, "team/c.binc");
+    tell(&mut setup, 21_000);
+    assert_eq!(known(&setup, team), [is("b.binc", 3)]);
+    let connection = setup.server.connect();
+    setup.clients[1].1 = connection;
+    setup.clients[1].0.connected();
+    setup.deliver_all();
+    assert_eq!(known(&setup, team), [is("b.binc", 3), is("c.binc", 3)]);
+    // Only for the one that is different now
+    assert_eq!(folders(&mut setup), [team]);
+
+    // An invalid path, and too many of them
+    let client = &mut setup.clients[1].0;
+    client.follow("a//b", true, details);
+    setup.deliver_all();
+    let failed = |e: &Event| matches!(e, Event::FolderFailed { error, .. } if error.code == ErrorCode::InvalidPath);
+    assert!(setup.events(1).iter().any(failed));
 }

@@ -31,8 +31,8 @@ const NAME: &str = concat!("binc-repo ", env!("CARGO_PKG_VERSION"));
 
 pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 /// The time before trying to connect again, which doubles every time
-const FIRST_DELAY: Duration = Duration::from_millis(500);
-const LAST_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const FIRST_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const LAST_DELAY: Duration = Duration::from_secs(30);
 /// Changes are stored on this computer after this time, if the server has not confirmed them by then
 const SAVE_DELAY: Duration = Duration::from_millis(200);
 /// How long to wait for the server when a document is closed
@@ -808,7 +808,7 @@ impl Session {
         Ok(session)
     }
 
-    async fn next_event(&mut self) -> Result<client::Event, Error> {
+    pub async fn next_event(&mut self) -> Result<client::Event, Error> {
         loop {
             self.send().await?;
             if let Some(event) = self.client.next_event() {

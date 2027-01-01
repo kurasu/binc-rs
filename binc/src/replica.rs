@@ -877,7 +877,7 @@ impl Replica {
                     .is_some_and(|pair| self.entangled.contains(&pair)),
                 _ => false,
             };
-            if !is_concerned || (shifts.is_empty() && !is_entangled) {
+            if !is_concerned || shifts.is_empty() {
                 // One that knows these changes already can still be in the view, if it has replaced whole texts. The later ones
                 // were made with the new texts.
                 let is_later = draft.known.is_some_and(|known| known >= revisions.end);

@@ -4,7 +4,8 @@
 use binc::document::Document;
 use binc::place::Place;
 use binc_protocol::client::Client;
-use binc_protocol::message::{ClientMessage, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
+use binc_protocol::directory::names_in;
+use binc_protocol::message::{ClientMessage, Details, Entry, Kind, PROTOCOL_VERSION, ServerMessage};
 use binc_protocol::people::People;
 use binc_protocol::moves::{Moves, after_move, is_below};
 use binc_protocol::server::{ListRequest, Server, Storage};
@@ -32,8 +33,10 @@ impl Files {
 }
 
 impl Storage for Files {
-    fn list(&mut self, _: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
-        Some(Ok(vec![]))
+    fn list(&mut self, list: &ListRequest) -> Option<io::Result<Vec<Entry>>> {
+        let names = names_in(self.files.keys().map(String::as_str), &list.path, list.below);
+        let entry = |(name, is_directory)| Entry { name, is_directory, ..Entry::default() };
+        Some(Ok(names.into_iter().map(entry).collect()))
     }
     fn create(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         if !self.below(path).is_empty() {
@@ -60,13 +63,15 @@ impl Storage for Files {
         *self.file(path)? = data.to_vec();
         Ok(())
     }
-    fn find(&mut self, path: &str) -> io::Result<Option<Kind>> {
+    fn find(&mut self, path: &str, _: Details) -> io::Result<Option<Entry>> {
         if let Some(data) = self.files.get(path) {
             let document = Document::read(&mut data.as_slice()).ok();
             let id = document.and_then(|document| document.id());
-            return Ok(Some(Kind::Document { id, document_type: None }));
+            let kind = Some(Kind::Document { id, document_type: None });
+            return Ok(Some(Entry { kind, ..Entry::default() }));
         }
-        Ok((!self.below(path).is_empty()).then_some(Kind::Unknown))
+        let directory = Entry { is_directory: true, ..Entry::default() };
+        Ok((!self.below(path).is_empty()).then_some(directory))
     }
     fn rename(&mut self, path: &str, new: &str) -> io::Result<()> {
         if !self.below(new).is_empty() {

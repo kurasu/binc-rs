@@ -149,6 +149,15 @@ impl TransactionInfo {
     }
 
     fn read<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
+        let info = TransactionInfo::read_without_message(r)?;
+        Ok(TransactionInfo {
+            message: r.read_string()?,
+            ..info
+        })
+    }
+
+    /// The message is the last part, and can be long
+    pub(crate) fn read_without_message<R: Read>(r: &mut R) -> io::Result<TransactionInfo> {
         let id = match r.read_bytes()?.as_slice() {
             [] => None,
             bytes => Some(Uuid::from_slice(bytes).map_err(|_| {
@@ -160,7 +169,7 @@ impl TransactionInfo {
             id,
             time: r.read_varint()?,
             author: r.read_string()?,
-            message: r.read_string()?,
+            message: String::new(),
         })
     }
 

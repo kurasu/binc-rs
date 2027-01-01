@@ -8,6 +8,7 @@
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod directory;
+mod follow;
 pub mod frame;
 pub mod message;
 pub mod moves;

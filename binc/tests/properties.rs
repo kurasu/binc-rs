@@ -14,7 +14,7 @@ use binc::node_store::{FIRST_ALIAS, NodeStore};
 use binc::operation::{Operation, TransactionInfo};
 use binc::repair::{repair, rescue};
 use binc::source::{Reference, Source};
-use binc::summary::Summary;
+use binc::summary::{LastChange, Summary};
 use binc::text::{Field, Formats, Inherit, Text, TextId};
 use binc::time::{Time, TimeKind};
 use proptest::collection::vec;
@@ -1005,10 +1005,13 @@ proptest! {
         cut in proptest::option::of(any::<prop::sample::Index>()),
     ) {
         let mut doc = Document::default();
-        for (operations, together, other) in edits {
+        for (i, (operations, together, other)) in edits.into_iter().enumerate() {
             apply_edit(&mut doc, other);
+            if i % 4 == 1 {
+                doc.add_checkpoint();
+            }
             if together {
-                let info = TransactionInfo::default();
+                let info = TransactionInfo::new("text").by(format!("person {i}")).at(i as u64);
                 apply_edit(&mut doc, Edit::Transact { operations, info, fail: false });
             } else {
                 operations.into_iter().for_each(|o| _ = doc.apply(o));
@@ -1022,6 +1025,7 @@ proptest! {
         let expected = Summary {
             id: doc.id(),
             document_type: doc.string_attribute(NodeId::ROOT_NODE, "binc.type").map(Into::into),
+            last_change: LastChange::of(&doc.journal),
         };
         let summary = Summary::read(std::io::Cursor::new(bytes)).unwrap();
         prop_assert_eq!(summary, Some(expected));

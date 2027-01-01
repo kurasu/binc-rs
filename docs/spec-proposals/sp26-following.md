@@ -1,6 +1,6 @@
 # SP26: Following a folder
 
-Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. An addition to the [live sync protocol](live-sync-protocol.md), which needs no new version of it. Not built yet. Format change: **none.**
+Status: **accepted** by the spec owner on 2027-01-01, with all recommendations. An addition to the [live sync protocol](live-sync-protocol.md), which needs no new version of it. Built on the same day, in the server, the client engine and `binc-repo`. Format change: **none.**
 
 A client asks the server to tell it what changes in a folder, without opening the documents in it.
 
@@ -37,6 +37,7 @@ From the server:
 - `.trash` is never part of it, unless that is the folder that is followed.
 - A connection can have at most 100 `Follow`s. More is an error, code 3.
 - After a lost connection, a client follows again, and compares the new `Listing` with what it knows.
+- While it was built, these details were added: what is gone comes first. A directory that is gone takes everything in it along. An empty path is the directory of the `Follow` itself.
 
 ### One more detail
 
@@ -79,7 +80,16 @@ old history was removed, and the program opens it as well.
 - **At the start,** it is a list with details, which [was measured](sp15-document-lists.md#what-it-costs): 13 ms for 1,000 documents. Going through a large tree happens outside of the thread for documents, as for lists now. What changes meanwhile is sent after the list.
 - The revision of a document that isn't open is counted while going through its operations, which happens for details 2 anyway.
 
-None of this was measured for `Follow` itself. It should be, with 1,000 followers of 10,000 documents, before it is accepted for good.
+**Measured on 2027-01-01,** with 1,000 programs that follow a folder with 10,000 documents and everything below it, while 250 changes come in each second. Server and programs were on the same computer with 18 cores:
+
+| | Without followers | With 1,000 |
+|---|---|---|
+| Until a change is stored, median | 4.1 ms | 4.1 ms |
+| The slowest of 100 | 8 ms | 32 ms |
+| Until all 1,000 have heard of a change | | 0.15 s |
+| The first lists for all 1,000, which ask at the same moment | | 16 s, so 16 ms for each |
+
+`cargo test --release -p binc-server --test speed -- --ignored --nocapture followers` repeats it.
 
 **Files that another program changes in the folder of the server** are not noticed. They aren't noticed in open documents either.
 

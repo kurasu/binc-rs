@@ -1,7 +1,7 @@
 //! The client's side of the protocol
 
 use crate::message::{
-    ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
+    Change, ClientMessage, Details, Entry, ErrorCode, PROTOCOL_VERSION, Presence, RemoteError,
     ServerMessage,
 };
 use crate::moves::is_in_trash;
@@ -19,6 +19,10 @@ use uuid::Uuid;
 /// A document that this client has opened
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DocumentId(u64);
+
+/// A directory that this client follows
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FolderId(u64);
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -66,6 +70,14 @@ pub enum Event {
     Deleted {
         path: String,
         result: Result<(), RemoteError>,
+    },
+    /// There is something else in a directory that this client follows, see `Client::folder`
+    Folder(FolderId),
+    /// The server can't tell what is in a directory. With `ErrorCode::Unsupported`, it is from before that was possible, and only
+    /// `Client::list` works. It is tried again with the next connection.
+    FolderFailed {
+        folder: FolderId,
+        error: RemoteError,
     },
 }
 
@@ -204,6 +216,36 @@ enum Request {
     Submit(DocumentId, u64),
     Present(DocumentId, u64),
     Close,
+    Follow(FolderId),
+    Unfollow,
+}
+
+/// See `Client::follow`
+struct Folder {
+    path: String,
+    below: bool,
+    details: Details,
+    /// The request of this connection that asked for it
+    request: Option<u64>,
+    entries: Option<BTreeMap<String, Entry>>,
+}
+
+impl Folder {
+    fn apply(&mut self, change: Change) {
+        let entries = self.entries.get_or_insert_default();
+        match change {
+            Change::Is(entry) => _ = entries.insert(entry.name.clone(), entry),
+            Change::Gone { path, .. } if path.is_empty() => entries.clear(),
+            Change::Gone { path, .. } => {
+                entries.remove(&path);
+                // Everything below it is between these two
+                let below = entries.range(format!("{path}/")..format!("{path}0"));
+                for path in below.map(|(p, _)| p.clone()).collect::<Vec<_>>() {
+                    entries.remove(&path);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +274,8 @@ pub struct Client {
     connection: Connection,
     documents: BTreeMap<DocumentId, OpenDocument>,
     last_document: u64,
+    folders: BTreeMap<FolderId, Folder>,
+    last_folder: u64,
     requests: BTreeMap<u64, Request>,
     last_request: u64,
     messages: VecDeque<Vec<u8>>,
@@ -268,6 +312,8 @@ impl Client {
             connection: Connection::None,
             documents: BTreeMap::new(),
             last_document: 0,
+            folders: BTreeMap::new(),
+            last_folder: 0,
             requests: BTreeMap::new(),
             last_request: 0,
             messages: VecDeque::new(),
@@ -314,10 +360,12 @@ impl Client {
         self.events.pop_front()
     }
 
-    fn request(&mut self, message: ClientMessage, request: Request) {
+    /// Returns the id of the request
+    fn request(&mut self, message: ClientMessage, request: Request) -> u64 {
         self.last_request += 1;
         self.requests.insert(self.last_request, request);
         self.messages.push_back(message.encode(self.last_request));
+        self.last_request
     }
 
     /// Tell that there is a new connection
@@ -364,6 +412,9 @@ impl Client {
             };
             self.events.push_back(event);
         }
+        for folder in self.folders.values_mut() {
+            folder.request = None;
+        }
         for (id, open) in &mut self.documents {
             open.state = match open.failures {
                 MAX_FAILURES.. => State::Failed,
@@ -375,6 +426,50 @@ impl Client {
                 self.events.push_back(Event::People(*id));
             }
             open.forget_people();
+        }
+    }
+
+    /// Hear about everything that changes in a directory, or also in those below it (SP26). An empty path is the top. There is an
+    /// `Event::Folder` when it is known what is there, and after every change. It is asked for again after a lost
+    /// connection.
+    pub fn follow(&mut self, path: &str, below: bool, details: Details) -> FolderId {
+        self.last_folder += 1;
+        let id = FolderId(self.last_folder);
+        let folder = Folder {
+            path: path.to_string(),
+            below,
+            details,
+            request: None,
+            entries: None,
+        };
+        self.folders.insert(id, folder);
+        self.send_follow(id);
+        id
+    }
+
+    fn send_follow(&mut self, id: FolderId) {
+        if let (Some(folder), Connection::Ready { .. }) = (self.folders.get(&id), self.connection) {
+            let message = ClientMessage::Follow {
+                path: folder.path.clone(),
+                below: folder.below,
+                details: folder.details,
+            };
+            let request = self.request(message, Request::Follow(id));
+            if let Some(folder) = self.folders.get_mut(&id) {
+                folder.request = Some(request);
+            }
+        }
+    }
+
+    /// What is in a directory that this client follows, by the path from there on. `None` until it is known. Without a
+    /// connection, this is what was there last.
+    pub fn folder(&self, id: FolderId) -> Option<&BTreeMap<String, Entry>> {
+        self.folders.get(&id)?.entries.as_ref()
+    }
+
+    pub fn unfollow(&mut self, id: FolderId) {
+        if let Some(follow) = self.folders.remove(&id).and_then(|f| f.request) {
+            self.request(ClientMessage::Unfollow { follow }, Request::Unfollow);
         }
     }
 
@@ -793,6 +888,18 @@ impl Client {
                     self.moved(channel, path);
                     Ok(())
                 }
+                ServerMessage::Changed {
+                    follow, changes, ..
+                } => {
+                    let mut folders = self.folders.iter_mut();
+                    let folder = folders.find(|(_, f)| f.request == Some(follow));
+                    // Otherwise it isn't wanted any more
+                    if let Some((id, folder)) = folder {
+                        changes.into_iter().for_each(|change| folder.apply(change));
+                        self.events.push_back(Event::Folder(*id));
+                    }
+                    Ok(())
+                }
                 ServerMessage::Error(e) => Err(ConnectionError::Refused(e)),
                 _ => Ok(()),
             };
@@ -820,6 +927,9 @@ impl Client {
                 for id in self.documents.keys().copied().collect::<Vec<_>>() {
                     self.send_open(id);
                 }
+                for id in self.folders.keys().copied().collect::<Vec<_>>() {
+                    self.send_follow(id);
+                }
             }
             (Request::Connect, ServerMessage::Error(e)) => return Err(ConnectionError::Refused(e)),
             (Request::List(path, details), ServerMessage::Listing { entries, .. }) => {
@@ -836,6 +946,23 @@ impl Client {
                     result: Err(e),
                 });
             }
+            (Request::Follow(id), ServerMessage::Listing { entries, .. }) => {
+                if let Some(folder) = self.folders.get_mut(&id) {
+                    let entries = entries.into_iter().map(|e| (e.name.clone(), e)).collect();
+                    // After connecting again, often nothing has changed
+                    if folder.entries.as_ref() != Some(&entries) {
+                        folder.entries = Some(entries);
+                        self.events.push_back(Event::Folder(id));
+                    }
+                }
+            }
+            (Request::Follow(folder), ServerMessage::Error(error)) => {
+                if let Some(open) = self.folders.get_mut(&folder) {
+                    open.request = None;
+                    self.events.push_back(Event::FolderFailed { folder, error });
+                }
+            }
+            (Request::Unfollow, _) => {}
             (Request::Create(path), ServerMessage::Done) => {
                 let result = Ok(());
                 self.events.push_back(Event::Created { path, result });

@@ -1,6 +1,6 @@
 # SP6: Apply semantics
 
-Status: **accepted** 2026-12-21, not yet in the specification. binc-rs implements
+Status: **accepted** 2026-12-21, part of the [draft of v1.1](binc-v1.1.md). binc-rs implements
 the `Move Node` rule; the rest follows in phase 2. Format change: none, but it settles what the current text leaves open.
 
 ## Problem

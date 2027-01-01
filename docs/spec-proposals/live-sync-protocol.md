@@ -72,6 +72,8 @@ From the client:
 | 7 | Present | varint channel, string name, varints ids of the selected nodes | Done |
 | 8 | Move | string path, uuid document id or none, string [new path](#moving-and-deleting) | Done |
 | 9 | Delete | string path, uuid document id or none | Done |
+| 10 | Follow | string path of a [directory](#following-a-folder), empty for the top, bool whether also everything below it, varint [details](sp15-document-lists.md) that are wanted | Listing |
+| 11 | Unfollow | varint request id of the `Follow` | Done |
 
 From the server:
 
@@ -86,6 +88,7 @@ From the server:
 | 71 | Error | varint code, string text. For code 1 also varint lowest and varint highest version of the server. For code 2 also where to [log in](#logging-in), if that is possible. For code 6 also string path where it is now, or empty. |
 | 72 | Person | varint channel, varint person, bool whether they are here, string name, varints ids of the selected nodes |
 | 73 | Moved | varint channel, string new path, or empty if the document is gone |
+| 74 | Changed | varint request id of the `Follow`, varint count, then for each entry: bool whether it is gone, bool is a directory, string path. Then the [details](sp15-document-lists.md), as in `Listing`, of all that are not gone. |
 
 Instead of its normal reply, any request can get an `Error`. A *channel* is a number for an open document on
 this connection, which the server picks.
@@ -342,6 +345,20 @@ above it, and follows those that came later than the one before. If that doesn't
   path in `Error` 6 is in the trash, or empty.
 - A client can send `Submit`, `Present` or `Close` for a channel that the server has just closed. The answer to the first two is `Error` 6, and to `Close` it is `Done`.
 
+## Following a folder
+
+[SP26](sp26-following.md) has the reasons, and an example.
+
+- **`Follow`** asks the server to tell what changes in a directory, or also in everything below it. The answer is what is there now, and nothing is missed between that and the first `Changed`. If there is no such directory, the answer is an empty `Listing`, and the
+  client hears about it once there is one.
+- **`Changed`** has what is new, what has other details now, and what is gone. The paths begin after that of the directory. An entry of a directory is there before those in it. What was in a directory that is gone is gone as well, and isn't listed. If the path is empty, that is
+  the directory itself, which can come back.
+- What is gone comes first, and a client uses the entries in their order. So if a directory was moved away and there is another one now, it comes as gone, and then with what is in it.
+- The server sends at most one `Changed` for a `Follow` in a second, with the last state of each entry, and the first one at once. Nothing is sent before it would survive a crash.
+- Names that start with a dot, such as `.trash`, are left out, unless they are in the path of the `Follow`.
+- A `Follow` ends with `Unfollow` or the connection. A connection can have at most 100. More, or the request id of one that hasn't ended, is `Error` 3.
+- After a lost connection, a client follows again, and uses the new `Listing` in place of what it knew.
+
 ## Losing the connection
 
 If the connection is lost before `Accepted`, the client doesn't know what was stored. It opens the document
@@ -365,7 +382,7 @@ A server that removes history by age sets the time of submitted transactions and
 ## Not covered yet
 
 - Rights for each folder, also for deleting for good: [SP27](sp27-rights.md), which is accepted and not built yet. Only changing what is one's own is [SP28](sp28-own-nodes.md), which is not decided.
-- Hearing about changes in a folder: [SP26](sp26-following.md), which is accepted and not built yet.
+- Files that other programs change in the folder of a server. Nobody hears of them, neither those who have them open nor those who follow the folder.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the
@@ -424,3 +441,4 @@ And also **accepted 2026-12-22**:
 **Accepted 2027-01-01**:
 
 16. **Names that belong to one person** (SP27), with the names at the end of `Connected`. Older clients ignore them, so it needs no new protocol version.
+17. **[Following a folder](#following-a-folder)** (SP26), with `Follow`, `Unfollow` and `Changed`, and the last change as detail 4. Older servers answer with error 5, so it needs no new protocol version.

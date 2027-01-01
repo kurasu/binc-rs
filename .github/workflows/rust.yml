@@ -44,3 +44,48 @@ jobs:
       run: python3 conformance/reference/conventions.py check docs/conventions/examples/*.binc
     - name: Compare random events with Python
       run: cargo test -p binc-conventions -- --ignored
+
+  # The command line and the server, which are also made for Windows
+  windows:
+
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build
+      run: cargo build --verbose -p binc-cli -p binc-server
+    - name: Test how the server stores files
+      run: cargo test --verbose -p binc-server --lib
+
+  # A workspace of its own. tests/ui.rs isn't here, because it needs a Mac with a screen.
+  explorer:
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: macos-latest
+          targets: --all-targets
+        # Without tests/ui.rs, which is empty there
+        - os: ubuntu-latest
+          targets: --lib --bins
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: explorer
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install what GPUI needs
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+    - name: Check formatting
+      run: cargo fmt --check
+    - name: Clippy
+      run: cargo clippy ${{ matrix.targets }} -- -D warnings
+    - name: Build
+      run: cargo build --verbose
+    - name: Run tests
+      run: cargo test --verbose --lib --bins

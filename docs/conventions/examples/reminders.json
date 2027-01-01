@@ -1,0 +1,250 @@
+{
+  "people": [],
+  "tasks": [
+    { "node": 26, "name": "Send invitations", "status": "needs-action", "due": "2027-02-15" },
+    { "node": 31, "name": "Book a room", "status": "completed", "due": "2027-02-15" }
+  ],
+  "events": [
+    {
+      "node": 1,
+      "name": "Planning",
+      "status": "confirmed",
+      "start": "2027-01-11T18:00:00[Europe/Berlin]",
+      "duration": "PT1H30M",
+      "repeat": "FREQ=WEEKLY;COUNT=4",
+      "times": [
+        {
+          "start": "2027-01-11T18:00:00[Europe/Berlin]",
+          "end": "2027-01-11T19:30:00[Europe/Berlin]",
+          "moment": "2027-01-11T17:00:00Z"
+        },
+        {
+          "of": "2027-01-25T18:00:00[Europe/Berlin]",
+          "start": "2027-01-26T10:00:00[Europe/Berlin]",
+          "end": "2027-01-26T11:30:00[Europe/Berlin]",
+          "moment": "2027-01-26T09:00:00Z",
+          "name": "Planning, in the morning"
+        },
+        {
+          "start": "2027-02-01T18:00:00[Europe/Berlin]",
+          "end": "2027-02-01T19:30:00[Europe/Berlin]",
+          "moment": "2027-02-01T17:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 11,
+      "name": "Breakfast",
+      "status": "confirmed",
+      "start": "2027-03-28T09:00:00[Europe/Berlin]",
+      "times": [
+        { "start": "2027-03-28T09:00:00[Europe/Berlin]", "moment": "2027-03-28T07:00:00Z" }
+      ]
+    },
+    {
+      "node": 15,
+      "name": "Birthday",
+      "status": "confirmed",
+      "start": "2027-05-01",
+      "repeat": "FREQ=YEARLY;COUNT=2",
+      "times": [
+        { "start": "2027-05-01", "last": "2027-05-01" },
+        { "start": "2028-05-01", "last": "2028-05-01" }
+      ]
+    },
+    {
+      "node": 18,
+      "name": "Video call",
+      "status": "confirmed",
+      "start": "2027-03-20T15:00:00[America/New_York]",
+      "duration": "P1D",
+      "times": [
+        {
+          "start": "2027-03-20T15:00:00[America/New_York]",
+          "end": "2027-03-21T15:00:00[America/New_York]",
+          "moment": "2027-03-20T19:00:00Z"
+        }
+      ]
+    },
+    {
+      "node": 21,
+      "name": "Morning run",
+      "status": "confirmed",
+      "start": "2027-06-01T07:00:00",
+      "times": [{ "start": "2027-06-01T07:00:00" }]
+    },
+    {
+      "node": 23,
+      "name": "Concert",
+      "status": "cancelled",
+      "start": "2027-02-20T20:00:00[Europe/Berlin]",
+      "times": [
+        { "start": "2027-02-20T20:00:00[Europe/Berlin]", "moment": "2027-02-20T19:00:00Z" }
+      ]
+    }
+  ],
+  "bookmarks": [],
+  "folders": [{ "node": 37, "name": "Mine" }],
+  "reminders": [
+    {
+      "node": 2,
+      "at": "-PT15M",
+      "about": { "name": "Planning", "node": 1 },
+      "times": ["2027-01-11T16:45:00Z", "2027-01-26T08:45:00Z", "2027-02-01T16:45:00Z"]
+    },
+    {
+      "node": 3,
+      "name": "Print the plan",
+      "at": "-P1D",
+      "relative-to": "start",
+      "about": { "name": "Planning", "node": 1 },
+      "times": ["2027-01-10T17:00:00Z", "2027-01-25T09:00:00Z", "2027-01-31T17:00:00Z"]
+    },
+    {
+      "node": 4,
+      "name": "Close the windows",
+      "at": "PT0S",
+      "relative-to": "end",
+      "about": { "name": "Planning", "node": 1 },
+      "times": ["2027-01-11T18:30:00Z", "2027-01-26T10:30:00Z", "2027-02-01T18:30:00Z"]
+    },
+    {
+      "node": 5,
+      "name": "Order the food",
+      "at": "2027-01-08T12:00:00",
+      "about": { "name": "Planning", "node": 1 },
+      "times": ["2027-01-08T11:00:00Z"]
+    },
+    { "node": 7, "at": "-PT1H", "about": { "name": "", "node": 6 } },
+    {
+      "node": 9,
+      "at": "-PT1H",
+      "about": { "name": "Planning, in the morning", "node": 8 },
+      "times": ["2027-01-26T08:00:00Z"]
+    },
+    {
+      "node": 10,
+      "name": "Get the key",
+      "at": "2027-01-25T09:00:00Z",
+      "about": { "name": "Planning, in the morning", "node": 8 },
+      "times": ["2027-01-25T09:00:00Z"]
+    },
+    {
+      "node": 12,
+      "name": "Same time on the clock",
+      "at": "-P1D",
+      "about": { "name": "Breakfast", "node": 11 },
+      "times": ["2027-03-27T08:00:00Z"]
+    },
+    {
+      "node": 13,
+      "name": "24 hours",
+      "at": "-PT24H",
+      "about": { "name": "Breakfast", "node": 11 },
+      "times": ["2027-03-27T07:00:00Z"]
+    },
+    {
+      "node": 14,
+      "at": "PT0S",
+      "relative-to": "end",
+      "about": { "name": "Breakfast", "node": 11 }
+    },
+    {
+      "node": 16,
+      "name": "Call",
+      "at": "-PT15H",
+      "about": { "name": "Birthday", "node": 15 },
+      "times": ["2027-04-30T07:00:00Z", "2028-04-30T07:00:00Z"]
+    },
+    {
+      "node": 17,
+      "name": "It was yesterday",
+      "at": "PT0S",
+      "relative-to": "end",
+      "about": { "name": "Birthday", "node": 15 },
+      "times": ["2027-05-01T22:00:00Z", "2028-05-01T22:00:00Z"]
+    },
+    {
+      "node": 19,
+      "at": "-PT10M",
+      "about": { "name": "Video call", "node": 18 },
+      "times": ["2027-03-20T18:50:00Z"]
+    },
+    {
+      "node": 20,
+      "at": "-P1D",
+      "relative-to": "end",
+      "about": { "name": "Video call", "node": 18 },
+      "times": ["2027-03-20T19:00:00Z"]
+    },
+    {
+      "node": 22,
+      "at": "PT0S",
+      "about": { "name": "Morning run", "node": 21 },
+      "times": ["2027-06-01T05:00:00Z"]
+    },
+    {
+      "node": 33,
+      "at": "-PT1H",
+      "relative-to": "middle",
+      "about": { "name": "Morning run", "node": 21 }
+    },
+    { "node": 34, "about": { "name": "Morning run", "node": 21 } },
+    { "node": 35, "about": { "name": "Morning run", "node": 21 } },
+    { "node": 36, "about": { "name": "Morning run", "node": 21 } },
+    { "node": 24, "at": "-PT1H", "about": { "name": "Concert", "node": 23 } },
+    { "node": 25, "at": "2027-02-20T12:00:00", "about": { "name": "Concert", "node": 23 } },
+    {
+      "node": 27,
+      "at": "2027-02-13T10:00:00",
+      "about": { "name": "Send invitations", "node": 26 },
+      "times": ["2027-02-13T09:00:00Z"]
+    },
+    {
+      "node": 28,
+      "at": "-P1D",
+      "about": { "name": "Send invitations", "node": 26 },
+      "times": ["2027-02-13T23:00:00Z"]
+    },
+    {
+      "node": 29,
+      "at": "PT18H",
+      "relative-to": "end",
+      "about": { "name": "Send invitations", "node": 26 },
+      "times": ["2027-02-15T17:00:00Z"]
+    },
+    {
+      "node": 30,
+      "at": "-PT1H",
+      "relative-to": "start",
+      "about": { "name": "Send invitations", "node": 26 }
+    },
+    {
+      "node": 41,
+      "at": "-PT3H",
+      "about": { "name": "Morning run", "node": 21 },
+      "times": ["2027-06-01T02:00:00Z"]
+    },
+    { "node": 32, "at": "-P1D", "about": { "name": "Book a room", "node": 31 } },
+    {
+      "node": 38,
+      "at": "-PT2H",
+      "about": { "name": "Birthday", "node": 15 },
+      "times": ["2027-04-30T20:00:00Z", "2028-04-30T20:00:00Z"]
+    },
+    {
+      "node": 39,
+      "at": "-PT2H",
+      "about": { "name": "Planning", "node": 2, "document": "events.binc" },
+      "times": ["2026-03-12T15:00:00Z"]
+    },
+    {
+      "node": 40,
+      "at": "-PT30M",
+      "about": { "name": "Planning, in the morning", "node": 8 },
+      "times": ["2027-01-26T08:30:00Z"]
+    },
+    { "node": 42, "at": "2027-01-10T10:00:00", "about": { "name": "Old" } },
+    { "node": 43, "at": "2027-01-10T10:00:00" }
+  ]
+}

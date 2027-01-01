@@ -11,7 +11,7 @@ import json
 import re
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import islice, takewhile
 from pathlib import Path
 from urllib.parse import unquote as decode
@@ -21,6 +21,7 @@ from repeating import Rule, UnknownRule, moment, zone_named
 
 MOMENT, CLOCK, DAY, YEARLY, LENGTH, DAYS = 1, 2, 3, 4, 5, 6  # SP16
 EPOCH = datetime(1970, 1, 1)
+VIEWER = "Europe/Berlin"  # The time zone of whoever is reminded
 FORMATS = {1: "PNG", 2: "JPEG", 3: "GIF", 4: "WebP"}  # SP10
 
 
@@ -108,9 +109,9 @@ class Conventions:
         source, target, *old = value.split(" ", 2)
         source, target = int(source), int(target)
         result = {"name": unquote(old[0]) if old else ""}
-        document, address = self.source(source) if source else (self.document, None)
-        if document and target in document.nodes:
-            result = {"name": document.nodes[target].name, "node": target}
+        other, address = self.source(source) if source else (self, None)
+        if other and target in other.document.nodes:
+            result = {"name": other.document.nodes[target].name, "node": target}
             if address:
                 result["document"] = address
         return result
@@ -125,6 +126,24 @@ class Conventions:
         is_same = text is None or text == (unquote(name[0]) if name else "")
         return text, self.reference(node, reference) if is_same else None
 
+    def belongs_to(self, node_id, node):
+        """What something is about, as a document and the id there: a reference, or what it is directly in"""
+        value = self.value(node, "about", "reference")
+        if value is None:
+            return self, node.parent
+        source, target = map(int, value.split(" ", 2)[:2])
+        other = self.source(source)[0] if source else self
+        return (other, target) if other and target in other.document.nodes else None
+
+    def about(self, node_id, node):
+        """The same to show. Folders and nodes without a type only group."""
+        if self.value(node, "about", "reference") is not None:
+            return self.reference(node, "about")
+        parent = self.document.nodes[node.parent]
+        if node.parent == 0 or self.type(parent) in (None, "binc.folder"):
+            return None
+        return {"name": parent.name, "node": node.parent}
+
     def source(self, source):
         """Another document, if it can be read and is the right one (SP17). Only files in the same folder."""
         expected, _, address = self.document.sources[source]
@@ -134,7 +153,7 @@ class Conventions:
         other = Conventions(path)
         found = other.string(other.document.nodes[0], "binc.id")
         is_same = found is not None and uuid.UUID(found).bytes == expected
-        return (other.document, address) if is_same else (None, None)
+        return (other, address) if is_same else (None, None)
 
     def children(self, node, kind):
         children = (self.document.nodes[c] for c in node.children)
@@ -148,8 +167,10 @@ class Conventions:
         return {"format": FORMATS.get(image_format, "unknown"), "bytes": size}
 
     def links(self, node):
-        """The ids of the bookmarks directly in something else"""
-        return [c for c in node.children if self.type(self.document.nodes[c]) == "binc.bookmark"]
+        """The ids of the bookmarks directly in something else, without those that are about another thing"""
+        nodes = self.document.nodes
+        children = [c for c in node.children if self.type(nodes[c]) == "binc.bookmark"]
+        return [c for c in children if self.value(nodes[c], "about", "reference") is None]
 
     def bookmark(self, node_id, node):
         return clean(
@@ -160,6 +181,7 @@ class Conventions:
             text=self.string(node, "text"),
             added=self.time(node, "added", MOMENT),
             icon=self.image(node, "icon"),
+            about=self.reference(node, "about"),
             tags=self.tags(node),
         )
 
@@ -213,6 +235,70 @@ class Conventions:
     def step(self, node_id, node):
         text, photo = self.string(node, "text"), self.image(node, "photo")
         return clean(node=node_id, name=node.name or None, text=text, photo=photo)
+
+    def file(self, node_id, node):
+        data, media_type = self.value(node, "data", "binary"), self.string(node, "media-type")
+        contents = {"bytes": int(data.split(" ")[0])} if data else self.image(node, "data")
+        about = self.about(node_id, node)
+        return clean(**self.common(node_id, node), **{"media-type": media_type}, data=contents, about=about)
+
+    def reminder(self, node_id, node):
+        at = self.raw_time(node, "at", MOMENT, CLOCK, LENGTH, DAYS)
+        return clean(
+            node=node_id,
+            name=node.name or None,
+            at=at and time_text(*at),
+            **{"relative-to": self.string(node, "relative-to")},
+            about=self.about(node_id, node),
+            times=[t.replace(tzinfo=None).isoformat() + "Z" for t in islice(self.reminds_at(node_id, node, at), 10)],
+        )
+
+    def reminds_at(self, node_id, node, at):
+        """The moments in UTC, for somebody with the clock of `VIEWER`. There can be no end."""
+        other, target = self.belongs_to(node_id, node) or (None, None)
+        if at is None or other is None:
+            return
+        thing, viewer = other.document.nodes[target], zone_named(VIEWER)
+        # Each one with its start and its end, as the time, the zone and the moment if that is known
+        if other.type(thing) == "binc.task":
+            if other.string(thing, "status") in ("completed", "cancelled"):
+                return
+            due, start = (other.raw_time(thing, name, CLOCK, DAY) for name in ("due", "start"))
+            due, start = (t and (planned(t), t[2], None) for t in (due, start))
+            sides = [{None: due, "end": due, "start": start}]
+        elif other.type(thing) in ("binc.event", "binc.event.change"):
+            is_change = other.type(thing) == "binc.event.change"
+            event = other.document.nodes[thing.parent] if is_change else thing
+            if is_change and other.type(event) != "binc.event":
+                return
+            if at[0] in (MOMENT, CLOCK) and not is_change:
+                sides = [{}] if other.string(event, "status") != "cancelled" else []
+            else:
+                start = other.raw_time(event, "start", CLOCK, DAY)
+                found = other.times(event, start, thing if is_change else None) if start else []
+                is_on = lambda time: (time.get("status") or other.string(event, "status")) != "cancelled"
+                sides = ({None: start, "start": start, "end": end} for time, start, end in found if is_on(time))
+        else:
+            return
+
+        kind, number, zone = at
+        if kind in (MOMENT, CLOCK):
+            # Only once, if there is anything that it can be for
+            for _ in islice(sides, 1):
+                utc = timezone.utc if kind == MOMENT else zone_named(zone) or viewer
+                yield moment(planned(at), utc)
+            return
+        side = self.string(node, "relative-to")
+        if side is None and self.names.get("relative-to") in node.attributes:
+            return
+        for one in sides:
+            if one.get(side):
+                time, zone, in_utc = one[side]
+                tz = zone_named(zone) or viewer
+                if kind == DAYS:
+                    yield moment(time + timedelta(days=number), tz)
+                else:
+                    yield (in_utc or moment(time, tz)) + timedelta(milliseconds=number)
 
     def person(self, node_id, node):
         organization, member_of = self.next_to_text(node, "organization", "member-of")
@@ -289,17 +375,22 @@ class Conventions:
             participants=self.participants(node),
             links=self.links(node),
             tags=self.tags(node),
-            times=start and list(islice(self.times(node, start), 10)),
+            times=start and [time for time, *_ in islice(self.times(node, start), 10)],
         )
 
-    def times(self, node, start):
-        """When it takes place. There can be no end."""
+    def times(self, node, start, only=None):
+        """When it takes place, or only the time of one change. Each is as in the results, and then the start and the end, as
+        the time, the zone and the moment. There can be no end."""
         kind, _, zone = start
         changes = {}
         for change in self.children(node, "binc.event.change"):
             of = self.raw_time(change, "of", kind)
             if of:
                 changes.setdefault(planned(of), []).append(change)
+        if only:
+            for of in (of for of, all_here in changes.items() if any(c is only for c in all_here)):
+                yield from self.one_time(node, start, of, changes[of])
+            return
         try:
             times = Rule(self.string(node, "repeat") or "", planned(start), kind == DAY, zone).times()
         except UnknownRule:
@@ -326,23 +417,27 @@ class Conventions:
         kind, _, zone = moved or start
         time = planned(moved) if moved else of
         duration = last(lambda c: self.duration(c, (kind,))) or self.duration(node, (kind,))
-        when, end, in_utc, tz = time, None, None, zone_named(zone)
+        when, end, in_utc, end_in_utc, tz = time, None, None, None, zone_named(zone)
         if tz:
             in_utc = moment(time, tz)
             when = in_utc.astimezone(tz).replace(tzinfo=None, fold=0)
         if duration and duration[0] == DAYS:
             end = time + timedelta(days=duration[1])
-            end = moment(end, tz).astimezone(tz).replace(tzinfo=None, fold=0) if tz else end
+            end_in_utc = moment(end, tz) if tz else None
         elif duration:
-            length = timedelta(milliseconds=duration[1])
-            end = (in_utc + length).astimezone(tz).replace(tzinfo=None, fold=0) if tz else time + length
+            end = time + timedelta(milliseconds=duration[1])
+            end_in_utc = in_utc + timedelta(milliseconds=duration[1]) if tz else None
+        elif kind == DAY:
+            end = time + timedelta(1)
+        if end_in_utc:
+            end = end_in_utc.astimezone(tz).replace(tzinfo=None, fold=0)
         # A text and a place belong together, so both are from the same change
         where = lambda c: next((w for w in [self.next_to_text(c, "location", "place")] if w != (None, None)), None)
         location, place = last(where) or (None, None)
         result = clean(
             of=planned_text(start[0], of, start[2]),
             start=planned_text(kind, when, zone),
-            last=planned_text(DAY, (end or time + timedelta(1)) - timedelta(1), "") if kind == DAY else None,
+            last=planned_text(DAY, end - timedelta(1), "") if kind == DAY else None,
             end=planned_text(kind, end, zone) if end and kind == CLOCK else None,
             moment=in_utc and in_utc.replace(tzinfo=None).isoformat() + "Z",
             name=last(lambda c: c.name or None),
@@ -354,7 +449,7 @@ class Conventions:
         )
         if result["of"] == result["start"]:
             del result["of"]
-        yield result
+        yield result, (when, zone, in_utc), end and (end, zone, end_in_utc)
 
     def tags(self, node):
         return sorted(self.document.tags[t] for t in node.tags)
@@ -372,6 +467,8 @@ class Conventions:
             "binc.organization": (result, "organizations"),
             "binc.place": (result, "places"),
             "binc.recipe": (result, "recipes"),
+            "binc.file": (result, "files"),
+            "binc.reminder": (result, "reminders"),
         }
         waiting = [(0, top)]
         while waiting:

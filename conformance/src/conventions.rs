@@ -26,6 +26,8 @@ const RECIPE: &str = "binc.recipe";
 const PART: &str = "binc.recipe.part";
 const INGREDIENT: &str = "binc.ingredient";
 const STEP: &str = "binc.step";
+const FILE: &str = "binc.file";
+const REMINDER: &str = "binc.reminder";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
@@ -38,6 +40,8 @@ const BOOKMARKS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b07");
 const ORGANIZATIONS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b08");
 const PLACES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b09");
 const RECIPES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0a");
+const FILES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0b");
+const REMINDERS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0c");
 const NOWHERE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b04");
 
 /// One brown pixel
@@ -733,6 +737,169 @@ fn recipes() -> Result<Document> {
     })
 }
 
+fn small_files() -> Result<Document> {
+    let image = Image::new(parse_hex(PHOTO)?).ok_or("not an image")?;
+    document(FILES, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let data = |bytes: &[u8]| ("data", AttributeValue::Binary(bytes.into()));
+        let kind = |text: &str| ("media-type", AttributeValue::from(text));
+        let added = ("added", time("2026-12-27T10:00:00Z"));
+        let start = [("start", time("2027-02-20T20:00[Europe/Berlin]"))];
+        let concert = add(tx, root, EVENT, "Concert", &start)?;
+        let ticket = [
+            data(b"%PDF-1.7\n%%EOF\n"),
+            kind("application/pdf"),
+            added,
+            ("text", "For two people".into()),
+        ];
+        let ticket = add(tx, concert, FILE, "ticket.pdf", &ticket)?;
+        tx.set_tag(ticket, "print")?;
+        let poster = [("data", AttributeValue::from(image))];
+        add(tx, concert, FILE, "poster.png", &poster)?;
+
+        // Files that are only kept, one of them for something
+        let papers = add(tx, root, FOLDER, "Papers", &[])?;
+        // Elsewhere, for example because it is too large
+        let film = [kind("video/mp4")];
+        add(tx, papers, FILE, "film.mp4", &film)?;
+        add(tx, papers, FILE, "empty.txt", &[data(b"")])?;
+        let invoice = [
+            data(b"12.50"),
+            kind("text/plain"),
+            ("about", here(concert, "Concert")),
+        ];
+        add(tx, papers, FILE, "invoice.txt", &invoice)?;
+        let lost = [
+            data(b"?"),
+            ("about", here(NodeId::new(999), "Old contract")),
+        ];
+        add(tx, papers, FILE, "scan", &lost)?;
+
+        // What is about something else doesn't belong to the task
+        let lamp = add(tx, root, TASK, "Buy a lamp", &[])?;
+        let page = [("url", "https://example.com/lamp".into())];
+        add(tx, lamp, BOOKMARK, "The lamp", &page)?;
+        let way = [
+            ("url", "https://example.org/way".into()),
+            ("about", here(concert, "Concert")),
+        ];
+        add(tx, lamp, BOOKMARK, "How to get there", &way)?;
+        let form = [data(b"Name:"), ("about", here(concert, "Concert"))];
+        add(tx, lamp, FILE, "form.txt", &form)?;
+        // Not a reference, so it is about the task
+        let plan = [data(b"1, 2"), ("about", "Concert".into())];
+        add(tx, lamp, FILE, "plan.csv", &plan)?;
+
+        let walter = add(tx, root, PERSON, "Walter Sobchak", &[])?;
+        // The name must not say where it is saved, and the other values are of other types
+        let script = [
+            ("data", "rm".into()),
+            ("media-type", true.into()),
+            ("added", time("2026-12-27")),
+        ];
+        add(tx, walter, FILE, "../../start.sh", &script)?;
+        let group = add(tx, lamp, "", "Group", &[])?;
+        add(tx, group, FILE, "note.txt", &[data(b"old")])?;
+        add(tx, root, "file", "Not a file for others", &[])?;
+        Ok(())
+    })
+}
+
+fn reminders() -> Result<Document> {
+    document(REMINDERS, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let remind = |tx: &mut Transaction, parent, name, at: &str, relative_to: Option<&str>| {
+            let mut attributes = vec![("at", time(at))];
+            attributes.extend(relative_to.map(|r| ("relative-to", r.into())));
+            add(tx, parent, REMINDER, name, &attributes)
+        };
+        let meeting = [("duration", "PT1H30M"), ("repeat", "FREQ=WEEKLY;COUNT=4")];
+        let start = "2027-01-11T18:00[Europe/Berlin]";
+        let meeting = plan(tx, root, "Planning", start, &meeting)?;
+        remind(tx, meeting, "", "-PT15M", None)?;
+        remind(tx, meeting, "Print the plan", "-P1D", Some("start"))?;
+        remind(tx, meeting, "Close the windows", "PT0S", Some("end"))?;
+        remind(tx, meeting, "Order the food", "2027-01-08T12:00", None)?;
+        let second = [
+            ("of", time("2027-01-18T18:00")),
+            ("status", "cancelled".into()),
+        ];
+        let second = add(tx, meeting, CHANGE, "", &second)?;
+        remind(tx, second, "", "-PT1H", None)?;
+        let third = [
+            ("of", time("2027-01-25T18:00")),
+            ("start", time("2027-01-26T10:00[Europe/Berlin]")),
+        ];
+        let third = add(tx, meeting, CHANGE, "Planning, in the morning", &third)?;
+        remind(tx, third, "", "-PT1H", None)?;
+        let fourth = remind(tx, third, "Get the key", "2027-01-25T09:00:00Z", None)?;
+        tx.set_attribute(fourth, "added", time("2026-12-27T10:00:00Z"))?;
+
+        // The clock changes in the night before
+        let start = "2027-03-28T09:00[Europe/Berlin]";
+        let breakfast = plan(tx, root, "Breakfast", start, &[])?;
+        remind(tx, breakfast, "Same time on the clock", "-P1D", None)?;
+        remind(tx, breakfast, "24 hours", "-PT24H", None)?;
+        // It has no end
+        remind(tx, breakfast, "", "PT0S", Some("end"))?;
+        let birthday = [("repeat", "FREQ=YEARLY;COUNT=2")];
+        let birthday = plan(tx, root, "Birthday", "2027-05-01", &birthday)?;
+        remind(tx, birthday, "Call", "-PT15H", None)?;
+        remind(tx, birthday, "It was yesterday", "PT0S", Some("end"))?;
+        let start = "2027-03-20T15:00[America/New_York]";
+        let call = plan(tx, root, "Video call", start, &[("duration", "P1D")])?;
+        remind(tx, call, "", "-PT10M", None)?;
+        remind(tx, call, "", "-P1D", Some("end"))?;
+        let run = plan(tx, root, "Morning run", "2027-06-01T07:00", &[])?;
+        remind(tx, run, "", "PT0S", None)?;
+        let concert = plan(
+            tx,
+            root,
+            "Concert",
+            "2027-02-20T20:00[Europe/Berlin]",
+            &[("status", "cancelled")],
+        )?;
+        remind(tx, concert, "", "-PT1H", None)?;
+        remind(tx, concert, "", "2027-02-20T12:00", None)?;
+
+        let due = [("due", time("2027-02-15"))];
+        let invite = add(tx, root, TASK, "Send invitations", &due)?;
+        remind(tx, invite, "", "2027-02-13T10:00", None)?;
+        remind(tx, invite, "", "-P1D", None)?;
+        remind(tx, invite, "", "PT18H", Some("end"))?;
+        // It has no start
+        remind(tx, invite, "", "-PT1H", Some("start"))?;
+        let done = [("status", "completed".into()), due[0].clone()];
+        let done = add(tx, root, TASK, "Book a room", &done)?;
+        remind(tx, done, "", "-P1D", None)?;
+
+        // When nobody knows when that is, nothing happens
+        remind(tx, run, "", "-PT1H", Some("middle"))?;
+        remind(tx, run, "", "2027-06-01", None)?;
+        add(tx, run, REMINDER, "", &[("at", "-PT1H".into())])?;
+        add(tx, run, REMINDER, "", &[])?;
+
+        // Those for the events of others
+        let mine = add(tx, root, FOLDER, "Mine", &[])?;
+        let events = tx.add_source(EVENTS, "Events", "events.binc")?;
+        let about = |tx: &mut Transaction, parent, at, about: AttributeValue| {
+            let id = remind(tx, parent, "", at, None)?;
+            tx.set_attribute(id, "about", about)
+        };
+        about(tx, mine, "-PT2H", here(birthday, "Birthday"))?;
+        let there = Reference::to(events, NodeId::new(2), "Planning");
+        about(tx, mine, "-PT2H", there.into())?;
+        about(tx, mine, "-PT30M", here(third, "Planning"))?;
+        // It belongs to what it is about, and not to what it is in
+        about(tx, invite, "-PT3H", here(run, "Morning run"))?;
+        // It was removed, and this one belongs to nothing
+        about(tx, mine, "2027-01-10T10:00", here(NodeId::new(999), "Old"))?;
+        remind(tx, mine, "", "2027-01-10T10:00", None)?;
+        add(tx, root, "reminder", "Not a reminder for others", &[])?;
+        Ok(())
+    })
+}
+
 /// All example files, with their contents
 pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/conventions/examples");
@@ -747,6 +914,8 @@ pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
         ("organizations.binc", organizations()?),
         ("places.binc", places()?),
         ("recipes.binc", recipes()?),
+        ("files.binc", small_files()?),
+        ("reminders.binc", reminders()?),
     ] {
         let mut bytes = vec![];
         document.write(&mut bytes)?;

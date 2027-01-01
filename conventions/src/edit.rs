@@ -7,12 +7,14 @@ use crate::bookmark::BOOKMARK;
 use crate::event::{
     CHANGE, EVENT, Event, Occurrence, PARTICIPANT, children, clock_of, time, time_like,
 };
+use crate::reminder::REMINDER;
 use crate::rule::{days_of_rule, move_days};
 use crate::zone::{find, to_moment};
 use binc::error::{Error, InvalidOperation};
 use binc::node_id::NodeId;
 use binc::node_store::{Node, NodeStore};
 use binc::operation::Operation;
+use binc::source::Reference;
 use binc::time::{Time, TimeKind};
 use binc::transaction::Transaction;
 use uuid::Uuid;
@@ -214,8 +216,9 @@ impl Split {
         })
     }
 
-    /// Returns the new event, which is right behind the other one. It has the same fields, tags, participants and bookmarks,
-    /// and gets the changes of its times. Everything else in the event stays where it is, such as tasks and comments.
+    /// Returns the new event, which is right behind the other one. It has the same fields, tags, participants, bookmarks
+    /// and reminders, and gets the changes of its times. Everything else in the event stays where it is, such as tasks,
+    /// comments, files, and reminders that only happen once.
     pub fn apply(&self, tx: &mut Transaction) -> Result<NodeId, Error> {
         let old = node(tx, self.event)?;
         let parent = old.parent.ok_or(InvalidOperation::NodeNotFound(old.id))?;
@@ -231,7 +234,11 @@ impl Split {
         for id in old.children {
             let child = tx.nodes().node(id);
             let is = |kind| child.is_some_and(|child| child.has_type(kind));
-            if is(PARTICIPANT) || is(BOOKMARK) {
+            // What is about something else doesn't belong to the event
+            let is_here = child.is_some_and(|c| c.get::<&Reference>("about").is_none());
+            let has_length = time(tx.nodes(), id, "at")
+                .is_some_and(|at| matches!(at.kind(), TimeKind::Length | TimeKind::LengthInDays));
+            if is(PARTICIPANT) || is_here && (is(BOOKMARK) || is(REMINDER) && has_length) {
                 copy_tree(tx, id, new)?;
             } else if is(CHANGE) && has_effect(tx.nodes(), old.id, id) {
                 let of = time(tx.nodes(), id, "of").map(clock_of);
@@ -524,6 +531,16 @@ mod tests {
             tx.set_name(note, "vegetarian")?;
             tx.add_node("binc.task", id)?;
             tx.add_node(BOOKMARK, id)?;
+            let remind = |tx: &mut Transaction, name: &str, when: &str| {
+                let reminder = tx.add_node(REMINDER, id)?;
+                tx.set_name(reminder, name)?;
+                tx.set_attribute(reminder, "at", at(when))?;
+                Ok::<_, Error>(reminder)
+            };
+            remind(tx, "before each", "-P1D")?;
+            remind(tx, "once", "2027-03-01T08:00")?;
+            let other = remind(tx, "about the change", "-P1D")?;
+            tx.set_attribute(other, "about", Reference::here(early))?;
             change(tx, "2027-03-05", "later")?;
             change(tx, "2027-03-20", "one more")?;
             change(tx, "2027-03-05T10:00", "without an effect")?;
@@ -557,8 +574,19 @@ mod tests {
         let names = |node: binc::node_ref::NodeRef| -> Vec<_> {
             node.children().map(|c| c.name().to_string()).collect()
         };
-        assert_eq!(names(old), ["early", "Ann", "", "", "without an effect"]);
-        assert_eq!(names(new), ["late", "Ann", "", "later", "one more"]);
+        let stays = [
+            "early",
+            "Ann",
+            "",
+            "",
+            "before each",
+            "once",
+            "about the change",
+        ];
+        assert_eq!(names(old)[..7], stays);
+        assert_eq!(names(old)[7..], ["without an effect"]);
+        let copied = ["late", "Ann", "", "before each", "later", "one more"];
+        assert_eq!(names(new), copied);
         assert_eq!(nodes.node(early).unwrap().parent().unwrap().id(), id);
         assert_eq!(nodes.node(late).unwrap().comments().count(), 1);
         assert_eq!((old.comments().count(), new.comments().count()), (1, 0));

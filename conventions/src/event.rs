@@ -17,9 +17,9 @@ pub const EVENT: &str = "binc.event";
 pub const CHANGE: &str = "binc.event.change";
 pub const PARTICIPANT: &str = "binc.participant";
 
-const MS_PER_DAY: i64 = 86_400_000;
+pub(crate) const MS_PER_DAY: i64 = 86_400_000;
 /// More than the difference between any two clocks, and all that they are changed by
-const LARGEST_DIFFERENCE: i64 = 2 * MS_PER_DAY;
+pub(crate) const LARGEST_DIFFERENCE: i64 = 2 * MS_PER_DAY;
 
 /// Whether there is a rule for repeating
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +227,13 @@ impl Event {
             changed: self.changes.iter().peekable(),
         };
         all.filter_map(|(of, changes)| Some(self.occurrence(of, changes)?.occurrence))
+    }
+
+    /// The time that a node of type `binc.event.change` in it is for. `None` if that is cancelled, or if it has no effect.
+    pub fn changed_by(&self, change: NodeId) -> Option<Occurrence> {
+        let is_here = |changes: &Vec<Change>| changes.iter().any(|c| c.id == change);
+        let (of, changes) = self.changes.iter().find(|(_, c)| is_here(c))?;
+        Some(self.occurrence(*of, changes)?.occurrence)
     }
 
     /// The times at which it takes place in some days, in order. `from` and `until` are days, or times on the clock, of

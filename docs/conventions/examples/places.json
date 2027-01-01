@@ -1,0 +1,106 @@
+{
+  "people": [],
+  "tasks": [],
+  "events": [
+    {
+      "node": 12,
+      "name": "Planning",
+      "status": "confirmed",
+      "start": "2026-03-02T18:00:00[Europe/Berlin]",
+      "location": "Small room",
+      "place": { "name": "Small room", "node": 4 },
+      "repeat": "FREQ=WEEKLY;COUNT=5",
+      "times": [
+        { "start": "2026-03-02T18:00:00[Europe/Berlin]", "moment": "2026-03-02T17:00:00Z" },
+        {
+          "start": "2026-03-09T18:00:00[Europe/Berlin]",
+          "moment": "2026-03-09T17:00:00Z",
+          "location": "Online"
+        },
+        {
+          "start": "2026-03-16T18:00:00[Europe/Berlin]",
+          "moment": "2026-03-16T17:00:00Z",
+          "location": "Meadow",
+          "place": { "name": "Meadow", "node": 6 }
+        },
+        {
+          "start": "2026-03-23T18:00:00[Europe/Berlin]",
+          "moment": "2026-03-23T17:00:00Z",
+          "place": { "name": "Community hall", "node": 1 }
+        },
+        {
+          "start": "2026-03-30T18:00:00[Europe/Berlin]",
+          "moment": "2026-03-30T16:00:00Z",
+          "name": "At last"
+        }
+      ]
+    },
+    {
+      "node": 17,
+      "name": "Picnic",
+      "status": "confirmed",
+      "start": "2026-07-04",
+      "location": "Lake",
+      "times": [{ "start": "2026-07-04", "last": "2026-07-04" }]
+    },
+    {
+      "node": 18,
+      "name": "Concert",
+      "status": "confirmed",
+      "start": "2026-07-04",
+      "location": "Old hall",
+      "place": { "name": "Community hall", "node": 1 },
+      "times": [{ "start": "2026-07-04", "last": "2026-07-04" }]
+    },
+    {
+      "node": 19,
+      "name": "Party",
+      "status": "confirmed",
+      "start": "2026-07-04",
+      "location": "",
+      "times": [{ "start": "2026-07-04", "last": "2026-07-04" }]
+    },
+    {
+      "node": 20,
+      "name": "Reading",
+      "status": "confirmed",
+      "start": "2026-07-04",
+      "place": { "name": "Library" },
+      "times": [{ "start": "2026-07-04", "last": "2026-07-04" }]
+    }
+  ],
+  "bookmarks": [{ "node": 3, "name": "Prices", "url": "https://example.org/hall" }],
+  "folders": [],
+  "places": [
+    {
+      "node": 1,
+      "name": "Community hall",
+      "text": "The entrance is in the yard.",
+      "address": "5 Example Street\nExampletown",
+      "position": "geo:52.5200,13.4050",
+      "added": "2026-12-27T10:00:00Z",
+      "contacts": [{ "kind": "phone", "value": "+1 555 0101" }],
+      "links": [3],
+      "parts": [
+        {
+          "node": 4,
+          "name": "Small room",
+          "address": "5 Example Street\nExampletown",
+          "position": "geo:52.5200,13.4050"
+        },
+        {
+          "node": 5,
+          "name": "Shed",
+          "address": "5 Example Street\nExampletown",
+          "position": "geo:52.5201,13.4062;u=40"
+        }
+      ]
+    },
+    { "node": 6, "name": "Meadow", "position": "geo:-33.5,-70.25,520" },
+    { "node": 7, "name": "Buoy", "position": "GEO:0,0;CRS=WGS84;x=1" },
+    { "node": 8, "name": "Camp" },
+    { "node": 9, "name": "Crater" },
+    { "node": 10, "name": "Station" },
+    { "node": 11, "name": "The bench at the lake" }
+  ]
+}

@@ -1,5 +1,6 @@
 //! When an event takes place, as in `docs/conventions/event.md`
 
+use crate::place::{LOCATION, Named};
 use crate::rule::{Rule, Times};
 use crate::zone::{find, to_clock, to_moment};
 use binc::node_id::NodeId;
@@ -432,7 +433,17 @@ impl Occurrence {
             .unwrap_or("confirmed")
     }
 
-    /// `location` or `text` at this time. `None` if there is none, or if a change has made it empty.
+    /// Where it is at this time. A change that only has a text is somewhere else, and not at the place of the event.
+    pub fn location<'a>(&self, nodes: &'a NodeStore) -> Option<Named<'a>> {
+        let location = |id: &NodeId| LOCATION.fields(nodes, *id);
+        let changed = self.changes.iter().rev().find_map(location);
+        changed
+            .or_else(|| location(&self.event))
+            .and_then(Named::unless_empty)
+    }
+
+    /// `text` at this time, or another string. `None` if there is none, or if a change has made it empty. For the location,
+    /// use `location`, which also knows places.
     pub fn string<'a>(&self, nodes: &'a NodeStore, attribute: &str) -> Option<&'a str> {
         let string = |id: &NodeId| nodes.string_attribute(*id, attribute);
         let changed = self.changes.iter().rev().find_map(string);

@@ -5,6 +5,8 @@ Somebody, in an address book or anywhere else. The [rules for all conventions](.
 | Field | Value | vCard |
 |---|---|---|
 | `organization` | String | `ORG` |
+| `member-of` | Reference to the [organization](organization.md#in-a-person), which counts [only if it has the same name as the text](about.md#a-reference-next-to-a-text) | |
+| `added` | A moment | `CREATED` |
 | `birthday` | A day, or a day in every year if the year isn't known | `BDAY` |
 | `photo` | Image, [in the document](../spec-proposals/sp10-binary-and-arrays.md), as small as it is shown | `PHOTO` |
 | Nodes of type `binc.contact` in it | How to reach them, see below | `EMAIL`, `TEL`, `ADR`, `URL` |
@@ -88,3 +90,4 @@ Office move  #2
 
 - 2026-12-23: The first version
 - 2026-12-24: Links
+- 2027-01-01: `member-of`, and `added`, which [all that people collect](../conventions.md#7-fields-that-several-types-have) has since 2026-12-27

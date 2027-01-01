@@ -20,6 +20,12 @@ const EVENT: &str = "binc.event";
 const CHANGE: &str = "binc.event.change";
 const BOOKMARK: &str = "binc.bookmark";
 const FOLDER: &str = "binc.folder";
+const ORGANIZATION: &str = "binc.organization";
+const PLACE: &str = "binc.place";
+const RECIPE: &str = "binc.recipe";
+const PART: &str = "binc.recipe.part";
+const INGREDIENT: &str = "binc.ingredient";
+const STEP: &str = "binc.step";
 
 /// Whoever knows a type may add nodes of it
 const DATA: &str = "https://github.com/kurasu/binc#data";
@@ -29,6 +35,9 @@ const ASSIGNED: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b03");
 const EVENTS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b05");
 const REPEATING: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b06");
 const BOOKMARKS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b07");
+const ORGANIZATIONS: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b08");
+const PLACES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b09");
+const RECIPES: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b0a");
 const NOWHERE: Uuid = uuid!("7d0e6a52-6f0b-4c2e-9a39-0d6a3c8f5b04");
 
 /// One brown pixel
@@ -57,6 +66,15 @@ fn add(
         tx.set_attribute(id, attribute, value.clone())?;
     }
     Ok(id)
+}
+
+/// A reference in the same document, with a name that can be another one than now
+fn here(node: NodeId, name: &str) -> AttributeValue {
+    Reference {
+        name: name.to_string(),
+        ..Reference::here(node)
+    }
+    .into()
 }
 
 fn document(id: Uuid, edit: impl FnOnce(&mut Transaction) -> Edit<()>) -> Result<Document> {
@@ -183,13 +201,6 @@ fn assigned() -> Result<Document> {
         let root = NodeId::ROOT_NODE;
         let people = tx.add_source(PEOPLE, "People", "people.binc")?;
         let nowhere = tx.add_source(NOWHERE, "Others", "there-is-no-such-file.binc")?;
-        let here = |node, name: &str| -> AttributeValue {
-            Reference {
-                name: name.to_string(),
-                ..Reference::here(node)
-            }
-            .into()
-        };
         let there =
             |source, node, name| -> AttributeValue { Reference::to(source, node, name).into() };
         // Those in the source
@@ -522,6 +533,206 @@ fn bookmarks() -> Result<Document> {
     })
 }
 
+fn organizations() -> Result<Document> {
+    let logo = Image::new(parse_hex(PHOTO)?).ok_or("not an image")?;
+    document(ORGANIZATIONS, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let contact = |kind: &str, value: &str| [("kind", kind.into()), ("value", value.into())];
+        let events = [
+            ("uid", "9b0d7c1a-3d5e-4f0e-8f5b-1c2d3e4f5a03".into()),
+            ("text", "Everything for a party".into()),
+            ("logo", logo.into()),
+            ("added", time("2026-12-27T10:00:00Z")),
+        ];
+        let events = add(tx, root, ORGANIZATION, "Example Events", &events)?;
+        tx.set_tag(events, "work")?;
+        let office = contact("email", "office@example.com");
+        add(tx, events, CONTACT, "", &office)?;
+        let address = contact("address", "1 Example Street\nExampletown");
+        add(tx, events, CONTACT, "", &address)?;
+        let page = [("url", "https://example.com/".into())];
+        add(tx, events, BOOKMARK, "Their page", &page)?;
+        let accounting = add(tx, events, ORGANIZATION, "Accounting", &[])?;
+        let invoices = contact("email", "invoices@example.com");
+        add(tx, accounting, CONTACT, "", &invoices)?;
+        // A part of it as well, although there is a group in between
+        let others = add(tx, events, FOLDER, "Others", &[])?;
+        add(tx, others, ORGANIZATION, "Kitchen", &[])?;
+
+        let person = |tx: &mut Transaction, name, text: Option<&str>, other| {
+            let mut attributes = vec![];
+            attributes.extend(text.map(|text| ("organization", text.into())));
+            attributes.extend(other);
+            add(tx, root, PERSON, name, &attributes)
+        };
+        let member = |node, name| Some(("member-of", here(node, name)));
+        let walter = member(accounting, "Accounting");
+        person(tx, "Walter Sobchak", Some("Accounting"), walter)?;
+        person(tx, "Nora Lind", Some("Another Company"), None)?;
+        // Somebody has changed the text later, with a program that only knows that
+        let tom = member(accounting, "Accounting");
+        person(tx, "Tom Reed", Some("Garden Club"), tom)?;
+        // No text at all
+        person(tx, "Lena Fischer", None, member(events, "Example Events"))?;
+        // It had another name then. Both still say the same.
+        let ines = member(events, "Events and More");
+        person(tx, "Ines Costa", Some("Events and More"), ines)?;
+        // Somebody has made the text empty, so there is none
+        let priya = member(events, "Example Events");
+        person(tx, "Priya Nair", Some(""), priya)?;
+        // It was removed
+        let marco = member(NodeId::new(999), "Chess Club");
+        person(tx, "Marco Rossi", Some("Chess Club"), marco)?;
+        // Not a reference
+        let karl = Some(("member-of", "Kitchen".into()));
+        person(tx, "Karl Weber", Some("Kitchen"), karl)?;
+        add(tx, root, "organization", "Not one for others", &[])?;
+        Ok(())
+    })
+}
+
+fn places() -> Result<Document> {
+    document(PLACES, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let at = |text: &str| ("position", AttributeValue::from(text));
+        let hall = [
+            ("address", "5 Example Street\nExampletown".into()),
+            at("geo:52.5200,13.4050"),
+            ("text", "The entrance is in the yard.".into()),
+            ("added", time("2026-12-27T10:00:00Z")),
+        ];
+        let hall = add(tx, root, PLACE, "Community hall", &hall)?;
+        let phone = [("kind", "phone".into()), ("value", "+1 555 0101".into())];
+        add(tx, hall, CONTACT, "", &phone)?;
+        let page = [("url", "https://example.org/hall".into())];
+        add(tx, hall, BOOKMARK, "Prices", &page)?;
+        let room = add(tx, hall, PLACE, "Small room", &[])?;
+        let shed = [at("geo:52.5201,13.4062;u=40")];
+        add(tx, hall, PLACE, "Shed", &shed)?;
+        // South and west, and 520 meters high
+        let meadow = [at("geo:-33.5,-70.25,520")];
+        let meadow = add(tx, root, PLACE, "Meadow", &meadow)?;
+        add(tx, root, PLACE, "Buoy", &[at("GEO:0,0;CRS=WGS84;x=1")])?;
+        // Outside of the world, on another one, and in another form
+        add(tx, root, PLACE, "Camp", &[at("geo:95,13")])?;
+        add(tx, root, PLACE, "Crater", &[at("geo:1,2;crs=moon-2011")])?;
+        add(tx, root, PLACE, "Station", &[at("52.5250, 13.3694")])?;
+        add(tx, root, PLACE, "The bench at the lake", &[])?;
+
+        let at = |tx: &mut Transaction, parent, kind, name, when: (&str, &str), text, place| {
+            let mut attributes = vec![(when.0, time(when.1))];
+            attributes.extend(Option::map(text, |text: &str| ("location", text.into())));
+            attributes.extend(Option::map(place, |(node, name)| {
+                ("place", here(node, name))
+            }));
+            add(tx, parent, kind, name, &attributes)
+        };
+        let start = ("start", "2026-03-02T18:00[Europe/Berlin]");
+        let small = Some((room, "Small room"));
+        let planning = at(
+            tx,
+            root,
+            EVENT,
+            "Planning",
+            start,
+            Some("Small room"),
+            small,
+        )?;
+        tx.set_string(planning, "repeat", "FREQ=WEEKLY;COUNT=5")?;
+        // Somewhere else, which is no place, another place, one without a text, and one that is the same
+        let second = ("of", "2026-03-09T18:00");
+        at(tx, planning, CHANGE, "", second, Some("Online"), None)?;
+        let third = ("of", "2026-03-16T18:00");
+        let to = Some((meadow, "Meadow"));
+        at(tx, planning, CHANGE, "", third, Some("Meadow"), to)?;
+        let fourth = ("of", "2026-03-23T18:00");
+        let to = Some((hall, "Community hall"));
+        at(tx, planning, CHANGE, "", fourth, None, to)?;
+        let fifth = ("of", "2026-03-30T18:00");
+        at(tx, planning, CHANGE, "At last", fifth, None, None)?;
+
+        // Somebody has changed the text later, with a program that only knows that
+        let day = ("start", "2026-07-04");
+        let to = Some((meadow, "Meadow"));
+        at(tx, root, EVENT, "Picnic", day, Some("Lake"), to)?;
+        // It had another name then. Both still say the same.
+        let to = Some((hall, "Old hall"));
+        at(tx, root, EVENT, "Concert", day, Some("Old hall"), to)?;
+        // Somebody has made the text empty, so there is none
+        let to = Some((hall, "Community hall"));
+        at(tx, root, EVENT, "Party", day, Some(""), to)?;
+        // It was removed
+        let to = Some((NodeId::new(999), "Library"));
+        at(tx, root, EVENT, "Reading", day, None, to)?;
+        add(tx, root, "place", "Not a place for others", &[])?;
+        Ok(())
+    })
+}
+
+fn recipes() -> Result<Document> {
+    let photo = Image::new(parse_hex(PHOTO)?).ok_or("not an image")?;
+    document(RECIPES, |tx| {
+        let root = NodeId::ROOT_NODE;
+        let baking = add(tx, root, FOLDER, "Baking", &[])?;
+        let bread = [
+            ("text", "For a large pan".into()),
+            ("yield", "6 pieces".into()),
+            ("prep-time", time("PT15M")),
+            ("cook-time", time("PT10M")),
+            ("total-time", time("PT1H25M")),
+            ("added", time("2026-12-27T10:00:00Z")),
+        ];
+        let bread = add(tx, baking, RECIPE, "Flat bread", &bread)?;
+        tx.set_tag(bread, "quick")?;
+        let ingredient = |tx: &mut Transaction, parent, name, amount: &str, text: &str| {
+            let fields = [("amount", amount), ("text", text)];
+            let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+            let fields: Vec<_> = fields.map(|(field, value)| (field, value.into())).collect();
+            add(tx, parent, INGREDIENT, name, &fields)
+        };
+        let step = |tx: &mut Transaction, parent, name, text: &str| {
+            add(tx, parent, STEP, name, &[("text", text.into())])
+        };
+        ingredient(tx, bread, "flour", "300 g", "")?;
+        ingredient(tx, bread, "water", "180 ml", "lukewarm")?;
+        ingredient(tx, bread, "salt", "1 pinch", "")?;
+        step(tx, bread, "", "Mix everything, and knead for five minutes.")?;
+        let rest = step(tx, bread, "Rest", "Cover it, and wait for an hour.")?;
+        tx.set_attribute(rest, "photo", photo.clone())?;
+        let top = add(tx, bread, PART, "For the top", &[])?;
+        ingredient(tx, top, "garlic", "2-3 cloves", "finely chopped")?;
+        step(tx, top, "", "Fry it with the bread.")?;
+        let page = [("url", "https://example.com/bread".into())];
+        add(tx, bread, BOOKMARK, "Where it is from", &page)?;
+        // Still a part of the recipe, although it is in a group
+        let optional = add(tx, bread, FOLDER, "If you like", &[])?;
+        ingredient(tx, optional, "sesame", "a little", "")?;
+        // A recipe of its own, and a task that is not a part of it
+        let butter = add(tx, bread, RECIPE, "Herb butter", &[])?;
+        ingredient(tx, butter, "butter", "1/2 cup", "")?;
+        add(tx, bread, TASK, "Buy flour", &[])?;
+
+        // A photo of a card, and what an import makes of a text that it can't take apart
+        let card = [("photo", photo.into())];
+        add(tx, root, RECIPE, "Plum cake", &card)?;
+        let stock = [("total-time", time("P2D"))];
+        let stock = add(tx, root, RECIPE, "Soup stock", &stock)?;
+        ingredient(tx, stock, "1 bunch of carrots, peeled", "", "")?;
+        // Values of other types, and a time that can't be
+        let wrong = [
+            ("yield", AttributeValue::U8(4)),
+            ("prep-time", "ten minutes".into()),
+            ("cook-time", time("-PT10M")),
+            ("total-time", time("PT0S")),
+        ];
+        add(tx, root, RECIPE, "Unknown values", &wrong)?;
+        // Not in a recipe, and not one for others
+        ingredient(tx, root, "sugar", "1 kg", "")?;
+        add(tx, root, "recipe", "Not a recipe for others", &[])?;
+        Ok(())
+    })
+}
+
 /// All example files, with their contents
 pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/conventions/examples");
@@ -533,6 +744,9 @@ pub fn examples() -> Result<Vec<(PathBuf, Vec<u8>)>> {
         ("events.binc", events()?),
         ("repeating.binc", repeating()?),
         ("bookmarks.binc", bookmarks()?),
+        ("organizations.binc", organizations()?),
+        ("places.binc", places()?),
+        ("recipes.binc", recipes()?),
     ] {
         let mut bytes = vec![];
         document.write(&mut bytes)?;

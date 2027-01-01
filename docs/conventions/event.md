@@ -8,6 +8,7 @@ Something that happens at a time, as in a calendar. The [rules for all conventio
 | `duration` | How long it takes, see below | `DURATION`, `DTEND` |
 | `status` | Missing: `confirmed`. `tentative`, `cancelled`. Anything else is shown as it is. | `STATUS` |
 | `location` | String | `LOCATION` |
+| `place` | Reference to the [place](place.md#in-an-event), which counts [only if it has the same name as the text](about.md#a-reference-next-to-a-text) | |
 | `repeat` | String: a rule as in iCalendar, such as `FREQ=WEEKLY;BYDAY=MO` | `RRULE` |
 | Nodes of type [`binc.participant`](person.md#bincparticipant) directly in it | Those who take part | `ATTENDEE` |
 | Nodes of type [`binc.bookmark`](bookmark.md#in-other-things) directly in it | Links | `URL` |
@@ -51,6 +52,7 @@ One time that is different from the others, as a node in the event.
 |---|---|
 | `of` | When it would have been: a time of the same kind as `start` |
 | `start`, `duration`, `status`, `location`, `text`, the name | What is different this time. What is missing is as in the event. An empty `location` or `text` means that there is none. |
+| `place` | Belongs to the `location` here. With only one of the two, the other one of the event [doesn't count](place.md#in-an-event). |
 | Nodes of type `binc.participant` in it | See below |
 
 - **With `cancelled`,** it doesn't take place, and isn't shown with the others.
@@ -166,4 +168,4 @@ By the spec owner on 2026-12-23, about questions that came up while writing the 
 
 - 2026-12-23: The first version
 - 2026-12-24: Links
-- 2027-01-01: What goes into the new event when one time and all that follow are changed
+- 2027-01-01: What goes into the new event when one time and all that follow are changed, and `place`

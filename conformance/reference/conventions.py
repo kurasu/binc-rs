@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finds the people, tasks, events, bookmarks and folders in a document, as docs/conventions describes them:
+"""Finds the people, tasks, events and everything else in a document that docs/conventions describes:
 
     conventions.py show <file>        print them as JSON
     conventions.py check <file>...    compare them with the .json files next to the documents
@@ -31,9 +31,13 @@ def unquote(text):
 
 def time_text(kind, value, zone):
     """The text in SP16"""
+    if kind in (DAYS, LENGTH) and value < 0:
+        return "-" + time_text(kind, -value, zone)
     if kind == DAYS:
         return f"P{value}D"
     if kind == LENGTH:
+        if value == 0:
+            return "PT0S"
         seconds, ms = divmod(value, 1000)
         parts = ((seconds // 3600, "H"), (seconds // 60 % 60, "M"), (seconds % 60, "S"))
         if ms:
@@ -56,6 +60,16 @@ def planned(time):
 def planned_text(kind, time, zone):
     unit = timedelta(days=1) if kind == DAY else timedelta(milliseconds=1)
     return time_text(kind, (time - EPOCH) // unit, zone)
+
+
+def is_position(text):
+    """Whether it is somewhere on the earth, as in RFC 5870"""
+    number = r"(-?[0-9]+(?:\.[0-9]+)?)"
+    found = re.fullmatch(rf"geo:{number},{number}(?:,{number})?((?:;[^;]*)*)", text or "", re.IGNORECASE | re.DOTALL)
+    if not found or abs(float(found[1])) > 90 or abs(float(found[2])) > 180:
+        return False
+    others = [part.partition("=") for part in found[4].lower().split(";")]
+    return all(value == "wgs84" for name, _, value in others if name == "crs")
 
 
 class Conventions:
@@ -101,6 +115,16 @@ class Conventions:
                 result["document"] = address
         return result
 
+    def next_to_text(self, node, text, reference):
+        """A text, and a reference to the same thing if that counts: if it has the same name, or if there is no text"""
+        text = self.string(node, text)
+        value = self.value(node, reference, "reference")
+        if value is None or text == "":
+            return text, None
+        name = value.split(" ", 2)[2:]
+        is_same = text is None or text == (unquote(name[0]) if name else "")
+        return text, self.reference(node, reference) if is_same else None
+
     def source(self, source):
         """Another document, if it can be read and is the right one (SP17). Only files in the same folder."""
         expected, _, address = self.document.sources[source]
@@ -143,19 +167,66 @@ class Conventions:
         text = self.string(node, "text")
         return clean(node=node_id, name=node.name, text=text, tags=self.tags(node))
 
+    def contacts(self, node):
+        fields = ("kind", "value", "label")
+        return [clean(**{f: self.string(c, f) for f in fields}) for c in self.children(node, "binc.contact")]
+
+    def common(self, node_id, node):
+        """What most types have"""
+        return dict(
+            node=node_id,
+            name=node.name,
+            uid=self.string(node, "uid"),
+            text=self.string(node, "text"),
+            added=self.time(node, "added", MOMENT),
+            links=self.links(node),
+            tags=self.tags(node),
+        )
+
+    def organization(self, node_id, node):
+        logo, contacts = self.image(node, "logo"), self.contacts(node)
+        return clean(**self.common(node_id, node), logo=logo, contacts=contacts)
+
+    def place(self, node_id, node, around):
+        """It has the address and the position of the place around it if it has none itself"""
+        address, position = self.string(node, "address"), self.string(node, "position")
+        return clean(
+            **self.common(node_id, node),
+            address=around.get("address") if address is None else address,
+            position=position if is_position(position) else around.get("position"),
+            contacts=self.contacts(node),
+        )
+
+    def recipe(self, node_id, node):
+        def length(name):
+            found = self.raw_time(node, name, LENGTH, DAYS)
+            return time_text(*found) if found and found[1] > 0 else None
+
+        lengths = {name: length(name) for name in ("prep-time", "cook-time", "total-time")}
+        serves, photo = self.string(node, "yield"), self.image(node, "photo")
+        return clean(**self.common(node_id, node), **{"yield": serves}, **lengths, photo=photo)
+
+    def ingredient(self, node_id, node):
+        amount, text = self.string(node, "amount"), self.string(node, "text")
+        return clean(node=node_id, name=node.name, amount=amount, text=text)
+
+    def step(self, node_id, node):
+        text, photo = self.string(node, "text"), self.image(node, "photo")
+        return clean(node=node_id, name=node.name or None, text=text, photo=photo)
+
     def person(self, node_id, node):
+        organization, member_of = self.next_to_text(node, "organization", "member-of")
         return clean(
             node=node_id,
             name=node.name,
             uid=self.string(node, "uid"),
             text=self.string(node, "text"),
-            organization=self.string(node, "organization"),
+            organization=organization,
+            **{"member-of": member_of},
+            added=self.time(node, "added", MOMENT),
             birthday=self.time(node, "birthday", DAY, YEARLY),
             photo=self.image(node, "photo"),
-            contacts=[
-                clean(**{name: self.string(c, name) for name in ("kind", "value", "label")})
-                for c in self.children(node, "binc.contact")
-            ],
+            contacts=self.contacts(node),
             links=self.links(node),
             tags=self.tags(node),
         )
@@ -203,6 +274,7 @@ class Conventions:
     def event(self, node_id, node):
         start = self.raw_time(node, "start", CLOCK, DAY)
         duration = start and self.duration(node, start)
+        location, place = self.next_to_text(node, "location", "place")
         return clean(
             node=node_id,
             name=node.name,
@@ -211,7 +283,8 @@ class Conventions:
             text=self.string(node, "text"),
             start=start and time_text(*start),
             duration=duration and time_text(*duration),
-            location=self.string(node, "location"),
+            location=location,
+            place=place,
             repeat=self.string(node, "repeat"),
             participants=self.participants(node),
             links=self.links(node),
@@ -263,7 +336,9 @@ class Conventions:
         elif duration:
             length = timedelta(milliseconds=duration[1])
             end = (in_utc + length).astimezone(tz).replace(tzinfo=None, fold=0) if tz else time + length
-        same = lambda name: last(lambda c: self.string(c, name))
+        # A text and a place belong together, so both are from the same change
+        where = lambda c: next((w for w in [self.next_to_text(c, "location", "place")] if w != (None, None)), None)
+        location, place = last(where) or (None, None)
         result = clean(
             of=planned_text(start[0], of, start[2]),
             start=planned_text(kind, when, zone),
@@ -272,8 +347,9 @@ class Conventions:
             moment=in_utc and in_utc.replace(tzinfo=None).isoformat() + "Z",
             name=last(lambda c: c.name or None),
             status=last(lambda c: self.string(c, "status") or None),
-            location=same("location"),
-            text=same("text"),
+            location=location,
+            place=place,
+            text=last(lambda c: self.string(c, "text")),
             participants=people if (people := self.participants(node, *changes)) != self.participants(node) else None,
         )
         if result["of"] == result["start"]:
@@ -284,24 +360,40 @@ class Conventions:
         return sorted(self.document.tags[t] for t in node.tags)
 
     def find(self):
-        """Everything, wherever it is. Tasks go into the nearest one above them."""
+        """Everything, wherever it is. Some types go into the nearest one above them."""
         result = {"people": [], "tasks": [], "events": [], "bookmarks": [], "folders": []}
-        waiting = [(0, result)]
+        # Where each type goes: the nearest one above, and the field there. Without one, it is a part of nothing.
+        top = {
+            "binc.person": (result, "people"),
+            "binc.task": (result, "tasks"),
+            "binc.event": (result, "events"),
+            "binc.bookmark": (result, "bookmarks"),
+            "binc.folder": (result, "folders"),
+            "binc.organization": (result, "organizations"),
+            "binc.place": (result, "places"),
+            "binc.recipe": (result, "recipes"),
+        }
+        waiting = [(0, top)]
         while waiting:
             node_id, above = waiting.pop()
             node = self.document.nodes[node_id]
-            if self.type(node) == "binc.person":
-                result["people"].append(self.person(node_id, node))
-            elif self.type(node) == "binc.task":
-                task = self.task(node_id, node)
-                above.setdefault("tasks", []).append(task)
-                above = task
-            elif self.type(node) == "binc.event":
-                result["events"].append(self.event(node_id, node))
-            elif self.type(node) == "binc.bookmark":
-                result["bookmarks"].append(self.bookmark(node_id, node))
-            elif self.type(node) == "binc.folder":
-                result["folders"].append(self.folder(node_id, node))
+            kind = self.type(node)
+            if kind in above:
+                around, field = above[kind]
+                if kind == "binc.recipe.part":
+                    found = {"node": node_id, "name": node.name}
+                elif kind == "binc.place":
+                    found = self.place(node_id, node, around)
+                else:
+                    found = getattr(self, kind.removeprefix("binc."))(node_id, node)
+                around.setdefault(field, []).append(found)
+                if kind == "binc.task":
+                    above = {**above, kind: (found, "tasks")}
+                elif kind in ("binc.organization", "binc.place"):
+                    above = {**above, kind: (found, "parts")}
+                elif kind in ("binc.recipe", "binc.recipe.part"):
+                    parts = {"ingredient": "ingredients", "step": "steps", "recipe.part": "parts"}
+                    above = {**above, **{f"binc.{part}": (found, field) for part, field in parts.items()}}
             waiting += [(child, above) for child in reversed(node.children)]
         return result
 

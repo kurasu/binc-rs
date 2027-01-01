@@ -55,13 +55,16 @@ fn times(document: &Document, id: NodeId) -> Value {
         add(if is_day { "last" } else { "end" }, end);
         add("moment", o.moment.as_ref().map(|m| json!(m.to_string())));
         let has = |name: &str| {
-            o.changes
-                .iter()
-                .any(|c| nodes.string_attribute(*c, name).is_some())
+            let mut changes = o.changes.iter().filter_map(|c| nodes.node(*c));
+            changes.any(|c| c.get::<&AttributeValue>(name).is_some())
         };
-        for name in ["location", "text"] {
-            let value = json!(o.string(nodes, name).unwrap_or(""));
-            add(name, has(name).then_some(value));
+        let value = json!(o.string(nodes, "text").unwrap_or(""));
+        add("text", has("text").then_some(value));
+        if has("location") || has("place") {
+            let location = o.location(nodes);
+            add("location", Some(json!(location.map_or("", |l| l.text))));
+            let place = location.and_then(|l| l.reference);
+            add("place", place.map(|r| json!(r.node.to_string())));
         }
         let (name, status) = (o.name(nodes), o.status(nodes));
         add("name", (name != event.name(nodes)).then(|| json!(name)));
@@ -90,6 +93,13 @@ fn expected(event: &Value) -> Value {
                 time.as_object_mut().unwrap().remove(name);
             }
         }
+        // A place without a text, and one that can't be found
+        if let Some(place) = time.get("place").cloned() {
+            time["place"] = json!(place["node"].to_string());
+            if time.get("location").is_none() {
+                time["location"] = place["name"].clone();
+            }
+        }
         if let Some(people) = time.get("participants").and_then(Value::as_array) {
             let people = people.iter().map(|p| json!([p["name"], p.get("reply")]));
             time["participants"] = people.collect();
@@ -111,7 +121,12 @@ fn compare(document: &Document, found: &Value) -> usize {
 #[test]
 fn examples() {
     let folder = root().join("docs/conventions/examples");
-    for (name, count) in [("events", 14), ("repeating", 15), ("tasks", 0)] {
+    for (name, count) in [
+        ("events", 14),
+        ("places", 5),
+        ("repeating", 15),
+        ("tasks", 0),
+    ] {
         let file = fs::read(folder.join(format!("{name}.binc"))).unwrap();
         let document = Document::read(&mut file.as_slice()).unwrap();
         let expected = fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();

@@ -1,0 +1,55 @@
+{
+  "people": [
+    {
+      "node": 9,
+      "name": "Walter Sobchak",
+      "organization": "Accounting",
+      "member-of": { "name": "Accounting", "node": 5 }
+    },
+    { "node": 10, "name": "Nora Lind", "organization": "Another Company" },
+    { "node": 11, "name": "Tom Reed", "organization": "Garden Club" },
+    { "node": 12, "name": "Lena Fischer", "member-of": { "name": "Example Events", "node": 1 } },
+    {
+      "node": 13,
+      "name": "Ines Costa",
+      "organization": "Events and More",
+      "member-of": { "name": "Example Events", "node": 1 }
+    },
+    { "node": 14, "name": "Priya Nair", "organization": "" },
+    {
+      "node": 15,
+      "name": "Marco Rossi",
+      "organization": "Chess Club",
+      "member-of": { "name": "Chess Club" }
+    },
+    { "node": 16, "name": "Karl Weber", "organization": "Kitchen" }
+  ],
+  "tasks": [],
+  "events": [],
+  "bookmarks": [{ "node": 4, "name": "Their page", "url": "https://example.com/" }],
+  "folders": [{ "node": 7, "name": "Others" }],
+  "organizations": [
+    {
+      "node": 1,
+      "name": "Example Events",
+      "uid": "9b0d7c1a-3d5e-4f0e-8f5b-1c2d3e4f5a03",
+      "text": "Everything for a party",
+      "added": "2026-12-27T10:00:00Z",
+      "logo": { "format": "PNG", "bytes": 69 },
+      "contacts": [
+        { "kind": "email", "value": "office@example.com" },
+        { "kind": "address", "value": "1 Example Street\nExampletown" }
+      ],
+      "links": [4],
+      "tags": ["work"],
+      "parts": [
+        {
+          "node": 5,
+          "name": "Accounting",
+          "contacts": [{ "kind": "email", "value": "invoices@example.com" }]
+        },
+        { "node": 8, "name": "Kitchen" }
+      ]
+    }
+  ]
+}

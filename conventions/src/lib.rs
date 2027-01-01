@@ -1,5 +1,5 @@
 //! What applications share about the types in `docs/conventions`, where it is easy to get something wrong: when an event
-//! takes place, how to change that, and whether the address of a bookmark can be opened.
+//! takes place, how to change that, where it is, and whether the address of a bookmark can be opened.
 //!
 //! ```
 //! use binc::document::Document;
@@ -30,5 +30,6 @@
 pub mod bookmark;
 pub mod edit;
 pub mod event;
+pub mod place;
 mod rule;
 mod zone;

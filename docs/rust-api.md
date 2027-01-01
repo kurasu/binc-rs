@@ -55,6 +55,25 @@ let note = tx.add(trip, "paragraph")?;
 
 `ROOT` is short for `NodeId::ROOT_NODE`, and `use binc_repo::prelude::*` has all of these, so most programs need nothing from `binc` itself.
 
+## Saving variables
+
+`save!` adds variables to a file, to look at them later, instead of printing them. [Saving variables](saving-variables.md) says what is in it.
+
+```rust
+binc::save!("debug.binc", step, loss, weights)?;
+binc::save!("debug.binc", "after the first step"; step, rate = 0.1, weights.len())?;
+```
+
+Rust can't look into a type, so those of an application need one line each. What only has `Debug` is saved as its text:
+
+```rust
+binc::impl_save!(Layer { name, weights });       // these fields
+binc::impl_save!(State);                         // what Debug makes of it, such as for enums
+binc::save!("debug.binc", range = AsDebug(0..5))?;
+```
+
+For a type with parameters, implement the trait `binc::save::Save`, which is a few lines. Web pages don't have any of this.
+
 ## Speed
 
 `NameDictionary::get_index` compared one name after the other. Nobody noticed with 20 names, but with `get` in every loop, a document with 1000 names would. So it has a map from names to ids now: with 1000 names, reading an attribute takes 76 ns, where the search for the name alone took 7 µs. That also helps all programs that look up names themselves.

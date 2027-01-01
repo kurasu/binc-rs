@@ -72,6 +72,7 @@ explorer. Reading a whole module is usually cheaper than searching.
 - `error.rs` — `Error`, `Problem` (with a file) and `InvalidOperation` (the rules in SP6).
 - `summary.rs` — `Summary`: the type and id of a document, read without the rest of the file, for lists (SP15). `Summaries` remembers them.
 - `dump.rs` — the text dumps defined in `conformance/README.md`.
+- `save.rs` — `save!`, `impl_save!` and the trait `Save`: variables of a program in a file, as in `docs/saving-variables.md`. Values become operations before the file is locked, with ids that are replaced under the lock, so that other code can run meanwhile. Not for `wasm32`.
 - `repair.rs` — rewrites files from before SP6, such as old XML imports, that are now invalid. `rescue` also leaves out everything from the first damage on, for `binc repair`. Opening a file never does that.
 - `node_store.rs` — `NodeStore`: a map of `Node` by `NodeId`, with the `NameDictionary`s for types, attributes
   and tags. Maps, not vectors, because ids come from the file.

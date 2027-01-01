@@ -38,6 +38,8 @@ pub mod readwrite;
 pub mod repair;
 pub mod replica;
 mod reverse;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod save;
 pub mod shift;
 pub mod source;
 pub mod summary;

@@ -8,7 +8,7 @@ use binc_protocol::moves::{Moves, TRASH, after_move, is_below, is_in_trash};
 use binc_protocol::server::{ListRequest, Storage};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -123,9 +123,23 @@ fn is_hidden(path: &str) -> bool {
     path.split('/').any(|name| name.starts_with('.'))
 }
 
+/// Names that mean something else on Windows, such as `a:b`, which is a hidden part of the file `a`, or that other
+/// programs can't open there
+fn is_special(path: &str) -> bool {
+    let is_device = |name: &str| {
+        let name = name.split('.').next().unwrap_or_default().trim_end();
+        let name = name.to_ascii_uppercase();
+        let number = name.strip_prefix("COM").or(name.strip_prefix("LPT"));
+        matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || number.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    path.contains([':', '*', '?', '"', '<', '>', '|'])
+        || (path.split('/')).any(|name| name.ends_with(['.', ' ']) || is_device(name))
+}
+
 /// Whether somebody can have a file with this name
 fn check_new(path: &str) -> io::Result<()> {
-    if is_hidden(path) || (cfg!(windows) && path.contains([':', '*', '?', '"', '<', '>', '|'])) {
+    if is_hidden(path) || (cfg!(windows) && is_special(path)) {
         let text = "this name is not allowed";
         return Err(io::Error::new(ErrorKind::PermissionDenied, text));
     }
@@ -156,7 +170,10 @@ fn read_moves(root: &Path, text: &str) -> (Moves, usize) {
 /// server. It also means that there are no links, which could lead out of the directory.
 fn existing(root: &Path, path: &str) -> io::Result<PathBuf> {
     let full = root.join(path);
-    if is_hidden(path) || fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
+    if is_hidden(path) || (cfg!(windows) && path.contains(':')) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    if fs::canonicalize(&full)?.as_os_str() != full.as_os_str() {
         return Err(ErrorKind::NotFound.into());
     }
     Ok(full)
@@ -172,7 +189,8 @@ impl FileStorage {
         remove_in_background(root.join(REMOVED_DIRECTORY));
 
         let mut options = OpenOptions::new();
-        let options = options.read(true).append(true).create(true);
+        // Not `append`, because Windows doesn't let those who can only add shorten or lock a file
+        let options = options.write(true).create(true).truncate(false);
         let moves_file = options.open(root.join(MOVES_FILE))?;
         let text = String::from_utf8_lossy(&fs::read(root.join(MOVES_FILE))?).into_owned();
         let (moves, length) = read_moves(&root, &text);
@@ -218,7 +236,7 @@ impl FileStorage {
         self.write_new(&self.root.join(MOVES_FILE), text.as_bytes(), None)?;
         sync_directory(&self.root)?;
         let mut options = OpenOptions::new();
-        self.moves_file = options.append(true).open(self.root.join(MOVES_FILE))?;
+        self.moves_file = options.write(true).open(self.root.join(MOVES_FILE))?;
         Ok(())
     }
 
@@ -282,7 +300,10 @@ impl FileStorage {
     /// A file that is about to be changed, and its size. It is locked until the next `sync`.
     fn changed(&mut self, path: &str) -> io::Result<(&mut File, u64)> {
         if !self.changed.contains_key(path) {
-            let file = OpenOptions::new().append(true).open(self.existing(path)?)?;
+            // Not `append`, see `new`
+            let mut options = OpenOptions::new();
+            let options = options.read(true).write(true);
+            let file = options.open(self.existing(path)?)?;
             lock(&file, "another program uses the file")?;
             let synced = file.metadata()?.len();
             let changed = Changed { file, synced };
@@ -294,6 +315,18 @@ impl FileStorage {
             return Err(io::Error::other("another program has changed the file"));
         }
         Ok((file, size))
+    }
+
+    /// Windows doesn't replace a file that is locked, or move a directory with an open one. So sync those that were
+    /// changed there now, and close them.
+    fn close(&mut self, path: &str) -> io::Result<()> {
+        if cfg!(windows) {
+            for (_, changed) in self.changed.iter().filter(|(p, _)| is_below(p, path)) {
+                changed.file.sync_data()?;
+            }
+            self.changed.retain(|p, _| !is_below(p, path));
+        }
+        Ok(())
     }
 
     fn make_directories(&self, path: &str) -> io::Result<PathBuf> {
@@ -356,13 +389,23 @@ impl Storage for FileStorage {
         if !fs::metadata(&full)?.is_file() {
             return Err(ErrorKind::NotFound.into());
         }
-        let data = fs::read(full)?;
+        let data = match self.changed.get_mut(path) {
+            // On Windows, nothing else can read it while it is locked
+            Some(Changed { file, .. }) if cfg!(windows) => {
+                let mut data = vec![];
+                file.rewind()?;
+                file.read_to_end(&mut data)?;
+                data
+            }
+            _ => fs::read(full)?,
+        };
         self.sizes.insert(path.to_string(), data.len() as u64);
         Ok(data)
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         let (file, size) = self.changed(path)?;
+        file.seek(SeekFrom::End(0))?;
         file.write_all(data)?;
         self.sizes
             .insert(path.to_string(), size + data.len() as u64);
@@ -372,6 +415,7 @@ impl Storage for FileStorage {
     fn replace(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         let full = self.existing(path)?;
         let permissions = self.changed(path)?.0.metadata()?.permissions();
+        self.close(path)?;
         self.write_new(&full, data, Some(permissions))?;
         // What was added to the old file is also in the new one, which is on the disk already, but not its name
         self.changed.remove(path);
@@ -466,11 +510,13 @@ impl Storage for FileStorage {
         {
             return Err(ErrorKind::AlreadyExists.into());
         }
+        self.close(path)?;
 
         // If the server is stopped in between, `read_moves` finds out
         let length = self.moves_file.metadata()?.len();
         let line = format!("{path}\t{new}\n");
-        let result = (self.moves_file.write_all(line.as_bytes()))
+        let result = (self.moves_file.seek(SeekFrom::End(0)))
+            .and_then(|_| self.moves_file.write_all(line.as_bytes()))
             .and_then(|()| self.moves_file.sync_data())
             .and_then(|()| self.rename_on_disk(&old_full, &new_full));
         if result.is_err() {
@@ -502,6 +548,7 @@ impl Storage for FileStorage {
 
     fn remove(&mut self, path: &str) -> io::Result<()> {
         let full = self.existing(path)?;
+        self.close(path)?;
         // Out of the way first, which is fast also for a large directory
         let removed = self.root.join(REMOVED_DIRECTORY);
         fs::create_dir_all(&removed)?;
@@ -614,6 +661,7 @@ mod tests {
         let file = File::open(folder.0.join("a/b")).unwrap();
         file.lock().unwrap();
         assert_eq!(kind(storage.replace("a/b", b"")), ErrorKind::ResourceBusy);
+        drop(file);
         assert_eq!(storage.read("a/b").unwrap(), b"other contents");
         assert!(!folder.0.join(TEMPORARY_FILE).exists());
     }
@@ -637,6 +685,16 @@ mod tests {
         assert_eq!(kind(storage.read(LOCK_FILE)), ErrorKind::NotFound);
         assert!(storage.create(".hidden/a", b"").is_err());
         assert!(list(&mut storage, ".hidden").is_err());
+    }
+
+    #[test]
+    fn names_on_windows() {
+        for name in ["a:b", "a/b?", "nul", "a/CON.binc", "com1", "a.", "a /b"] {
+            assert!(is_special(name), "{name}");
+        }
+        for name in ["a/b", "null.binc", "console", "com.binc", "com10", "a.b c"] {
+            assert!(!is_special(name), "{name}");
+        }
     }
 
     #[test]

@@ -162,7 +162,7 @@ fn followers() {
     for i in 0..DOCUMENTS {
         let folder = folder.join(format!("{}", i % 100));
         std::fs::create_dir_all(&folder).unwrap();
-        new.save_as(&folder.join(format!("{i}.binc"))).unwrap();
+        new.save_as(folder.join(format!("{i}.binc"))).unwrap();
     }
     let mut config = binc_server::Config::new(&folder, ([127, 0, 0, 1], 0).into());
     config.max_connections = 2 * FOLLOWERS;

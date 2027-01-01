@@ -362,7 +362,8 @@ A server that removes history by age sets the time of submitted transactions and
 
 ## Not covered yet
 
-- Rights for each document, also for deleting it for good.
+- Rights for each document, also for deleting it for good. [SP27](sp27-rights.md) and [SP28](sp28-own-nodes.md) are proposals for it, which are not decided.
+- Hearing about changes in a folder: [SP26](sp26-following.md), a proposal which is not decided.
 - Sending a compact current state instead of the whole history of a large document.
 - After an operation that the server doesn't know, it may reject a known one that depends on what that did, such as
   one on a node that it moved. If a later version gets an operation that creates ids, the server may also give the

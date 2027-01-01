@@ -103,6 +103,9 @@ Written on 2027-01-01, and nothing of it is built. Each has its questions at the
 | [SP23](sp23-marks.md) | Marks on ranges of a text | v1.2 |
 | [SP24](sp24-decimal.md) | Exact numbers | v1.1 or v1.2 |
 | [SP25](sp25-conditions.md) | Conditions on a change | version 3 of the live sync protocol |
+| [SP26](sp26-following.md) | Following a folder: the server tells what changes there | the live sync protocol, without a new version |
+| [SP27](sp27-rights.md) | Rights for each folder, and names that belong to one person | the live sync protocol, without a new version |
+| [SP28](sp28-own-nodes.md) | Only changing what one has added oneself | needs SP27 |
 
 ## What changed from the roadmap
 

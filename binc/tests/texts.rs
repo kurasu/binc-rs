@@ -1016,3 +1016,31 @@ fn a_change_that_is_accepted_after_it_was_given_up() {
     server.update(&mut a);
     assert_eq!((&*show(&a), a.drafts().len()), ("xc", 0));
 }
+
+/// Undo of a removed node sets its text again, and that isn't a change by somebody else. So what was typed there before can
+/// still be undone.
+#[test]
+fn undo_goes_on_after_a_node_came_back() {
+    let mut doc = Document::default();
+    let node = doc.transact(|tx| tx.add_node("note", ROOT)).unwrap();
+    doc.mark_synced();
+    doc.transact(|tx| {
+        tx.set_attribute(node, "text", Text::new())?;
+        tx.splice_text(node, "text", 0, 0, "abc", Inherit::None)
+    })
+    .unwrap();
+    doc.transact(|tx| tx.remove_node(node)).unwrap();
+    let has_text = |doc: &Document| {
+        let node = doc.nodes.get(node).expect("the node is there");
+        node.attributes.iter().next().is_some()
+    };
+    doc.undo();
+    assert!(has_text(&doc));
+    doc.undo();
+    assert!(!has_text(&doc));
+    assert!(!doc.can_undo());
+    doc.redo();
+    assert!(has_text(&doc));
+    doc.redo();
+    assert!(doc.nodes.get(node).is_none());
+}

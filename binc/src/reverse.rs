@@ -330,8 +330,18 @@ impl Difference {
             }
             _ => None,
         };
+        let mut planned = vec![];
+        for step in steps {
+            match step {
+                // A node that comes back has its texts again, which nobody else has set
+                Step::Add { operations, .. } => {
+                    planned.extend(operations.iter().filter_map(|o| o.shift(aliases)));
+                }
+                step => planned.extend(step.shift(aliases)),
+            }
+        }
         Difference {
-            planned: steps.iter().filter_map(|s| s.shift(aliases)).collect(),
+            planned,
             done: vec![],
             arrays: steps.iter().filter_map(array).collect(),
             arrays_done: vec![],

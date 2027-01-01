@@ -512,6 +512,34 @@ fn undo_of_a_split_and_a_join() {
 }
 
 /// Nothing disappears because somebody removes a paragraph that has got the text of another one in the meantime
+/// Somebody splits the last paragraph and joins the others into the first one, in one step. Then somebody else joins the new one
+/// as well. Undo finds no text there, but the last paragraph still gets its own back, or the order would change.
+#[test]
+fn undo_of_several_joins_and_a_split() {
+    let (mut server, mut a, mut b) = with_paragraphs(&["", "ab", "cd"]);
+    let nodes = [0, 1, 2].map(|i| paragraph(&a, i));
+    a.transact(|tx| {
+        let new = tx.insert_node("paragraph", ROOT, 3)?;
+        tx.move_text(nodes[2], "text", 2, 0, new, 0)?;
+        tx.move_text(nodes[1], "text", 0, 2, nodes[0], 0)?;
+        tx.remove_node(nodes[1])?;
+        tx.move_text(nodes[2], "text", 0, 2, nodes[0], 2)?;
+        tx.remove_node(nodes[2])
+    })
+    .unwrap();
+    assert_eq!(exchange(&mut server, &mut a, &mut b), ["abcd", ""]);
+    type_in(&mut b, 1, 0, "e");
+    join(&mut b, 1);
+    while b.drafts().len() > 0 {
+        server.accept(&b).unwrap();
+        server.update(&mut b);
+    }
+    server.update(&mut a);
+    assert_eq!(paragraphs(a.nodes()), ["abcde"]);
+    a.undo();
+    assert_eq!(paragraphs(a.nodes()), ["", "ab", "cde"]);
+}
+
 #[test]
 fn removing_a_paragraph() {
     let (mut server, mut a, mut b) = with_paragraphs(&["ab", "", "cd"]);

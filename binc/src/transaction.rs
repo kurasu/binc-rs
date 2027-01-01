@@ -149,6 +149,8 @@ impl<'a> Transaction<'a> {
                 _ => {}
             }
         }
+        // Something else of its text can still be moved back, if several steps do that
+        missing.retain(|id| !sources.contains_key(id));
         for mut step in steps {
             if let Step::Add {
                 operations,

@@ -135,7 +135,7 @@ Each has its own page, with [example files](conventions/examples):
 
 ### Not now
 
-Tasks that repeat, priorities, groups of people, and calendars with a color. All of them can be added later without changing what is here.
+[Tasks that repeat](conventions/repeating-tasks.md) and [more about a person](conventions/person-details.md), which are drafts. Priorities, groups of people, and calendars with a color. All of them can be added later without changing what is here.
 
 ## Which documents an application may edit
 

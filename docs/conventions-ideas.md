@@ -168,8 +168,8 @@ that only knows "a number with a name" can show it, but doesn't know what it mea
 
 Fields and not types:
 
-- **Contacts,** which come first now: a job title, a nickname, other days than the birthday, relations between people, and a name to sort by. vCard has all of them, so an import loses them today.
-- **Tasks that repeat.** By rule 4, this should come soon: a program that doesn't know it completes the task for good. Less urgent are a priority, how long a task will take, and [which one comes first](https://www.rfc-editor.org/rfc/rfc9253.html).
+- **Contacts,** which come first now: a job title, a nickname, other days than the birthday, relations between people, and a name to sort by. vCard has most of them, so an import loses them today. There is a [draft](conventions/person-details.md) since 2027-01-01.
+- **Tasks that repeat.** By rule 4, this should come soon: a program that doesn't know it completes the task for good. There is a [draft](conventions/repeating-tasks.md) since 2027-01-01. Less urgent are a priority, how long a task will take, and [which one comes first](https://www.rfc-editor.org/rfc/rfc9253.html).
 - **"Which one of these people am I?"** Time spent, expenses and replies want to know. Each program has to ask once, until the protocol [can tell](conventions/person.md).
 
 ## Questions for the spec owner
@@ -179,7 +179,7 @@ The pages have their own. These are about the whole:
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | Which drafts are accepted, and in which order? | **Decided on 2027-01-01:** all. First organization, place and recipe, then file and reminder, then array. |
-| 2 | Are the missing fields for contacts the next draft? | **Yes,** together with a try to import a real address book |
+| 2 | Are the missing fields for contacts the next draft? | **Decided on 2027-01-01:** yes, and [tasks that repeat](conventions/repeating-tasks.md) as well. Both are [drafts](conventions/person-details.md) now, to be decided before they are built. A real address book was not tried. |
 | 3 | Does `binc.note` wait for the texts of v1.2? | **Yes,** as the same type as a text document. The other way is a plain note now, and a second type later. |
 | 4 | Should it be worked out how a large collection is split into documents? | **Yes,** before messages get a type. Photos and long series of measurements need it as well. |
 | 5 | When does something get a name with `binc.`? | **When two programs want it, or there is a standard that people have data in.** Until then, whoever needs it uses their own domain. |

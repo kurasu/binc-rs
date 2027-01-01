@@ -228,6 +228,8 @@ impl Login {
         }
         // The same letters in two encodings would be two names
         let name = ComposingNormalizer::new_nfc().normalize(name(&claims).unwrap_or(&id));
+        // Newer versions return a `Cow`
+        let name = name.to_string();
         if !is_user && !self.is_in_group(&claims) {
             log::warn!("refused {name:?}, who has the id {id:?} and is in none of the groups");
             let text = format!("{name} may not use this server");
